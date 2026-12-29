@@ -1,6 +1,7 @@
 #!/bin/sh
 # Live end-to-end test of build/hyprmac on this Mac. It touches only windows of tools/testwin.
-# Usage: scripts/e2e.sh [scenario...]     Without names it runs all. Names: see scripts/e2e.py.
+# Usage: scripts/e2e.sh [scenario...]     Without names it runs all, in four turns of under a
+# minute. Names: see scripts/e2e.py.
 # HYPRMAC_BIN=<file> tests that binary instead of building this checkout.
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 cd "$root" || exit 1
@@ -32,20 +33,6 @@ while ! mkdir "$lock" 2>/dev/null; do
     waited=$((waited + 1))
 done
 echo $$ > "$lock/pid"
-# Live tests of other agents hold a file here while they run. They share the screen, the
-# cursor and the keyboard with this one, so take turns. Give up waiting after three minutes.
-others() {
-    for f in "${TMPDIR:-/tmp}"/hyprmac-aero-off/pid.*; do
-        [ -e "$f" ] && kill -0 "${f##*.}" 2>/dev/null && return 0
-    done
-    return 1
-}
-waited=0
-while others && [ "$waited" -lt 180 ]; do
-    [ "$waited" = 0 ] && echo "Waiting for another live test to finish."
-    sleep 1
-    waited=$((waited + 1))
-done
 work=$(mktemp -d "${TMPDIR:-/tmp}/hme2e.XXXXXX") || exit 1
 
 cleanup() {
@@ -64,9 +51,24 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM HUP
 
-"$aero_off" /usr/bin/env python3 "$root/scripts/${HYPRMAC_E2E:-e2e.py}" "$work" "$@" &
-runner=$!
-wait "$runner"
-status=$?
-runner=
+# One turn on the screen. aero-off waits until no other live test runs.
+turn() {
+    "$aero_off" /usr/bin/env python3 "$root/scripts/${HYPRMAC_E2E:-e2e.py}" "$work" "$@" &
+    runner=$!
+    wait "$runner"
+    code=$?
+    runner=
+    [ "$code" = 0 ] || status=$code
+}
+status=0
+if [ $# -gt 0 ] || [ -n "$HYPRMAC_E2E" ]; then
+    turn "$@"
+else
+    # Several turns of less than a minute, so other agents get the screen in between.
+    turn tiling focus movement workspaces floating layouts closing leaving requests extras borders second stubborn
+    turn nativedrag mousebinds
+    turn hotkeys races
+    turn latency smoothness moveonly slowapp idle
+fi
+[ -n "$HYPRMAC_E2E" ] || /usr/bin/env python3 "$root/scripts/e2e.py" "$work" --summary
 exit $status

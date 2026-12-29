@@ -1155,31 +1155,51 @@ def nativedrag():
             after = s.settle()
             need(abs(after[left][2] - (a[2] - 150)) <= 12, f"width is {after[left][2]:g}, expected {a[2] - 150:g}")
             need_tiled(after)
+        with case("drag: a left edge moves alone and the neighbor on the left follows"):
+            before = s.settle()
+            r = before[right]
+            s.focus(right)
+            drag(s, right, (r[0] + 1, r[1] + r[3] / 2), (r[0] + 121, r[1] + r[3] / 2), "resize")
+            after = s.settle()
+            q = after[right]
+            need(abs(q[0] - r[0] - 120) <= 12, f"the left edge went {r[0]:g} -> {q[0]:g}, expected {r[0] + 120:g}")
+            need(abs(q[0] + q[2] - r[0] - r[2]) <= TOL, f"the right edge went {r[0] + r[2]:g} -> {q[0] + q[2]:g}")
+            need_tiled(after)
     for anim in (False, True):
+        mode = f"animations {'on' if anim else 'off'}"
         with Session(3, anim=anim) as s:
             home = s.real()
             left = min(home, key=lambda w: home[w][0])
             s.focus(left)
-            # hyprmac remembers a refused rect for 3 s, so a quick second zoom is its own case.
-            # It goes last: a window left zoomed would unzoom, not zoom, on the next double-click.
-            for when, pause in (("once", 0), ("again after 3 s", 3.5), ("again within 3 s", 0)):
-                with case(f"zoom: a title bar double-click {when} leaves the layout unchanged, animations {'on' if anim else 'off'}") as c:
-                    time.sleep(pause)
-                    moves = zoom(s, left, home[left])
-                    need_same(s.settle(), home, f"after the zoom ({moves} moves seen)")
-                    # Without a zoom the check proves nothing.
-                    need(moves, "macOS did not zoom the window, so nothing was tested")
-                    c.note = f"{moves} moves, then back in place"
+            with case(f"zoom: a title bar double-click leaves the layout unchanged, {mode}") as c:
+                moves = zoom(s, left, home[left])
+                need_same(s.settle(), home, f"after the zoom ({moves} moves seen)")
+                # Without a zoom the check proves nothing.
+                need(moves, "macOS did not zoom the window, so nothing was tested")
+                c.note = f"{moves} moves, then back in place"
+    for apart in (4, 1.5):
+        with Session(3, anim=True) as s:
+            with case(f"zoom: two double-clicks {apart:g} s apart leave the layout unchanged"):
+                home = s.real()
+                left = min(home, key=lambda w: home[w][0])
+                s.focus(left)
+                began = time.time()
+                zoom(s, left, home[left], wait=0)
+                time.sleep(max(0, began + apart - time.time()))
+                need_same(s.real(), home, "before the second zoom")
+                moves = zoom(s, left, home[left])
+                need(moves, "macOS did not zoom the window, so nothing was tested")
+                need_same(s.settle(), home, "after the second zoom")
 
 
-def zoom(s, wid, r):
+def zoom(s, wid, r, wait=1.2):
     """Double-clicks the title bar and returns how often the window changed after it."""
     global own_clicks
     with Watch(s) as w:
         start = now_ns()
         hminput("double", owner(s, wid), r[0] + r[2] / 2, r[1] + 14.0)
         own_clicks += 2
-        time.sleep(1.2)
+        time.sleep(wait)
     return len(w.between(wid, start, now_ns()))
 
 
@@ -1189,7 +1209,7 @@ F13, F16, F17, F18, F19 = 105, 106, 64, 79, 80
 
 
 def press(s, code, repeat=0, mods=RARE_BITS):
-    """Presses a key while a test window has the keyboard. Returns when it was pressed."""
+    """Presses a key while a test window has the keyboard. Returns when it entered the system."""
     need(s.key(), "no test window has the keyboard, so no key was sent")
     return hminput("key", owner(s, s.key()), code, "--mods", mods, "--repeat", repeat)["down"]
 
@@ -1234,6 +1254,15 @@ def hotkeys():
                     need(far(once[me], before[me]) > TOL, "the windows did not swap")
                     press(s, F19 if left else F18)
                     need_same(s.settle(), before, "after swapping back")
+            if not anim:
+                with case("hotkey: how long macOS itself takes to deliver a key"):
+                    lags = []
+                    for _ in range(20):
+                        t = press(s, F13)
+                        time.sleep(0.05 + random.random() * 0.02)
+                        got = [line for a in s.apps for line in a.lines() if line[:2] == ["keydown", str(F13)]]
+                        lags.append((int(got[-1][3]) - t) / 1e6)
+                    number("key press to an app receiving it", f"median {statistics.median(lags):.1f} ms, worst {max(lags):.1f} ms (an unbound key)")
             with case(f"hotkey: key press shows within {MAX_LATENCY_FRAMES:g} frames, {mode} (median of 30)"):
                 pressed = []
                 right = s.real()[me][0] > FULL[2] / 3
@@ -1324,6 +1353,103 @@ def mousebinds():
             hminput("move", *map(float, back))
 
 
+def races():
+    """Things that happen at the same time, or in an unusual order."""
+    with Session(3, anim=True) as s:
+        s.do("togglefloating")
+        s.do("moveactive", "-60", "-40")
+        home = s.real()
+        for wait in (0, 0.05, 0.2):
+            with case(f"race: workspace 2 and back after {wait * 1000:.0f} ms leaves every window in place"):
+                s.send("workspace", "2")
+                time.sleep(wait)
+                s.send("workspace", "1")
+                need_same(s.settle(), home, "after coming back")
+    with Session(2) as s:
+        with case("race: a window dragged by its title during a workspace switch ends parked, without a ring"):
+            global own_clicks
+            wid = s.active()
+            r = s.real()[wid]
+            p = spawn([INPUT, "drag", str(owner(s, wid)), *(f"{v:.0f}" for v in (r[0] + r[2] / 2, r[1] + 14, r[0] + r[2] / 2 - 200, r[1] + 114)), "--hold", "600"],
+                      stdout=subprocess.PIPE, text=True)
+            own_clicks += 1
+            while (line := p.stdout.readline()) and not line.startswith("held"):
+                pass
+            s.send("workspace", "2")
+            need(p.wait(5) == 0, "hminput refused")
+            after = s.settle()
+            need(all(parked(q) for q in after.values()), f"not parked: {[fmt(q) for q in after.values()]}")
+            need_rings(s, [])
+    with Session(1, extra="windowrule = float, title:^(hm-test-2)$\n") as s:
+        with case("race: tiling a new floating window ends fullscreen"):
+            s.do("fullscreen", "0")
+            new = s.open()
+            need(s.clients()[new]["floating"], "the rule did not float the window")
+            s.focus(new)
+            after = s.do("togglefloating")
+            need_tiled(after)
+            need(not any(c["fullscreen"] for c in s.clients().values()), "a window still says fullscreen")
+    with Session(2, extra="windowrule = workspace 4 silent, title:^(hm-test-3)$\n") as s:
+        with case("rule: workspace 4 silent keeps the view and the keyboard"):
+            before, home = s.active(), s.real()
+            # A second process, so this is a real app launch that asks for the keyboard.
+            new = s.open(slow=1)
+            time.sleep(0.5)
+            after = s.settle()
+            need(s.clients()[new]["workspace"]["id"] == 4, f"it is on workspace {s.clients()[new]['workspace']['id']}")
+            need(s.json("activeworkspace")["id"] == 1, "the workspace changed")
+            need(parked(after[new]), f"it shows at {fmt(after[new])}")
+            need_same({w: after[w] for w in home}, home, "the other windows")
+            need(s.active() == before == s.key(), f"active {s.active()}, keyboard in {s.key()}, expected {before}")
+    with Session(2) as s:
+        s.open(slow=1)
+        app, mine = s.apps[-1], s.apps[0].wids()
+        shown = lambda: {w["wid"] for w in s.raw() if w["onscreen"]}
+        with case("hidden: the windows of a hidden app give up their tiles"):
+            app.proc.send_signal(signal.SIGHUP)
+            time.sleep(0.5)
+            rects = s.settle()
+            need(shown() == set(mine), f"on screen are {shown()}, expected {mine}")
+            need_tiled({w: rects[w] for w in mine})
+        with case("hidden: a window opened by a hidden app takes no tile"):
+            app.proc.send_signal(signal.SIGUSR1)
+            time.sleep(0.8)
+            rects = s.settle()
+            need(len(app.wids()) == 2, "the hidden app did not open a window")
+            need(shown() == set(mine), f"on screen are {shown()}, expected {mine}")
+            need_tiled({w: rects[w] for w in mine})
+        with case("hidden: showing the app again tiles all its windows"):
+            app.proc.send_signal(signal.SIGHUP)
+            time.sleep(0.5)
+            after = s.settle()
+            need(shown() == set(after) and len(after) == 4, f"on screen are {shown()} of {sorted(after)}")
+            need_tiled(after)
+    with Session(1) as s:
+        with case("many: 21 windows on one workspace all have a size") as c:
+            for _ in range(20):
+                s.apps[0].proc.send_signal(signal.SIGUSR1)
+                time.sleep(0.08)
+            s.settle()
+            sizes = [c["size"] for c in s.clients().values()]
+            need(len(sizes) == 21, f"{len(sizes)} windows")
+            c.note = f"smallest tile {min(sizes, key=lambda v: v[0] * v[1])}"
+            need(all(w > 0 and h > 0 for w, h in sizes), c.note)
+    with Session(2, follow=1, extra=f"bind = {RARE}, f19, movefocus, l\n") as s:
+        home = s.real()
+        left, right = sorted(home, key=lambda w: home[w][0])
+        back = subprocess.check_output([INPUT, "cursor"], text=True).split()
+        try:
+            with case("follow_mouse: movefocus by key right after a mouse move does not bounce back"):
+                for _ in range(5):
+                    hminput("move", home[right][0] + 300, home[right][1] + 400)
+                    press(s, F19)
+                    for _ in range(4):
+                        time.sleep(0.12)
+                        need(s.active() == left == s.key(), f"active {s.active()}, keyboard in {s.key()}, expected {left}")
+        finally:
+            hminput("move", *map(float, back))
+
+
 def idle():
     with Session(3, anim=True) as s:
         s.do("swapwindow", "l")
@@ -1341,7 +1467,7 @@ def idle():
             need(later - cpu < 0.02, c.note)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, latency, smoothness, moveonly, slowapp, idle]
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, latency, smoothness, moveonly, slowapp, idle]
 
 
 def main():
@@ -1374,20 +1500,29 @@ def main():
     finally:
         for p in children:
             stop(p)
-    failed = [name for ok, name in results if not ok]
+    with open(WORK / "summary.jsonl", "a") as f:
+        f.write(json.dumps([results, numbers, took, clicked, overlapped]) + "\n")
+    return 1 if not results or any(not ok for ok, _ in results) else 0
+
+
+def summary():
+    """Prints the end of the report for all turns of this run."""
+    path = WORK / "summary.jsonl"
+    turns = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    done, figures, times, clicked_in, shared = (sum((t[i] for t in turns), []) for i in range(5))
+    failed = [name for ok, name in done if not ok]
     print("\nNumbers")
-    for name, text in numbers:
+    for name, text in figures:
         print(f"  {name}: {text}")
-    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    print(f"\n{len(done) - len(failed)} passed, {len(failed)} failed")
     for name in failed:
         print(f"  FAIL  {name}")
-    print(f"  Seconds: {', '.join(took)}")
-    if clicked:
-        print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked)}")
-    if overlapped:
-        print(f"  Overlapped with another live test, so less certain: {', '.join(overlapped)}")
-    return 1 if failed or not results else 0
+    print(f"  Seconds: {', '.join(times)}")
+    if clicked_in:
+        print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked_in)}")
+    if shared:
+        print(f"  Overlapped with another live test, so less certain: {', '.join(shared)}")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(summary() if sys.argv[2:] == ["--summary"] else main())
