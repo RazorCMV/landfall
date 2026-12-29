@@ -7,6 +7,7 @@ hyprmac's own answers are only compared against those. One failed case is one FA
 import json
 import os
 import random
+import shutil
 import signal
 import socket
 import statistics
@@ -20,6 +21,8 @@ WINPOS = str(ROOT / "build/tools/winpos")
 TESTWIN = str(ROOT / "build/tools/hmtestwin")
 HYPRMAC = os.environ["HYPRMAC_BIN"]
 WORK = Path(sys.argv[1])
+# HYPRMAC_E2E_KEEP=<dir> keeps the raw motion samples for a closer look.
+KEEP = Path(os.environ["HYPRMAC_E2E_KEEP"]) if os.environ.get("HYPRMAC_E2E_KEEP") else None
 
 GAPS_IN, GAPS_OUT, BORDER = 6, 12, 2
 EDGE = GAPS_OUT + BORDER            # window edge to screen edge
@@ -65,6 +68,7 @@ animations {{
 results = []
 numbers = []
 children = []
+overlapped = []
 
 
 class Failed(Exception):
@@ -105,7 +109,8 @@ def now_ns():
 
 
 def spawn(args, **kw):
-    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, **kw)
+    kw.setdefault("stdin", subprocess.DEVNULL)
+    p = subprocess.Popen(args, **kw)
     children.append(p)
     with open(WORK / "pids", "a") as f:
         f.write(f"{p.pid} {os.path.basename(args[0])}\n")
@@ -128,6 +133,34 @@ def fmt(r):
 
 def far(a, b):
     return max(abs(p - q) for p, q in zip(a, b))
+
+
+lister = None
+
+
+def bounds(pids):
+    """Every window of those processes, as the window server sees it now."""
+    global lister
+    if not lister:
+        lister = spawn([WINPOS, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    lister.stdin.write(",".join(map(str, pids)) + "\n")
+    lister.stdin.flush()
+    return json.loads(lister.stdout.readline())
+
+
+def others():
+    """Live tests of other agents. They share the cursor, focus and CPU with this run."""
+    folder = Path(os.environ.get("TMPDIR", "/tmp")) / "hyprmac-aero-off"
+    out = []
+    for f in folder.glob("pid.*"):
+        pid = int(f.suffix[1:])
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            continue
+        if pid != os.getppid():
+            out.append(pid)
+    return out
 
 
 def screen():
@@ -305,7 +338,9 @@ class Session:
         return [w for a in self.apps for w in a.wids()]
 
     def raw(self):
-        out = json.loads(subprocess.check_output([WINPOS, "hmtestwin", "--pid", ",".join(str(a.proc.pid) for a in self.apps)]))
+        if not self.apps:
+            return []
+        out = bounds([a.proc.pid for a in self.apps])
         known = set(self.wids())
         # An app also owns hidden helper windows, such as its menu bar.
         return [w for w in out if w["wid"] in known]
@@ -313,13 +348,13 @@ class Session:
     def real(self):
         return {w["wid"]: (w["x"], w["y"], w["w"], w["h"]) for w in self.raw()}
 
-    def settle(self, quiet=0.25, timeout=4.0):
+    def settle(self, quiet=0.15, timeout=4.0):
         """Real bounds once nothing has moved for a while."""
         if self.anim:
             quiet += 0.1
         last, since, end = self.real(), time.time(), time.time() + timeout
         while time.time() < end:
-            time.sleep(0.03)
+            time.sleep(0.01)
             got = self.real()
             if got != last:
                 last, since = got, time.time()
@@ -393,6 +428,9 @@ class Watch:
 
     def __exit__(self, *_):
         stop(self.proc)
+        if KEEP:
+            KEEP.mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.file, KEEP / f"watch-{time.time_ns()}.txt")
         known, self.changes = set(self.s.wids()), {}
         for line in self.file.read_text().splitlines():
             f = line.split()
@@ -749,7 +787,7 @@ def run_motion(s, label, steps, subjects):
         for d in steps:
             marks.append(now_ns())
             s.send(*d)
-            time.sleep(ANIM_MS / 1000 + 0.5)
+            time.sleep(ANIM_MS / 1000 + 0.25)
         marks.append(now_ns())
     moves = {}
     with case(f"{label}: every window animates") as c:
@@ -811,12 +849,16 @@ def main():
         for f in SCENARIOS:
             if names and f.__name__ not in names:
                 continue
+            busy = others()
             # A session that cannot start fails its scenario once and the run goes on.
             try:
                 f()
             except Exception as e:
                 with case(f"{f.__name__}: scenario could not run"):
                     raise e
+            if busy or others():
+                overlapped.append(f.__name__)
+                print(f"NOTE  {f.__name__} overlapped with another live test on this Mac", flush=True)
     finally:
         for p in children:
             stop(p)
@@ -827,6 +869,8 @@ def main():
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     for name in failed:
         print(f"  FAIL  {name}")
+    if overlapped:
+        print(f"  Overlapped with another live test, so less certain: {', '.join(overlapped)}")
     return 1 if failed or not results else 0
 
 
