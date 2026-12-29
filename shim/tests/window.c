@@ -22,7 +22,7 @@ static uint32_t ids[4];
 static int events[HM_EV_NATIVE_FULLSCREEN + 1];
 
 static pid_t child, stalled;
-static uint32_t stalled_id, focused_id;
+static uint32_t stalled_id, focused_id, extra_id;
 static AXUIElementRef app, windows[4];
 static pthread_mutex_t border_lock = PTHREAD_MUTEX_INITIALIZER;
 static hm_frame border;
@@ -89,11 +89,31 @@ static void switch_tab(void *unused) {
     }
 }
 
+static id fixture_window(int i) {
+    id w = send0(id, objc_getClass("NSWindow"), "alloc");
+    w = ((id (*)(id, SEL, CGRect, unsigned long, unsigned long, BOOL))objc_msgSend)(
+        w, sel_registerName("initWithContentRect:styleMask:backing:defer:"),
+        CGRectMake(60 + i * 170, 110, 160, 100), 15, 2, NO);
+    send1(void, w, "setTitle:", CFStringRef, CFSTR("hyprmac test"));
+    send1(void, w, "orderFront:", id, nil);
+    return w;
+}
+
+static void open_extra(void *unused) {
+    (void)unused;
+    fixture_window(4);
+}
+
 static void fixture(void) {
     dispatch_source_t parent = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, getppid(),
                                                        DISPATCH_PROC_EXIT, dispatch_get_main_queue());
     dispatch_source_set_event_handler_f(parent, parent_gone);
     dispatch_resume(parent);
+    signal(SIGURG, SIG_IGN);
+    dispatch_source_t extra = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGURG, 0,
+                                                     dispatch_get_main_queue());
+    dispatch_source_set_event_handler_f(extra, open_extra);
+    dispatch_resume(extra);
     signal(SIGUSR2, SIG_IGN);
     dispatch_source_t tabs = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR2, 0,
                                                     dispatch_get_main_queue());
@@ -106,12 +126,7 @@ static void fixture(void) {
     id nsapp = send0(id, objc_getClass("NSApplication"), "sharedApplication");
     send1(BOOL, nsapp, "setActivationPolicy:", long, 0);
     for (int i = 0; i < 4; i++) {
-        id w = send0(id, objc_getClass("NSWindow"), "alloc");
-        w = ((id (*)(id, SEL, CGRect, unsigned long, unsigned long, BOOL))objc_msgSend)(
-            w, sel_registerName("initWithContentRect:styleMask:backing:defer:"),
-            CGRectMake(60 + i * 170, 110, 160, 100), 15, 2, NO);
-        send1(void, w, "setTitle:", CFStringRef, CFSTR("hyprmac test"));
-        send1(void, w, "orderFront:", id, nil);
+        id w = fixture_window(i);
         if (i == 1) second = w;
         if (i == 0) {
             first = w;
@@ -182,8 +197,16 @@ static void record(hm_event e) {
     if (e.pid == stalled && stalled && e.kind == HM_EV_WINDOW_CREATED) stalled_id = e.wid;
     if (e.pid == child && (e.kind == HM_EV_APP_HIDDEN || e.kind == HM_EV_APP_SHOWN))
         events[e.kind]++;
-    for (int i = 0; i < 4; i++)
-        if (e.wid == ids[i]) events[e.kind]++;
+    for (int i = 0; i < 4; i++) {
+        if (e.wid != ids[i]) continue;
+        events[e.kind]++;
+        return;
+    }
+    if (e.pid == child && e.kind == HM_EV_WINDOW_CREATED) {
+        require(events[HM_EV_APP_SHOWN] == 1, "extra window follows unhide");
+        extra_id = e.wid;
+        events[e.kind]++;
+    }
 }
 
 static void pump(int ms) {
@@ -505,8 +528,16 @@ int main(int argc, char **argv) {
     await_count(HM_EV_WINDOW_DESTROYED, 1, "close");
     require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanTrue), "hide");
     await_count(HM_EV_APP_HIDDEN, 1, "hide event");
-    require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanFalse), "unhide");
+    require(!kill(child, SIGURG), "open while hidden");
+    pump(300);
+    // AppKit may unhide the app automatically when ordering the new window.
+    if (!events[HM_EV_APP_SHOWN])
+        require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanFalse), "unhide");
     await_count(HM_EV_APP_SHOWN, 1, "unhide event");
+    await_count(HM_EV_WINDOW_CREATED, 5, "discover after unhide");
+    pump(150);
+    require(events[HM_EV_WINDOW_CREATED] == 5 && hm_window_info_get(extra_id, &info) &&
+            info.flags == (HM_WIN_STANDARD | HM_WIN_RESIZABLE | HM_WIN_MOVABLE), "new window tileable once");
     kill(getpid(), SIGTERM);
     await_count(HM_EV_QUIT, 1, "terminate");
     kill(getpid(), SIGHUP);

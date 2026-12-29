@@ -357,6 +357,14 @@ static void update_title(Window *w) {
 
 static uint32_t discover(App *a, AXUIElementRef ax);
 
+// Hidden apps can expose incomplete window attributes. Unhide schedules a scan.
+static bool can_discover(App *a) {
+    os_unfair_lock_lock(&lock);
+    bool ready = !a->hidden && !a->stopped;
+    os_unfair_lock_unlock(&lock);
+    return ready;
+}
+
 typedef struct {
     App *app;
     AXUIElementRef ax;
@@ -373,7 +381,7 @@ static void window_notice(void *ctx) {
                 break;
             }
         }
-    } else {
+    } else if (can_discover(a)) {
         discover(a, event->ax);
         dispatch_source_merge_data(a->work, SCAN);
     }
@@ -437,15 +445,14 @@ static uint32_t discover(App *a, AXUIElementRef ax) {
     w->title = copy_attr(ax, kAXTitleAttribute);
     watch(a, ax, kAXTitleChangedNotification);
     os_unfair_lock_lock(&lock);
+    if (a->hidden || a->stopped) {
+        os_unfair_lock_unlock(&lock);
+        release_window(w);
+        return 0;
+    }
     w->next = a->windows;
     a->windows = w;
-    if (!a->stopped) {
-        // The core must know at creation that the window is not visible, before APP_HIDDEN arrives.
-        if (a->hidden) w->info.flags |= HM_WIN_HIDDEN;
-        emit(w, HM_EV_WINDOW_CREATED, 0);
-        if (a->hidden)
-            hm_post(&(hm_event){.kind = HM_EV_APP_HIDDEN, .pid = a->pid, .t_ns = hm_now_ns()});
-    }
+    emit(w, HM_EV_WINDOW_CREATED, 0);
     os_unfair_lock_unlock(&lock);
     return wid;
 }
@@ -667,7 +674,7 @@ static void work(void *ctx) {
     App *a = ctx;
     unsigned tasks = dispatch_source_get_data(a->work);
     drain(a);
-    if (tasks & SCAN) {
+    if ((tasks & SCAN) && can_discover(a)) {
         bool complete = scan(a);
         if (!update_focus(a) || !complete) retry_later(a);
         else {
