@@ -1,4 +1,4 @@
-// clang -O2 -Wall -Wextra -Werror -DHM_BORDER_TEST shim/tests/overlay.m shim/hm_border.m -framework Cocoa -framework QuartzCore -o build/overlay
+// clang -O2 -Wall -Wextra -Werror -DHM_BORDER_TEST shim/tests/overlay.m shim/hm_border.m shim/hm_stubs.c -framework Cocoa -framework QuartzCore -o build/overlay
 #include "../hm_internal.h"
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>

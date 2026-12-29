@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 enum { KEY_COUNT = 256, MOD_COUNT = 16 };
 
@@ -58,8 +59,15 @@ static void refresh_windows(snapshot *map) {
         map->windows = buffer;
         map->capacity = n;
     }
+    int pid = getpid();
     for (size_t i = 0; i < n; i++) {
         CFDictionaryRef info = CFArrayGetValueAtIndex(list, i);
+        // Per-window border panels share the normal layer with their targets.
+        int owner, sharing;
+        if (CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowOwnerPID), kCFNumberIntType, &owner) &&
+            owner == pid &&
+            CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowSharingState), kCFNumberIntType, &sharing) &&
+            sharing == kCGWindowSharingNone) continue;
         int layer;
         double alpha;
         hit_window *w = &map->windows[map->count];

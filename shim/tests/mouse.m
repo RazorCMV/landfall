@@ -1,4 +1,4 @@
-// clang -O2 -Wall -Wextra -Werror shim/tests/mouse.m shim/hm_input.c shim/hm_border.m -framework QuartzCore -framework Cocoa -framework CoreGraphics -o build/mouse
+// clang -O2 -Wall -Wextra -Werror shim/tests/mouse.m shim/hm_input.c shim/hm_border.m shim/hm_stubs.c -framework QuartzCore -framework Cocoa -framework CoreGraphics -o build/mouse
 #include "../hm_internal.h"
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
