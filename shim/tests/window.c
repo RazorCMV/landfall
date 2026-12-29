@@ -1,8 +1,9 @@
-// Run from the repo root. Link only the window shim and the other modules' stubs.
-// clang -O2 -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,stubs}.c -o /tmp/hm-window-test
+// Run from the repo root. Use the real input tap to verify global hotkeys.
+// clang -O2 -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,input,stubs}.c -o /tmp/hm-window-test
 // scripts/aero-off /tmp/hm-window-test
 #include "hm_internal.h"
 #include <ApplicationServices/ApplicationServices.h>
+#include <Carbon/Carbon.h>
 #include <objc/message.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
@@ -156,6 +157,7 @@ static void offscreen(void) {
 static void record(hm_event e) {
     if (e.kind == HM_EV_FRAME || e.kind == HM_EV_QUIT) events[e.kind]++;
     if (e.kind == HM_EV_WINDOW_FOCUSED) focused_id = e.wid;
+    if (e.kind == HM_EV_HOTKEY && e.a == 1337) events[e.kind]++;
     if (e.pid == stalled && stalled && e.kind == HM_EV_WINDOW_CREATED) stalled_id = e.wid;
     if (e.pid == child && (e.kind == HM_EV_APP_HIDDEN || e.kind == HM_EV_APP_SHOWN))
         events[e.kind]++;
@@ -327,6 +329,76 @@ static void isolation_test(char *path) {
     require(info.x == frames[0].x && info.w == frames[0].w, "stalled app recovered latest frame");
 }
 
+static pid_t front_pid(void) {
+    id pool = send0(id, objc_getClass("NSAutoreleasePool"), "new");
+    id ws = send0(id, objc_getClass("NSWorkspace"), "sharedWorkspace");
+    id front = send0(id, ws, "frontmostApplication");
+    pid_t pid = send0(pid_t, front, "processIdentifier");
+    send0(void, pool, "drain");
+    return pid;
+}
+
+static uint32_t top_window(void) {
+    CFArrayRef list = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    require(list != NULL, "window order");
+    uint32_t top = 0;
+    for (CFIndex i = 0; !top && i < CFArrayGetCount(list); i++) {
+        uint32_t wid = (uintptr_t)CFArrayGetValueAtIndex(list, i);
+        for (int j = 0; j < 4; j++) if (wid == ids[j]) top = wid;
+    }
+    CFRelease(list);
+    return top;
+}
+
+static void check_focus(int index) {
+    pump(150);
+    if (index < 0) {
+        require(front_pid() == getpid() && !focused_id, "empty workspace owns keyboard");
+        id nsapp = send0(id, objc_getClass("NSApplication"), "sharedApplication");
+        require(!send0(id, nsapp, "keyWindow"), "no key window");
+        return;
+    }
+    require(front_pid() == child, "fixture is active");
+    AXUIElementRef focused = NULL;
+    require(!AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&focused), "focus");
+    require(CFEqual(focused, windows[index]) && focused_id == ids[index], "key window unchanged");
+    CFRelease(focused);
+}
+
+static void check_hotkey(void) {
+    require(!hm_hotkey_register(1337, HM_MOD_SHIFT | HM_MOD_CTRL | HM_MOD_ALT | HM_MOD_SUPER, kVK_F19),
+            "register test hotkey");
+    for (int down = 1; down >= 0; down--) {
+        CGEventRef e = CGEventCreateKeyboardEvent(NULL, kVK_F19, down);
+        CGEventSetFlags(e, kCGEventFlagMaskShift | kCGEventFlagMaskControl |
+                           kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand);
+        CGEventPost(kCGSessionEventTap, e);
+        CFRelease(e);
+    }
+    pump(150);
+    hm_hotkey_clear();
+    require(events[HM_EV_HOTKEY] == 1, "global hotkey");
+    events[HM_EV_HOTKEY] = 0;
+}
+
+static void focus_test(void) {
+    hm_focus_window(ids[1]);
+    check_focus(1);
+    hm_raise_window(ids[2]);
+    check_focus(1);
+    require(top_window() == ids[2], "raise within active app");
+    hm_focus_window(0);
+    check_focus(-1);
+    require(top_window() == ids[2], "empty workspace preserves order");
+    check_hotkey();
+    hm_raise_window(ids[3]);
+    check_focus(-1);
+    require(top_window() == ids[3], "raise inactive app window");
+    hm_focus_window(ids[1]);
+    check_focus(1);
+    check_hotkey();
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) { fixture(); return 0; }
     setbuf(stdout, NULL);
@@ -383,13 +455,7 @@ int main(int argc, char **argv) {
     require(matches(0, border_frame()), "border follows external resize");
     kill(child, SIGUSR1);
     await_count(HM_EV_TITLE_CHANGED, 1, "title changed");
-    hm_focus_window(ids[1]);
-    pump(200);
-    AXUIElementRef focused = NULL;
-    require(!AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&focused), "focus");
-    require(CFEqual(focused, windows[1]), "focused window");
-    require(focused_id == ids[1], "focus event");
-    CFRelease(focused);
+    focus_test();
     hm_minimize_window(ids[1], 1);
     await_count(HM_EV_WINDOW_MINIMIZED, 1, "minimize");
     hm_minimize_window(ids[1], 0);
