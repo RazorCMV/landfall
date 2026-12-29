@@ -101,6 +101,9 @@ pub extern service Shim {
     fn warp_cursor(x: f64, y: f64) = "hm_warp_cursor"
     fn window_at(x: f64, y: f64) -> u32 = "hm_window_at"
 
+    fn border_attach(wid: u32, width: f64, radius: f64, rgba_a: u32, rgba_b: u32, angle_deg: f64) = "hm_border_attach"
+    fn border_detach(wid: u32) = "hm_border_detach"
+    fn border_clear() = "hm_border_clear"
     fn border_set(x: f64, y: f64, w: f64, h: f64, width: f64, radius: f64, rgba_a: u32, rgba_b: u32, angle_deg: f64) = "hm_border_set"
 
     fn exec(cmd: [u8]) = "hm_exec"

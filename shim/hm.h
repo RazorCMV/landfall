@@ -121,7 +121,12 @@ void hm_mouse_follow(int32_t on);
 void hm_warp_cursor(double x, double y);
 uint32_t hm_window_at(double x, double y); // topmost managed window under a point, 0 if none
 
-// ---- border (hm_border.c) ----
+// ---- border (hm_border.m) ----
+// One click-through ring just outside each window. Attach also updates its style.
+void hm_border_attach(uint32_t wid, double width, double radius, uint32_t rgba_a, uint32_t rgba_b, double angle_deg);
+void hm_border_detach(uint32_t wid);
+void hm_border_clear(void);
+
 // One overlay ring around a rect, above normal windows, click-through. w <= 0 hides it.
 // Colors are 0xRRGGBBAA. A gradient runs from rgba_a to rgba_b at angle_deg.
 void hm_border_set(double x, double y, double w, double h, double width, double radius, uint32_t rgba_a, uint32_t rgba_b, double angle_deg);

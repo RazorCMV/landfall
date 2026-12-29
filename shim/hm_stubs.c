@@ -16,6 +16,10 @@ WEAK int32_t hm_input_start(void) { return 0; }
 WEAK void hm_input_stop(void) {}
 WEAK int32_t hm_border_start(void) { return 0; }
 WEAK void hm_border_stop(void) {}
+WEAK void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uint32_t b, double angle) { (void)wid; (void)width; (void)radius; (void)a; (void)b; (void)angle; }
+WEAK void hm_border_detach(uint32_t wid) { (void)wid; }
+WEAK void hm_border_clear(void) {}
+WEAK void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) { (void)wid; (void)x; (void)y; (void)w; (void)h; }
 WEAK void hm_ipc_stop(void) {}
 WEAK int32_t hm_window_info_get(uint32_t wid, hm_window_info *out) { (void)wid; (void)out; return 0; }
 WEAK uint64_t hm_window_title(uint32_t wid, uint8_t *buf, size_t cap) { (void)wid; (void)buf; (void)cap; return 0; }
