@@ -465,3 +465,60 @@ test "a lone window gets the single rect in both layouts" {
     }
     assert single(area, cfg) == hm.Rect { x: 14.0, y: 52.0, w: 1682.0, h: 1046.0 }
 }
+
+priv fn cell_of(t: Tree, wid: u32, cfg: hm.config.Config) -> hm.Rect {
+    for p in t.arrange(AREA, cfg) { if p.wid == wid { return p.rect } }
+    hm.Rect {}
+}
+
+test "dragging a side moves that side and keeps the opposite one" {
+    let cfg = hm.config.Config {}
+    for kind in ["dwindle", "master"] {
+        let t = Tree.new(kind)
+        for wid in [1u32, 2, 3, 4] { t.insert(wid, wid - 1, AREA, cfg) }
+        let old = cell_of(t, 3, cfg)
+        let want = old
+        want.x -= 40.0
+        want.w += 40.0
+        t.reshape(3, want, Edges { left: true }, AREA, cfg)
+        assert cell_of(t, 3, cfg).near(want, 1.01)
+        let taller = want
+        taller.y -= 30.0
+        taller.h += 30.0
+        t.reshape(3, taller, Edges { top: true }, AREA, cfg)
+        assert cell_of(t, 3, cfg).near(taller, 1.01)
+    }
+}
+
+test "dragging a side on the edge of the area resizes at the other side" {
+    let cfg = hm.config.Config {}
+    for kind in ["dwindle", "master"] {
+        let t = Tree.new(kind)
+        for wid in [1u32, 2] { t.insert(wid, wid - 1, AREA, cfg) }
+        let old = cell_of(t, 1, cfg)
+        let want = old
+        want.x += 40.0
+        want.w -= 40.0
+        t.reshape(1, want, Edges { left: true }, AREA, cfg)
+        assert cell_of(t, 1, cfg).x == old.x && hm.absf(cell_of(t, 1, cfg).w - want.w) < 1.01
+    }
+}
+
+test "every window keeps some room, however many there are" {
+    let area = hm.Rect { w: 1000.0, h: 800.0 }
+    for ratio in [0.1f64, 1.0, 1.9] {
+        let cfg = hm.config.Config {}
+        cfg.dwindle.default_split_ratio = ratio
+        let t = Tree.new("dwindle")
+        for wid in 1u32..22 {
+            t.insert(wid, wid - 1, area, cfg)
+            for p in cells(t, area, cfg) { assert p.rect.w >= MIN_CELL && p.rect.h >= MIN_CELL }
+        }
+        t.set_kind("master")
+        t.set_kind("dwindle")
+        let order = t.windows()
+        t.loosen(area, cfg)
+        assert t.windows().len() == 21 && order.len() == 21
+        for p in cells(t, area, cfg) { assert p.rect.w >= MIN_CELL && p.rect.h >= MIN_CELL }
+    }
+}

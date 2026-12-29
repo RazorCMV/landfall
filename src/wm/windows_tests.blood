@@ -151,10 +151,8 @@ test "a tiled window snaps back, or swaps with the one it was dropped on" {
     let away = home.translate(12.0, 9.0)
     let out = step(mut st, .WindowMoved { wid: 1, rect: away }, 0)
     assert placed(out, 1).rect == home && placed(out, 1).anim == .Move && placed(out, 2).n == 0
-    // An app that refuses the rect does not start a loop.
-    assert step(mut st, .WindowMoved { wid: 1, rect: away }, 0).len() == 0
-    // Much later it is the user again.
-    assert placed(step(mut st, .WindowMoved { wid: 1, rect: away }, 5 * LATER), 1).n == 1
+    // Every drag counts, also one to the same spot.
+    assert placed(step(mut st, .WindowMoved { wid: 1, rect: away }, 1000), 1).n == 1
     let onto = home.centered_in(at(st, 2))
     let dropped = step(mut st, .WindowMoved { wid: 1, rect: onto }, 9 * LATER)
     assert placed(dropped, 1).n == 1
@@ -169,7 +167,6 @@ test "a tiled window that the user resized is placed again or followed" {
     r.w += 40.0
     let _ = step(mut st, .WindowResized { wid: 1, rect: r }, 0)
     assert !at(st, 1).intersects(at(st, 2))
-    assert step(mut st, .WindowResized { wid: 1, rect: r }, 0).len() == 0
     assert_sound(st)
 }
 

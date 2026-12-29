@@ -25,9 +25,19 @@ priv struct Win {
     fresh: bool = true
     /// The real rect may differ from `target`: the next `Place` always goes out.
     dirty: bool = false
-    /// Last rect reported for a tiled window, and when. See `is_repeat`.
+    /// Last rect that was corrected, how many corrections its tile got, and when the last one
+    /// was. See `refuses`.
     seen: hm.Rect = hm.Rect {}
-    seen_ns: u64 = 0
+    fixes: u32 = 0
+    fixed_ns: u64 = 0
+    fixed_for: hm.Rect = hm.Rect {}
+    /// Last parking spot, when the window left it, and how many late reports from there were
+    /// answered since. See `is_near_park`.
+    parked: Option<hm.Rect> = .None
+    left_ns: u64 = 0
+    late: u32 = 0
+    /// A `silent` rule opened it: until then its own claim to focus is turned down once.
+    silent_until: u64 = 0
 }
 
 /// One workspace. Special ones have ids from `SPECIAL_BASE` up. See `space_index`.
@@ -86,6 +96,10 @@ pub struct State {
     priv os_focus: u32 = 0
     /// `Focus(0)` went out and the OS has not confirmed it yet.
     priv clearing: bool = false
+    /// `focused` was asked for again after the OS reported another window.
+    priv insisted: bool = false
+    /// How long a tile change is animated.
+    priv move_ns: u64 = 0
     /// Every window that had focus, most recent last. Spans workspaces.
     priv history: Vec<u32> = []
     /// Windows that an `unmanaged` rule told us to leave alone.
@@ -111,7 +125,7 @@ const SPECIAL_BASE: u32 = 1000
 const MAX_SPECIALS: u32 = 99
 
 pub fn State.new(cfg: hm.config.Config, monitors: Vec<hm.Monitor>) -> State {
-    let st = State { cfg: cfg.clone(), rules: compile_rules(cfg.rules) }
+    let st = State { cfg: cfg.clone(), rules: compile_rules(cfg.rules), move_ns: move_time(cfg.animations) }
     if monitors.len() == 0 {
         // No display is attached (lid closed, all asleep). `MonitorsChanged` replaces this one.
         let r = hm.Rect { w: 1440.0, h: 900.0 }

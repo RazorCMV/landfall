@@ -11,6 +11,9 @@ priv const NIL: u64 = std.u64.MAX
 priv const RATIO_MIN: f64 = 0.1
 priv const RATIO_MAX: f64 = 1.9
 
+/// Smallest side that a cut leaves to each half, as long as the box has room for two.
+priv const MIN_CELL: f64 = 60.0
+
 @derive(Copy, Eq)
 priv enum Split {
     SideBySide
@@ -46,13 +49,20 @@ priv fn is_side_by_side(n: Node, box: hm.Rect, preserve: bool) -> bool {
     }
 }
 
+/// Length of the first part of a span. Neither part gets shorter than `MIN_CELL`. A span
+/// without room for that is halved.
+priv fn first_part(span: f64, share: f64) -> f64 {
+    if span < 2.0 * MIN_CELL { return (span / 2.0).round() }
+    std.f64.clamp((span * share).round(), MIN_CELL, span - MIN_CELL)
+}
+
 /// Cuts `box` in two on a whole point.
 priv fn cut(box: hm.Rect, side_by_side: bool, first_share: f64) -> (hm.Rect, hm.Rect) {
     if side_by_side {
-        let w = std.f64.clamp((box.w * first_share).round(), 0.0, box.w)
+        let w = first_part(box.w, first_share)
         return (hm.Rect { w: w, ..box }, hm.Rect { x: box.x + w, w: box.w - w, ..box })
     }
-    let h = std.f64.clamp((box.h * first_share).round(), 0.0, box.h)
+    let h = first_part(box.h, first_share)
     (hm.Rect { h: h, ..box }, hm.Rect { y: box.y + h, h: box.h - h, ..box })
 }
 
@@ -114,6 +124,24 @@ priv fn settle(mut nodes: Vec<Node>, i: u64, box: hm.Rect) {
     settle(mut nodes, n.second, halves.1)
 }
 
+priv fn can_split(box: hm.Rect) -> bool { std.f64.max(box.w, box.h) >= 2.0 * MIN_CELL }
+
+/// `at` if its box has room for two windows, else the largest leaf that has, else `at`.
+priv fn roomy_leaf(nodes: Vec<Node>, at: u64, area: hm.Rect, preserve: bool) -> u64 {
+    if can_split(box_of(nodes, at, area, preserve)) { return at }
+    let best = at
+    let best_size = 0.0
+    for i in 0..nodes.len() {
+        if nodes[i].first != NIL { continue }
+        let box = box_of(nodes, i, area, preserve)
+        if can_split(box) && box.w * box.h > best_size {
+            best = i
+            best_size = box.w * box.h
+        }
+    }
+    best
+}
+
 priv fn dwindle_insert(mut nodes: Vec<Node>, wid: u32, near: u32, area: hm.Rect, cfg: hm.config.Dwindle) {
     if nodes.is_empty() {
         nodes.push(Node { wid: wid })
@@ -121,7 +149,7 @@ priv fn dwindle_insert(mut nodes: Vec<Node>, wid: u32, near: u32, area: hm.Rect,
     }
     if cfg.preserve_split { settle(mut nodes, 0, area) }
     let found = find_leaf(nodes, near)
-    let at = if found == NIL { last_leaf(nodes) } else { found }
+    let at = roomy_leaf(nodes, if found == NIL { last_leaf(nodes) } else { found }, area, cfg.preserve_split)
     let old = nodes[at]
     let box = box_of(nodes, at, area, cfg.preserve_split)
     let a = nodes.len()
@@ -189,6 +217,56 @@ priv fn dwindle_toggle(mut nodes: Vec<Node>, wid: u32) {
     }
 }
 
+/// Moves the line of split `i` by `d` points, from where it really is on screen.
+priv fn shift_line(mut nodes: Vec<Node>, i: u64, d: f64, box: hm.Rect, horizontal: bool) {
+    let span = if horizontal { box.w } else { box.h }
+    if span < 1.0 { return }
+    let share = nodes[i].ratio / 2.0
+    let shown = first_part(span, share)
+    // Keep the fraction of a point that rounding hides, so that small steps add up.
+    let from = if hm.absf(span * share - shown) < 1.0 { span * share } else { shown }
+    nodes[i].ratio = std.f64.clamp(2.0 * (from + d) / span, RATIO_MIN, RATIO_MAX)
+}
+
+/// Moves one side of `leaf` outward by `d`: the right or bottom side with `after`, else the
+/// left or top one. False when that side lies on the edge of the area.
+priv fn move_side(mut nodes: Vec<Node>, leaf: u64, d: f64, horizontal: bool, after: bool, area: hm.Rect, preserve: bool) -> bool {
+    let child = leaf
+    let up = nodes[leaf].parent
+    while up != NIL {
+        let box = box_of(nodes, up, area, preserve)
+        if is_side_by_side(nodes[up], box, preserve) == horizontal && (nodes[up].first == child) == after {
+            shift_line(mut nodes, up, if after { d } else { 0.0 - d }, box, horizontal)
+            return true
+        }
+        child = up
+        up = nodes[up].parent
+    }
+    false
+}
+
+/// The user drags one side of a window. That side moves by `edge`, and the opposite side
+/// stays where it is. A side on the edge of the area cannot move, so the window changes
+/// size by `size` at its other side.
+priv fn dwindle_drag(mut nodes: Vec<Node>, wid: u32, edge: f64, size: f64, horizontal: bool, after: bool, area: hm.Rect, preserve: bool) {
+    let leaf = find_leaf(nodes, wid)
+    if leaf == NIL { return }
+    if preserve { settle(mut nodes, 0, area) }
+    let was = box_of(nodes, leaf, area, preserve)
+    if !move_side(mut nodes, leaf, edge, horizontal, after, area, preserve) {
+        if size != 0.0 { grow_axis(mut nodes, leaf, size, horizontal, area, preserve) }
+        return
+    }
+    let now = box_of(nodes, leaf, area, preserve)
+    let slip = match (horizontal, after) {
+        (true, true) => now.x - was.x
+        (true, false) => was.right() - now.right()
+        (false, true) => now.y - was.y
+        (false, false) => was.bottom() - now.bottom()
+    }
+    if slip != 0.0 { let _ = move_side(mut nodes, leaf, slip, horizontal, !after, area, preserve) }
+}
+
 /// Moves the nearest split along one axis so that the side holding `leaf` grows by `d`.
 priv fn grow_axis(mut nodes: Vec<Node>, leaf: u64, d: f64, horizontal: bool, area: hm.Rect, preserve: bool) {
     let child = leaf
@@ -196,11 +274,7 @@ priv fn grow_axis(mut nodes: Vec<Node>, leaf: u64, d: f64, horizontal: bool, are
     while up != NIL {
         let box = box_of(nodes, up, area, preserve)
         if is_side_by_side(nodes[up], box, preserve) == horizontal {
-            let span = if horizontal { box.w } else { box.h }
-            if span < 1.0 { return }
-            let step = 2.0 * d / span
-            let ratio = if nodes[up].first == child { nodes[up].ratio + step } else { nodes[up].ratio - step }
-            nodes[up].ratio = std.f64.clamp(ratio, RATIO_MIN, RATIO_MAX)
+            shift_line(mut nodes, up, if nodes[up].first == child { d } else { 0.0 - d }, box, horizontal)
             return
         }
         child = up

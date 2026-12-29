@@ -75,6 +75,8 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
             if st.spaces[s].fs == wid { st.spaces[s].fs = 0 }
             st.wins[w].floating = !floating
             if floating {
+                // As a tile it lies below a fullscreen window, so that one has to give way.
+                st.spaces[s].fs = 0
                 tile(mut st, wid, ws)
             } else {
                 st.spaces[s].tree.remove(wid)
@@ -109,8 +111,9 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
                 return
             }
             if is_pseudo(st, w) {
+                let own = st.wins[w].float_rect
                 let r = st.wins[w].target
-                set_pseudo_size(mut st, w, r.w + dx, r.h + dy)
+                set_pseudo_size(mut st, w, if dx != 0.0 { r.w + dx } else { own.w }, if dy != 0.0 { r.h + dy } else { own.h })
             } else {
                 st.spaces[s].tree.resize(wid, dx, dy, area, st.cfg)
             }
@@ -228,6 +231,8 @@ priv fn apply_layout(mut st: State) {
     for i in 0..st.spaces.len() {
         if st.spaces[i].tree.kind() != st.cfg.general.layout {
             st.spaces[i].tree.set_kind(st.cfg.general.layout)
+            let area = area_of(st, st.spaces[i].id)
+            st.spaces[i].tree.loosen(area, st.cfg)
         }
     }
 }

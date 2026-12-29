@@ -24,9 +24,20 @@ priv fn corner(frame: hm.Rect, r: hm.Rect, right: bool) -> hm.Rect {
     hm.Rect { x, y: frame.bottom() - 1.0, w: r.w, h: r.h }
 }
 
+/// True when a window parked at `r` would show on another monitor, there or where macOS
+/// moves it to: it keeps 40 points of the width and 32 of the height on screen.
 priv fn spills(st: State, r: hm.Rect, mon: u64) -> bool {
+    let f = st.mons[mon].info.frame
+    let kept = hm.Rect {
+        x: max2(min2(r.x, f.right() - 40.0), f.x - r.w + 40.0)
+        y: min2(r.y, f.bottom() - 32.0)
+        w: r.w
+        h: r.h
+    }
     for i in 0..st.mons.len() {
-        if i != mon && st.mons[i].info.frame.intersects(r) { return true }
+        if i == mon { continue }
+        let other = st.mons[i].info.frame
+        if other.intersects(r) || other.intersects(kept) { return true }
     }
     false
 }
@@ -103,6 +114,12 @@ priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: 
     st.wins[w].target = goal
     st.wins[w].fresh = false
     st.wins[w].dirty = false
+    if !visible {
+        st.wins[w].parked = .Some(goal)
+    } else if !was_shown {
+        st.wins[w].left_ns = st.now
+        st.wins[w].late = 0
+    }
     let from: Option<hm.Rect> = .None
     if visible && !fresh && !was_shown { from = .Some(park(st, home, mon, right)) }
     let kind = if visible {
@@ -137,6 +154,26 @@ priv fn sensible_float(r: hm.Rect, usable: hm.Rect) -> hm.Rect {
     let w = if r.w < MIN_SIZE || r.w > usable.w * 0.9 { usable.w * 0.6 } else { r.w }
     let h = if r.h < MIN_SIZE || r.h > usable.h * 0.9 { usable.h * 0.6 } else { r.h }
     hm.Rect { w, h }.centered_in(usable)
+}
+
+/// Moves and shrinks `r` until it lies inside `area`.
+priv fn fit(r: hm.Rect, area: hm.Rect) -> hm.Rect {
+    let w = min2(r.w, area.w)
+    let h = min2(r.h, area.h)
+    hm.Rect {
+        x: max2(area.x, min2(r.x, area.right() - w))
+        y: max2(area.y, min2(r.y, area.bottom() - h))
+        w
+        h
+    }
+}
+
+/// Takes the rect of a window along to another monitor. A floating window has to fit there.
+/// A tiled one only remembers its natural size.
+priv fn carry_rect(mut st: State, w: u64, a: hm.Rect, b: hm.Rect) {
+    if a == b { return }
+    let r = st.wins[w].float_rect.translate(b.x - a.x, b.y - a.y)
+    st.wins[w].float_rect = if st.wins[w].floating { fit(r, b) } else { r }
 }
 
 /// Smallest side a dispatcher or a mouse drag gives to a floating window.

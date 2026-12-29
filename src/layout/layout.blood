@@ -160,9 +160,57 @@ pub fn Tree.move_window(mut t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: 
 pub fn Tree.resize(mut t: Tree, wid: u32, dx: f64, dy: f64, area: hm.Rect, cfg: hm.config.Config) {
     if !dx.is_finite() || !dy.is_finite() { return }
     if t.is_master {
-        master_resize(mut t.master, wid, dx, dy, whole(area), cfg.master)
+        master_resize(mut t.master, wid, dx, dy, whole(area), cfg.master, false)
     } else {
         dwindle_resize(mut t.nodes, wid, dx, dy, whole(area), cfg.dwindle.preserve_split)
+    }
+}
+
+/// The sides of a window that a drag moves.
+@derive(Copy, Eq, Show)
+pub struct Edges {
+    left: bool = false
+    right: bool = false
+    top: bool = false
+    bottom: bool = false
+}
+
+/// A resize by the user: puts the dragged `edges` of `wid` where `want` has them. The other
+/// sides stay where they are, as far as the layout allows.
+pub fn Tree.reshape(mut t: Tree, wid: u32, want: hm.Rect, edges: Edges, area: hm.Rect, cfg: hm.config.Config) {
+    if !want.x.is_finite() || !want.y.is_finite() || !want.w.is_finite() || !want.h.is_finite() { return }
+    let all = t.arrange(area, cfg)
+    let .Some(at) = all.find_index { p => p.wid == wid } else { return }
+    let now = all[at].rect
+    let dw = want.w - now.w
+    let dh = want.h - now.h
+    if edges.right { drag_side(mut t, wid, want.right() - now.right(), dw, true, true, area, cfg) }
+    if edges.left { drag_side(mut t, wid, now.x - want.x, dw, true, false, area, cfg) }
+    if edges.bottom { drag_side(mut t, wid, want.bottom() - now.bottom(), dh, false, true, area, cfg) }
+    if edges.top { drag_side(mut t, wid, now.y - want.y, dh, false, false, area, cfg) }
+}
+
+priv fn drag_side(mut t: Tree, wid: u32, edge: f64, size: f64, horizontal: bool, after: bool, area: hm.Rect, cfg: hm.config.Config) {
+    if edge == 0.0 && size == 0.0 { return }
+    if t.is_master {
+        master_drag(mut t.master, wid, edge, size, horizontal, after, whole(area), cfg.master)
+    } else {
+        dwindle_drag(mut t.nodes, wid, edge, size, horizontal, after, whole(area), cfg.dwindle.preserve_split)
+    }
+}
+
+/// `set_kind` does not know the area, so its dwindle spiral can run out of room. This
+/// builds the tree again with roomier splits when it did.
+pub fn Tree.loosen(mut t: Tree, area: hm.Rect, cfg: hm.config.Config) {
+    if t.is_master || !cells(t, area, cfg).any({ p => p.rect.w < MIN_CELL || p.rect.h < MIN_CELL }) { return }
+    let wids = t.windows()
+    // New windows go last, which keeps the order.
+    let rules = hm.config.Dwindle { force_split: 2, ..cfg.dwindle }
+    t.nodes.clear()
+    let near: u32 = 0
+    for wid in wids {
+        dwindle_insert(mut t.nodes, wid, near, whole(area), rules)
+        near = wid
     }
 }
 

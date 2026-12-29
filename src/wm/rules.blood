@@ -66,10 +66,12 @@ priv fn wish_for(rules: Vec<Rule>, info: hm.WindowInfo) -> Wish {
     for r in rules {
         if !pattern_hits(r.class, info.app_id) && !pattern_hits(r.class, info.app_name) { continue }
         if !pattern_hits(r.title, info.title) { continue }
+        // `float off` takes back what an earlier rule asked for.
+        let on = !(r.args.len() == 2 && is_off(r.args[1]))
         match r.verb {
-            "unmanaged" => { wish.unmanaged = true }
-            "float" => { wish.floating = .Some(true) }
-            "tile" => { wish.floating = .Some(false) }
+            "unmanaged" => { wish.unmanaged = on }
+            "float" => { wish.floating = if on { .Some(true) } else { .None } }
+            "tile" => { wish.floating = if on { .Some(false) } else { .None } }
             "workspace" => {
                 if r.args.len() > 1 {
                     let to = r.args[1].clone()
@@ -79,14 +81,27 @@ priv fn wish_for(rules: Vec<Rule>, info: hm.WindowInfo) -> Wish {
                 wish.silent = r.args.len() > 2 && r.args[2] == "silent"
             }
             "size" => { wish.size = r.args.clone() }
-            "move" => { wish.pos = r.args.clone() }
-            "center" => { wish.center = true }
-            "fullscreen" => { wish.fullscreen = true }
-            "pseudo" => { wish.pseudo = true }
+            "move" => {
+                wish.pos = r.args.clone()
+                wish.center = false
+            }
+            "center" => {
+                wish.center = on
+                if on { wish.pos.clear() }
+            }
+            "fullscreen" => { wish.fullscreen = on }
+            "pseudo" => { wish.pseudo = on }
             _ => {}
         }
     }
     wish
+}
+
+priv fn is_off(text: str) -> bool {
+    match text {
+        "off" | "0" | "false" | "no" => true
+        _ => false
+    }
 }
 
 /// `800` or `50%` of `whole`.
@@ -94,7 +109,14 @@ priv fn length(text: str, whole: f64) -> Option<f64> {
     let pct = text.ends_with("%")
     let digits: view str = if pct { text[0..text.len() - 1] } else { text[0..text.len()] }
     let v = std.num.parse_f64(digits) catch { std.Malformed { .. } => return .None }
-    .Some(if pct { whole * v / 100.0 } else { v })
+    let points = if pct { whole * v / 100.0 } else { v }
+    if points.is_finite() { .Some(points) } else { .None }
+}
+
+/// A side from a `size` rule, at most `most`. `own` when the rule makes no sense.
+priv fn rule_side(text: str, whole: f64, most: f64, own: f64) -> f64 {
+    let v = length(text, whole) ?? own
+    if v <= 0.0 { own } else { min2(v, most) }
 }
 
 /// Floating rect of a new window: its own rect, changed by the `size`, `move` and
@@ -102,13 +124,14 @@ priv fn length(text: str, whole: f64) -> Option<f64> {
 priv fn opening_rect(wish: Wish, r: hm.Rect, mon: hm.Monitor, on_screen: bool) -> hm.Rect {
     let out = r
     if wish.size.len() > 2 {
-        out.w = length(wish.size[1], mon.frame.w) ?? r.w
-        out.h = length(wish.size[2], mon.frame.h) ?? r.h
+        out.w = rule_side(wish.size[1], mon.frame.w, mon.usable.w, r.w)
+        out.h = rule_side(wish.size[2], mon.frame.h, mon.usable.h, r.h)
     }
     if wish.pos.len() > 2 {
         out.x = mon.frame.x + (length(wish.pos[1], mon.frame.w) ?? 0.0)
         out.y = mon.frame.y + (length(wish.pos[2], mon.frame.h) ?? 0.0)
-        return out
+        // A spot outside the monitor would hide the window.
+        return if out.intersects(mon.frame) { out } else { out.centered_in(mon.usable) }
     }
     if wish.center || !on_screen { out.centered_in(mon.usable) } else { out }
 }
