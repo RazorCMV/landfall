@@ -17,8 +17,8 @@ enum {
     HM_EV_WINDOW_CREATED = 1,     // wid, pid, x/y/w/h. Also sent for every existing window after hm_init.
     HM_EV_WINDOW_DESTROYED = 2,   // wid
     HM_EV_WINDOW_FOCUSED = 3,     // wid (0 = no managed window focused). OS focus changed.
-    HM_EV_WINDOW_MOVED = 4,       // wid, x/y/w/h. Only for changes NOT caused by hm_set_frame(s).
-    HM_EV_WINDOW_RESIZED = 5,     // wid, x/y/w/h. Same rule.
+    HM_EV_WINDOW_MOVED = 4,       // wid, x/y/w/h. Only for changes NOT caused by hm_set_frame(s). a = 1 while the left mouse button is down (a native drag in progress).
+    HM_EV_WINDOW_RESIZED = 5,     // wid, x/y/w/h. Same rules.
     HM_EV_WINDOW_MINIMIZED = 6,   // wid
     HM_EV_WINDOW_DEMINIMIZED = 7, // wid
     HM_EV_APP_HIDDEN = 8,         // pid
@@ -29,7 +29,7 @@ enum {
     HM_EV_MOUSE_MOVED = 13,       // x, y. Only while hm_mouse_follow(1). Throttled to display refresh.
     HM_EV_MOUSE_DOWN = 14,        // x, y, a = button (0 left, 1 right), b = mods, wid = window under cursor. Only while the mouse modifier is held.
     HM_EV_MOUSE_DRAG = 15,        // x, y, a = button, b = mods. Coalesced: at most one pending.
-    HM_EV_MOUSE_UP = 16,          // x, y, a = button
+    HM_EV_MOUSE_UP = 16,          // x, y, a = button. b = 1 when it ends a swallowed mouse-bind gesture. b = 0 for an ordinary left release: passed through, reported so a native window drag can be finished.
     HM_EV_FRAME = 17,             // t_ns. One per display refresh while hm_frame_clock(1). Coalesced.
     HM_EV_IPC = 18,               // a = client id. Read the request with hm_ipc_read.
     HM_EV_QUIT = 19,              // SIGINT / SIGTERM
