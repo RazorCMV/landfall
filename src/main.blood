@@ -5,6 +5,8 @@ namespace hm
 
 priv const VERSION: str = "hyprmac 0.1.0"
 priv const IPC_CAP: u64 = 1_048_576
+/// macOS limits a unix socket path to 104 bytes including the terminator.
+priv const SOCKET_PATH_MAX: u64 = 100
 /// Longer than any animation.
 priv const EXIT_SETTLE_NS: u64 = 60_000_000_000
 /// Two reports of the same frame closer than this are one change.
@@ -353,6 +355,10 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
     let probe: Vec<u8> = Vec.filled(64, 0)
     if hm.platform.Shim.ipc_request(sock, "version", mut probe) >= 0 {
         std.sys.Stdio.eprintln("hyprmac is already running.")
+        return 1
+    }
+    if sock.len() > SOCKET_PATH_MAX {
+        std.sys.Stdio.eprintln("hyprmac: the socket path is too long. Set HYPRMAC_SOCKET to a path under $SOCKET_PATH_MAX bytes.")
         return 1
     }
     if hm.platform.Shim.ipc_listen(sock) != 0 {
