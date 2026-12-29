@@ -1,0 +1,107 @@
+/// Which window has focus, and what the cursor points at.
+namespace hm.wm
+
+/// macOS reports focus late, and picks a window by itself when the focused one goes away.
+/// For this long after such a change, a report for a hidden window is an echo.
+const QUIET_NS: u64 = 300_000_000
+
+priv fn expect_echo(mut st: State) { st.quiet_until = st.now + QUIET_NS }
+
+/// Makes a window of a visible workspace the active one. `Focus` goes out only when focus
+/// changes and the OS does not know it yet.
+priv fn focus_window(mut st: State, w: u64, from_os: bool, mut out: Vec<hm.Effect>) {
+    let wid = st.wins[w].wid
+    let ws = st.wins[w].ws
+    let s = space_index(ws)
+    drop_value(mut st.spaces[s].order, wid)
+    st.spaces[s].order.push(wid)
+    st.active_mon = mon_of(st, ws)
+    let covered = st.spaces[s].fs != 0 && st.spaces[s].fs != wid && !st.wins[w].floating
+    if covered {
+        st.spaces[s].fs = 0
+        relayout(mut st, ws, .Move, mut out)
+    }
+    if st.focused == wid { return }
+    st.focused = wid
+    if !from_os { out.push(hm.Effect.Focus(wid)) }
+}
+
+/// Focuses the most recent window of the active workspace, if there is one.
+priv fn focus_top(mut st: State, mut out: Vec<hm.Effect>) {
+    if win_index(st, top_window(st, active_space(st))) is .Some(w) {
+        focus_window(mut st, w, false, mut out)
+    } else {
+        st.focused = 0
+    }
+}
+
+/// The focused window left the layout: go back in the focus history.
+priv fn refocus_after(mut st: State, wid: u32, ws: u32, mut out: Vec<hm.Effect>) {
+    if st.focused != wid { return }
+    st.focused = 0
+    expect_echo(mut st)
+    if is_visible(st, ws) { st.active_mon = mon_of(st, ws) }
+    focus_top(mut st, mut out)
+}
+
+/// The OS moved focus. Never answers with a `Focus` for the same window.
+priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
+    st.os_focus = wid
+    let .Some(w) = win_index(st, wid) else {
+        // Keybinds must not act on the old window while an unmanaged one has the keyboard.
+        if wid == 0 || st.unmanaged.contains(wid) { st.focused = 0 }
+        return
+    }
+    if !present(st.wins[w]) {
+        st.focused = 0
+        return
+    }
+    let ws = st.wins[w].ws
+    if !is_visible(st, ws) {
+        if st.now < st.quiet_until { return }
+        show_space(mut st, ws, mut out)
+    }
+    focus_window(mut st, w, true, mut out)
+}
+
+/// Topmost window under a point, by our own rects. 0 if none.
+priv fn window_at(st: State, x: f64, y: f64) -> u32 {
+    let .Some(m) = mon_at(st, x, y) else { return 0 }
+    let s = space_index(st.mons[m].ws)
+    let fs = st.spaces[s].fs
+    let i = st.spaces[s].order.len()
+    while i > 0 {
+        i -= 1
+        let wid = st.spaces[s].order[i]
+        let .Some(w) = win_index(st, wid) else { continue }
+        if (st.wins[w].floating || wid == fs) && st.wins[w].target.contains(x, y) { return wid }
+    }
+    if fs != 0 { return 0 }
+    tiled_at(st, st.mons[m].ws, x, y, 0)
+}
+
+/// Tiled window of `ws` under a point, other than `skip`. 0 if none.
+priv fn tiled_at(st: State, ws: u32, x: f64, y: f64, skip: u32) -> u32 {
+    for wid in st.spaces[space_index(ws)].order {
+        if wid == skip { continue }
+        let .Some(w) = win_index(st, wid) else { continue }
+        if !st.wins[w].floating && st.wins[w].target.contains(x, y) { return wid }
+    }
+    0
+}
+
+/// Brings the cursor along after a keyboard focus change, so that focus-follows-mouse
+/// does not take focus back on the next mouse move.
+priv fn warp_to(mut st: State, r: hm.Rect, mut out: Vec<hm.Effect>) {
+    if r.contains(st.mouse_x, st.mouse_y) { return }
+    st.mouse_x = r.center_x()
+    st.mouse_y = r.center_y()
+    out.push(hm.Effect.WarpCursor { x: st.mouse_x, y: st.mouse_y })
+    st.hover = window_at(st, st.mouse_x, st.mouse_y)
+}
+
+priv fn focus_and_warp(mut st: State, w: u64, mut out: Vec<hm.Effect>) {
+    focus_window(mut st, w, false, mut out)
+    let r = st.wins[w].target
+    warp_to(mut st, r, mut out)
+}

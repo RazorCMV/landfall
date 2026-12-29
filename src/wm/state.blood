@@ -1,0 +1,251 @@
+/// The window manager core: `hm.Event`s in, `hm.Effect`s out. Pure state machine.
+namespace hm.wm
+
+/// One managed window.
+priv struct Win {
+    wid: u32
+    pid: i32 = 0
+    app_id: str = ""
+    app_name: str = ""
+    title: str = ""
+    /// Workspace id. Kept while the window is out of the layout, so it can come back.
+    ws: u32 = 1
+    floating: bool = false
+    pseudo: bool = false
+    minimized: bool = false
+    hidden: bool = false
+    native_fs: bool = false
+    /// On-screen rect used while floating. A tiled window keeps its natural size here.
+    float_rect: hm.Rect = hm.Rect {}
+    /// Where the platform was last told to put the window, or where it was last seen.
+    target: hm.Rect = hm.Rect {}
+    /// `target` is an on-screen rect, not a parking spot.
+    shown: bool = false
+    /// Just entered the layout: the next `Place` is an opening one and always goes out.
+    fresh: bool = true
+    /// The real rect may differ from `target`: the next `Place` always goes out.
+    dirty: bool = false
+    /// Last rect reported for a tiled window, and when. See `is_repeat`.
+    seen: hm.Rect = hm.Rect {}
+    seen_ns: u64 = 0
+}
+
+/// One workspace. Its index in `State.spaces` is `id - 1`.
+priv struct Space {
+    id: u32
+    monitor: u32 = 0
+    tree: hm.layout.Tree
+    /// Windows present on the workspace, least recently focused first.
+    /// Doubles as focus history and floating z-order.
+    order: Vec<u32> = []
+    /// Fullscreen window, 0 if none, and its mode (0 whole monitor, 1 maximize).
+    fs: u32 = 0
+    fs_mode: u32 = 0
+    /// Parking corner while hidden: bottom right, else bottom left.
+    park_right: bool = true
+}
+
+priv struct Mon {
+    info: hm.Monitor
+    /// Visible workspace, and the one before it (0 if none).
+    ws: u32
+    prev: u32 = 0
+}
+
+/// A `bindm` gesture in progress. `wid` is 0 when there is none.
+@derive(Copy)
+priv struct Drag {
+    wid: u32 = 0
+    button: u32 = 0
+    resize: bool = false
+    x0: f64 = 0.0
+    y0: f64 = 0.0
+    start: hm.Rect = hm.Rect {}
+    /// Dragged corner: true for right / bottom.
+    right: bool = true
+    bottom: bool = true
+}
+
+pub struct State {
+    priv cfg: hm.config.Config
+    priv rules: Vec<Rule> = []
+    priv wins: Vec<Win> = []
+    priv spaces: Vec<Space> = []
+    /// Never empty.
+    priv mons: Vec<Mon> = []
+    /// Index into `mons`.
+    priv active_mon: u64 = 0
+    priv focused: u32 = 0
+    /// Last window the OS reported as focused, even if it is out of the layout.
+    priv os_focus: u32 = 0
+    /// Windows that an `unmanaged` rule told us to leave alone.
+    priv unmanaged: Vec<u32> = []
+    priv drag: Drag = Drag {}
+    /// Window under the cursor at the last mouse event.
+    priv hover: u32 = 0
+    priv mouse_x: f64 = 0.0
+    priv mouse_y: f64 = 0.0
+    /// Time of the current event.
+    priv now: u64 = 0
+    /// Until then, focus reports for hidden windows are echoes. See `os_focused`.
+    priv quiet_until: u64 = 0
+}
+
+/// Highest workspace id that a dispatcher or rule may create.
+const MAX_SPACES: u32 = 100
+
+pub fn State.new(cfg: hm.config.Config, monitors: Vec<hm.Monitor>) -> State {
+    let st = State { cfg: cfg.clone(), rules: compile_rules(cfg.rules) }
+    if monitors.len() == 0 {
+        // No display is attached (lid closed, all asleep). `MonitorsChanged` replaces this one.
+        let r = hm.Rect { w: 1440.0, h: 900.0 }
+        st.mons.push(Mon { info: hm.Monitor { id: 0, is_main: true, frame: r, usable: r }, ws: 1 })
+    }
+    for m in monitors {
+        if m.is_main { st.active_mon = st.mons.len() }
+        st.mons.push(Mon { info: m, ws: st.mons.len().to_u32() + 1 })
+    }
+    let count = st.mons.len().to_u32()
+    ensure_spaces(mut st, if cfg.workspaces > count { cfg.workspaces } else { count })
+    for i in 0..st.mons.len() {
+        let s = space_index(st.mons[i].ws)
+        st.spaces[s].monitor = st.mons[i].info.id
+    }
+    let active = active_space(st)
+    for i in 0..st.spaces.len() {
+        st.spaces[i].park_right = st.spaces[i].id > active
+    }
+    st
+}
+
+/// The focused window, 0 if none.
+pub fn active(st: State) -> u32 { st.focused }
+
+/// The window's current target rect. `.None` if it is unknown, out of the layout, or
+/// parked on a hidden workspace.
+pub fn rect(st: State, wid: u32) -> Option<hm.Rect> {
+    let .Some(w) = win_index(st, wid) else { return .None }
+    if !present(st.wins[w]) || !is_visible(st, st.wins[w].ws) { return .None }
+    .Some(st.wins[w].target)
+}
+
+/// False when there is no focused window on screen, or it covers the whole monitor.
+pub fn border_visible(st: State) -> bool {
+    let .Some(w) = win_index(st, st.focused) else { return false }
+    if !present(st.wins[w]) || !is_visible(st, st.wins[w].ws) { return false }
+    let s = space_index(st.wins[w].ws)
+    !(st.spaces[s].fs == st.focused && st.spaces[s].fs_mode == 0)
+}
+
+priv fn win_index(st: State, wid: u32) -> Option<u64> {
+    if wid == 0 { return .None }
+    for i in 0..st.wins.len() {
+        if st.wins[i].wid == wid { return .Some(i) }
+    }
+    .None
+}
+
+/// In the layout: not minimized, not hidden with its app, not in native fullscreen.
+priv fn present(w: Win) -> bool { !w.minimized && !w.hidden && !w.native_fs }
+
+priv fn space_index(id: u32) -> u64 { (id - 1).to_u64() }
+
+/// Index of the monitor with this id. Falls back to the first one.
+priv fn mon_index(st: State, id: u32) -> u64 {
+    for i in 0..st.mons.len() {
+        if st.mons[i].info.id == id { return i }
+    }
+    0
+}
+
+/// Index of the monitor that owns workspace `ws`.
+priv fn mon_of(st: State, ws: u32) -> u64 { mon_index(st, st.spaces[space_index(ws)].monitor) }
+
+priv fn active_space(st: State) -> u32 { st.mons[st.active_mon].ws }
+
+priv fn is_visible(st: State, ws: u32) -> bool { st.mons[mon_of(st, ws)].ws == ws }
+
+priv fn mon_at(st: State, x: f64, y: f64) -> Option<u64> {
+    for i in 0..st.mons.len() {
+        if st.mons[i].info.frame.contains(x, y) { return .Some(i) }
+    }
+    .None
+}
+
+/// Creates workspaces up to id `count`. New ones belong to the active monitor.
+priv fn ensure_spaces(mut st: State, count: u32) {
+    while st.spaces.len() < count.to_u64() {
+        let owner = st.mons[st.active_mon].info.id
+        st.spaces.push(Space {
+            id: st.spaces.len().to_u32() + 1
+            monitor: owner
+            tree: hm.layout.Tree.new(st.cfg.general.layout)
+        })
+    }
+}
+
+/// Most recently focused window of a workspace, 0 if it is empty.
+priv fn top_window(st: State, ws: u32) -> u32 {
+    let s = space_index(ws)
+    let n = st.spaces[s].order.len()
+    if n == 0 { 0 } else { st.spaces[s].order[n - 1] }
+}
+
+/// Most recently focused tiled window of a workspace other than `skip`, 0 if none.
+priv fn top_tiled(st: State, ws: u32, skip: u32) -> u32 {
+    let s = space_index(ws)
+    let i = st.spaces[s].order.len()
+    while i > 0 {
+        i -= 1
+        let wid = st.spaces[s].order[i]
+        if wid != skip && st.spaces[s].tree.contains(wid) { return wid }
+    }
+    0
+}
+
+priv fn drop_value(mut xs: Vec<u32>, x: u32) {
+    let kept: u64 = 0
+    for i in 0..xs.len() {
+        let v = xs[i]
+        if v != x {
+            xs[kept] = v
+            kept += 1
+        }
+    }
+    xs.truncate(kept)
+}
+
+/// Puts a window into the layout of its workspace. `top` makes it the most recent one.
+priv fn attach(mut st: State, w: u64, top: bool) {
+    let wid = st.wins[w].wid
+    let ws = st.wins[w].ws
+    let s = space_index(ws)
+    if !st.wins[w].floating { tile(mut st, wid, ws) }
+    st.spaces[s].order.push(wid)
+    if !top {
+        let i = st.spaces[s].order.len() - 1
+        while i > 0 {
+            st.spaces[s].order[i] = st.spaces[s].order[i - 1]
+            i -= 1
+        }
+        st.spaces[s].order[0] = wid
+    }
+}
+
+/// Inserts a window into the tree next to the last focused tiled window.
+priv fn tile(mut st: State, wid: u32, ws: u32) {
+    let near = top_tiled(st, ws, wid)
+    let area = st.mons[mon_of(st, ws)].info.usable
+    st.spaces[space_index(ws)].tree.insert(wid, near, area, st.cfg)
+}
+
+/// Takes a window out of its workspace. The caller re-places the rest.
+priv fn detach(mut st: State, w: u64) {
+    let wid = st.wins[w].wid
+    let s = space_index(st.wins[w].ws)
+    st.spaces[s].tree.remove(wid)
+    drop_value(mut st.spaces[s].order, wid)
+    if st.spaces[s].fs == wid { st.spaces[s].fs = 0 }
+    if st.drag.wid == wid { st.drag = Drag {} }
+    if st.hover == wid { st.hover = 0 }
+}

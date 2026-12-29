@@ -1,0 +1,157 @@
+namespace hm.wm
+
+test "simple orders" {
+    let st = one_screen()
+    assert run(mut st, .KillActive).len() == 0
+    let _ = open(mut st, 1)
+    assert orders(run(mut st, .KillActive)) == "close 1;"
+    assert orders(run(mut st, .Exec("open -a Terminal"))) == "exec open -a Terminal;"
+    assert orders(run(mut st, .Reload)) == "reload;"
+}
+
+test "hotkeys run their bind, and repeat only when asked to" {
+    let cfg = hm.config.Config {
+        binds: [
+            hm.config.Bind { dispatch: .Exec("a") }
+            hm.config.Bind { dispatch: .Exec("b"), repeat: true }
+        ]
+    }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    assert orders(step(mut st, .Hotkey { id: 0, repeat: false }, 0)) == "exec a;"
+    assert step(mut st, .Hotkey { id: 0, repeat: true }, 0).len() == 0
+    assert orders(step(mut st, .Hotkey { id: 1, repeat: true }, 0)) == "exec b;"
+}
+
+test "floating windows find each other by geometry" {
+    let st = one_screen()
+    let _ = step(mut st, .WindowCreated(dialog(1, 100.0, 300.0)), 0)
+    let _ = step(mut st, .WindowCreated(dialog(2, 700.0, 320.0)), 0)
+    let _ = step(mut st, .WindowCreated(dialog(3, 400.0, 60.0)), 0)
+    let _ = step(mut st, .WindowFocused(1), 0)
+    assert orders(run(mut st, .MoveFocus(.Right))) == "focus 2;warp;"
+    let _ = run(mut st, .MoveFocus(.Up))
+    assert active(st) == 3
+    assert run(mut st, .MoveFocus(.Up)).len() == 0
+    let _ = run(mut st, .MoveFocus(.Left))
+    assert active(st) == 1
+    assert_sound(st)
+}
+
+test "movefocus with nothing focused picks the last window" {
+    let st = one_screen()
+    assert run(mut st, .MoveFocus(.Left)).len() == 0
+    let _ = open(mut st, 1)
+    let _ = step(mut st, .WindowFocused(0), 0)
+    assert active(st) == 0
+    let _ = run(mut st, .MoveFocus(.Left))
+    assert active(st) == 1
+}
+
+test "cyclenext visits every window and wraps" {
+    let st = one_screen()
+    assert run(mut st, .CycleNext { prev: false }).len() == 0
+    let _ = open(mut st, 1)
+    assert run(mut st, .CycleNext { prev: false }).len() == 0
+    let _ = open(mut st, 2)
+    let _ = step(mut st, .WindowCreated(dialog(3, 300.0, 200.0)), 0)
+    let seen: Vec<u32> = []
+    for _i in 0..3 {
+        let _ = run(mut st, .CycleNext { prev: false })
+        if !seen.contains(active(st)) { seen.push(active(st)) }
+    }
+    assert seen.len() == 3 && active(st) == 3
+    let _ = run(mut st, .CycleNext { prev: false })
+    let _ = run(mut st, .CycleNext { prev: true })
+    assert active(st) == 3
+}
+
+test "togglefloating centers the window and puts it back" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let alone = at(st, 1)
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .ToggleFloating)
+    assert view(st, 2).floating && at(st, 1) == alone
+    assert at(st, 2) == hm.Rect { x: 300.0, y: 265.0, w: 400.0, h: 300.0 }
+    let _ = run(mut st, .ToggleFloating)
+    assert !view(st, 2).floating && !at(st, 1).intersects(at(st, 2))
+    assert_sound(st)
+}
+
+test "moving and resizing a floating window" {
+    let st = one_screen()
+    let _ = step(mut st, .WindowCreated(dialog(1, 300.0, 200.0)), 0)
+    let _ = run(mut st, .MoveActive { dx: 40.0, dy: -10.0 })
+    assert at(st, 1) == hm.Rect { x: 340.0, y: 190.0, w: 200.0, h: 100.0 }
+    let _ = run(mut st, .ResizeActive { dx: -500.0, dy: 50.0 })
+    assert at(st, 1) == hm.Rect { x: 340.0, y: 190.0, w: 80.0, h: 150.0 }
+    let _ = run(mut st, .CenterWindow)
+    assert at(st, 1) == hm.Rect { x: 460.0, y: 340.0, w: 80.0, h: 150.0 }
+    let _ = run(mut st, .MoveWindow(.Right))
+    assert at(st, 1).right() == 980.0
+    let _ = run(mut st, .MoveWindow(.Up))
+    assert at(st, 1).y == 50.0
+}
+
+test "fullscreen covers the monitor, maximize keeps the gaps" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let home = at(st, 2)
+    let out = run(mut st, .Fullscreen(0))
+    assert placed(out, 2).rect == hm.Rect { w: 1000.0, h: 800.0 } && placed(out, 1).n == 0
+    assert view(st, 2).fullscreen && !border_visible(st)
+    let _ = run(mut st, .Fullscreen(1))
+    assert at(st, 2) == hm.Rect { x: 20.0, y: 50.0, w: 960.0, h: 730.0 } && border_visible(st)
+    let _ = run(mut st, .Fullscreen(1))
+    assert at(st, 2) == home && !view(st, 2).fullscreen
+    // Focusing a covered window uncovers it.
+    let _ = run(mut st, .Fullscreen(0))
+    let _ = run(mut st, .CycleNext { prev: false })
+    assert active(st) == 1 && at(st, 2) == home
+    // So does opening a new one.
+    let _ = run(mut st, .Fullscreen(0))
+    let _ = open(mut st, 3)
+    assert !view(st, 1).fullscreen && !at(st, 1).intersects(at(st, 3))
+    assert_sound(st)
+}
+
+test "pseudo keeps the natural size inside the tile" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let tile = at(st, 1)
+    let _ = run(mut st, .Pseudo)
+    assert at(st, 1) == win(1).rect.centered_in(tile)
+    let _ = run(mut st, .Pseudo)
+    assert at(st, 1) == tile
+}
+
+test "layout orders keep the state sound" {
+    let st = one_screen()
+    for id in [1u32, 2, 3, 4] { let _ = open(mut st, id) }
+    let _ = run(mut st, .ToggleSplit)
+    let _ = run(mut st, .SwapWindow(.Left))
+    let _ = run(mut st, .MoveWindow(.Left))
+    let _ = run(mut st, .ResizeActive { dx: 40.0, dy: 0.0 })
+    let _ = run(mut st, .LayoutMsg("swapwithmaster"))
+    assert_sound(st)
+    let _ = run(mut st, .SetLayout("master"))
+    assert snapshot(st).workspaces[0].layout == "master" && active(st) == 4
+    let _ = step(mut st, .Reload(hm.config.Config {}), 0)
+    assert snapshot(st).workspaces[5].layout == "dwindle"
+    assert_sound(st)
+}
+
+test "a reload applies new gaps and rules" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let before = at(st, 1)
+    let cfg = hm.config.Config {
+        general: hm.config.General { gaps_out: 0.0 }
+        rules: [hm.config.WindowRule { action: "float" }]
+    }
+    let out = step(mut st, .Reload(cfg), 0)
+    assert placed(out, 1).anim == .Move && at(st, 1).w > before.w
+    let _ = open(mut st, 2)
+    assert view(st, 2).floating
+}

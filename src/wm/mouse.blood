@@ -1,0 +1,98 @@
+/// Focus follows the mouse, and the `bindm` move and resize gestures.
+namespace hm.wm
+
+priv fn mouse_moved(mut st: State, x: f64, y: f64, mut out: Vec<hm.Effect>) {
+    st.mouse_x = x
+    st.mouse_y = y
+    if st.drag.wid != 0 || st.cfg.input.follow_mouse != 1 { return }
+    let wid = window_at(st, x, y)
+    if wid == 0 {
+        if mon_at(st, x, y) is .Some(m) { st.active_mon = m }
+    }
+    // Only entering a window counts. A keyboard focus change survives a small mouse move.
+    if wid == st.hover { return }
+    st.hover = wid
+    if wid == st.focused { return }
+    if win_index(st, wid) is .Some(w) { focus_window(mut st, w, false, mut out) }
+}
+
+priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u32, mut out: Vec<hm.Effect>) {
+    st.mouse_x = x
+    st.mouse_y = y
+    let bind: Option<bool> = .None
+    for b in st.cfg.mouse_binds {
+        if b.button == button && b.mods == mods { bind = .Some(b.resize) }
+    }
+    let .Some(resize) = bind else { return }
+    let hit = if rect(st, wid).is_some() { wid } else { window_at(st, x, y) }
+    let .Some(w) = win_index(st, hit) else { return }
+    focus_window(mut st, w, false, mut out)
+    st.hover = hit
+    let r = st.wins[w].target
+    st.drag = Drag {
+        wid: hit
+        button
+        resize
+        x0: x
+        y0: y
+        start: r
+        right: x >= r.center_x()
+        bottom: y >= r.center_y()
+    }
+}
+
+priv fn mouse_drag(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.Effect>) {
+    st.mouse_x = x
+    st.mouse_y = y
+    let d = st.drag
+    if d.wid == 0 || d.button != button { return }
+    let .Some(w) = win_index(st, d.wid) else { return }
+    let ws = st.wins[w].ws
+    let s = space_index(ws)
+    if st.spaces[s].fs == d.wid { return }
+    let dx = x - d.x0
+    let dy = y - d.y0
+    if st.wins[w].floating {
+        let r = if d.resize { drag_corner(d, dx, dy) } else { d.start.translate(dx, dy) }
+        st.wins[w].float_rect = r
+        place(mut st, w, r, .None, mut out)
+        return
+    }
+    // A tiled window that is being moved stays in its tile until the button is released.
+    if !d.resize { return }
+    // Aim for the size under the cursor, not for the last step. A split that hit its limit
+    // stays in step with the cursor on the way back.
+    let grow_w = d.start.w + (if d.right { dx } else { 0.0 - dx }) - st.wins[w].target.w
+    let grow_h = d.start.h + (if d.bottom { dy } else { 0.0 - dy }) - st.wins[w].target.h
+    let area = st.mons[mon_of(st, ws)].info.usable
+    st.spaces[s].tree.resize(d.wid, grow_w, grow_h, area, st.cfg)
+    relayout(mut st, ws, .None, mut out)
+}
+
+priv fn mouse_up(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.Effect>) {
+    let d = st.drag
+    if d.wid == 0 || d.button != button { return }
+    mouse_drag(mut st, x, y, button, mut out)
+    st.drag = Drag {}
+    let .Some(w) = win_index(st, d.wid) else { return }
+    if d.resize || st.spaces[space_index(st.wins[w].ws)].fs == d.wid { return }
+    if st.wins[w].floating {
+        rehome_float(mut st, w)
+    } else {
+        let _ = drop_tiled(mut st, w, x, y, mut out)
+    }
+    st.hover = window_at(st, x, y)
+}
+
+/// The start rect with the dragged corner moved. The opposite corner stays put.
+priv fn drag_corner(d: Drag, dx: f64, dy: f64) -> hm.Rect {
+    let r = d.start
+    let w = max2(MIN_SIZE, if d.right { r.w + dx } else { r.w - dx })
+    let h = max2(MIN_SIZE, if d.bottom { r.h + dy } else { r.h - dy })
+    hm.Rect {
+        x: if d.right { r.x } else { r.right() - w }
+        y: if d.bottom { r.y } else { r.bottom() - h }
+        w
+        h
+    }
+}

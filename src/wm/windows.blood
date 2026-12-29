@@ -1,0 +1,209 @@
+/// Windows coming, going, and being moved by the user.
+namespace hm.wm
+
+priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
+    if info.wid == 0 || st.unmanaged.contains(info.wid) { return }
+    if win_index(st, info.wid).is_some() { return }
+    let wish = wish_for(st.rules, info)
+    if wish.unmanaged {
+        st.unmanaged.push(info.wid)
+        return
+    }
+    let tileable = info.flags & hm.WIN_STANDARD != 0
+        && info.flags & hm.WIN_RESIZABLE != 0
+        && info.flags & hm.WIN_DIALOG == 0
+    let floating = wish.floating ?? !tileable
+    let under = mon_at(st, info.rect.center_x(), info.rect.center_y())
+    let ws = active_space(st)
+    if wish.ws != 0 && wish.ws <= MAX_SPACES {
+        ws = wish.ws
+        claim(mut st, ws)
+    } else {
+        // A floating window stays on the monitor where its app opened it.
+        if floating && under is .Some(m) { ws = st.mons[m].ws }
+    }
+    let mon = st.mons[mon_of(st, ws)].info
+    let on_screen = mon.frame.contains(info.rect.center_x(), info.rect.center_y())
+    st.wins.push(Win {
+        wid: info.wid
+        pid: info.pid
+        app_id: info.app_id.clone()
+        app_name: info.app_name.clone()
+        title: info.title.clone()
+        ws
+        floating
+        pseudo: wish.pseudo
+        minimized: info.flags & hm.WIN_MINIMIZED != 0
+        native_fs: info.flags & hm.WIN_FULLSCREEN != 0
+        float_rect: opening_rect(wish, info.rect, mon, on_screen)
+        target: info.rect
+    })
+    let w = st.wins.len() - 1
+    if !present(st.wins[w]) { return }
+    attach(mut st, w, !wish.silent)
+    let s = space_index(ws)
+    if wish.fullscreen {
+        st.spaces[s].fs = info.wid
+        st.spaces[s].fs_mode = 0
+    }
+    if wish.silent && ws != active_space(st) {
+        relayout(mut st, ws, .Move, mut out)
+        return
+    }
+    if !floating && st.spaces[s].fs != info.wid { st.spaces[s].fs = 0 }
+    show_space(mut st, ws, mut out)
+    relayout(mut st, ws, .Move, mut out)
+    focus_window(mut st, w, false, mut out)
+}
+
+priv fn destroyed(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
+    drop_value(mut st.unmanaged, wid)
+    if st.os_focus == wid { st.os_focus = 0 }
+    let .Some(w) = win_index(st, wid) else { return }
+    let ws = st.wins[w].ws
+    let was = present(st.wins[w])
+    if was { detach(mut st, w) }
+    st.wins.retain { x => x.wid != wid }
+    if !was { return }
+    relayout(mut st, ws, .Move, mut out)
+    refocus_after(mut st, wid, ws, mut out)
+}
+
+/// Reasons for a window to be out of the layout.
+@derive(Copy)
+priv enum Absence {
+    Minimized
+    Hidden
+    NativeFs
+}
+
+/// Sets or clears one reason, and takes the window out of the layout or puts it back.
+priv fn set_absent(mut st: State, w: u64, why: Absence, on: bool, mut out: Vec<hm.Effect>) {
+    let was = present(st.wins[w])
+    match why {
+        .Minimized => { st.wins[w].minimized = on }
+        .Hidden => { st.wins[w].hidden = on }
+        .NativeFs => { st.wins[w].native_fs = on }
+    }
+    let is = present(st.wins[w])
+    if was == is { return }
+    let wid = st.wins[w].wid
+    let ws = st.wins[w].ws
+    if was {
+        detach(mut st, w)
+        relayout(mut st, ws, .Move, mut out)
+        refocus_after(mut st, wid, ws, mut out)
+        return
+    }
+    st.wins[w].fresh = true
+    attach(mut st, w, false)
+    relayout(mut st, ws, .Move, mut out)
+    // Its focus report may have come first, while the window was still away.
+    if st.os_focus == wid { os_focused(mut st, wid, mut out) }
+}
+
+priv fn set_absent_id(mut st: State, wid: u32, why: Absence, on: bool, mut out: Vec<hm.Effect>) {
+    if win_index(st, wid) is .Some(w) { set_absent(mut st, w, why, on, mut out) }
+}
+
+priv fn app_hidden(mut st: State, pid: i32, on: bool, mut out: Vec<hm.Effect>) {
+    // Mark all of them first, so that focus does not hop between windows of the same app.
+    let touched: Vec<u32> = []
+    let lost: u32 = 0
+    for w in 0..st.wins.len() {
+        if st.wins[w].pid != pid || st.wins[w].hidden == on { continue }
+        let was = present(st.wins[w])
+        st.wins[w].hidden = on
+        if was == present(st.wins[w]) { continue }
+        if on {
+            detach(mut st, w)
+            if st.wins[w].wid == st.focused { lost = st.focused }
+        } else {
+            st.wins[w].fresh = true
+            attach(mut st, w, false)
+        }
+        if !touched.contains(st.wins[w].ws) { touched.push(st.wins[w].ws) }
+    }
+    for ws in touched { relayout(mut st, ws, .Move, mut out) }
+    if on {
+        if win_index(st, lost) is .Some(w) {
+            let ws = st.wins[w].ws
+            refocus_after(mut st, lost, ws, mut out)
+        }
+        return
+    }
+    if win_index(st, st.os_focus) is .Some(w) {
+        if st.wins[w].pid == pid && st.focused != st.os_focus {
+            let wid = st.os_focus
+            os_focused(mut st, wid, mut out)
+        }
+    }
+}
+
+/// The user moved or resized a window with its title bar or edges.
+priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out: Vec<hm.Effect>) {
+    let .Some(w) = win_index(st, wid) else { return }
+    let ws = st.wins[w].ws
+    // A parked window reports the spot macOS clamped it to.
+    if !present(st.wins[w]) || !is_visible(st, ws) || st.drag.wid == wid { return }
+    let old = st.wins[w].target
+    if r.near(old, 1.0) { return }
+    let covering = st.spaces[space_index(ws)].fs == wid
+    if st.wins[w].floating && !covering {
+        st.wins[w].float_rect = r
+        st.wins[w].target = r
+        rehome_float(mut st, w)
+        return
+    }
+    if is_repeat(mut st, w, r) { return }
+    st.wins[w].target = r
+    st.wins[w].dirty = true
+    if !covering {
+        let dw = r.w - old.w
+        let dh = r.h - old.h
+        if resized && (hm.absf(dw) > 1.0 || hm.absf(dh) > 1.0) {
+            let area = st.mons[mon_of(st, ws)].info.usable
+            st.spaces[space_index(ws)].tree.resize(wid, dw, dh, area, st.cfg)
+        } else {
+            if drop_tiled(mut st, w, r.center_x(), r.center_y(), mut out) { return }
+        }
+    }
+    relayout(mut st, ws, .Move, mut out)
+}
+
+/// An app that insists on its own rect (minimum size, fixed grid) answers every `Place`
+/// with the same report. Answering back would never end.
+priv fn is_repeat(mut st: State, w: u64, r: hm.Rect) -> bool {
+    let again = r.near(st.wins[w].seen, 1.0) && st.now - st.wins[w].seen_ns < 1_000_000_000
+    st.wins[w].seen = r
+    st.wins[w].seen_ns = st.now
+    again
+}
+
+/// Gives a floating window to the monitor that holds its center.
+priv fn rehome_float(mut st: State, w: u64) {
+    let r = st.wins[w].float_rect
+    let .Some(m) = mon_at(st, r.center_x(), r.center_y()) else { return }
+    let ws = st.mons[m].ws
+    if ws == st.wins[w].ws { return }
+    set_space(mut st, w, ws)
+    if st.focused == st.wins[w].wid { st.active_mon = m }
+}
+
+/// Drops a tiled window at a point: swaps it with the tiled window there, or moves it to
+/// the monitor there. False when there is nothing to do.
+priv fn drop_tiled(mut st: State, w: u64, x: f64, y: f64, mut out: Vec<hm.Effect>) -> bool {
+    let wid = st.wins[w].wid
+    let ws = st.wins[w].ws
+    let .Some(m) = mon_at(st, x, y) else { return false }
+    let there = st.mons[m].ws
+    if there != ws {
+        send_to(mut st, w, there, true, mut out)
+        return true
+    }
+    let other = tiled_at(st, ws, x, y, wid)
+    if other == 0 { return false }
+    st.spaces[space_index(ws)].tree.swap(wid, other)
+    relayout(mut st, ws, .Move, mut out)
+    true
+}
