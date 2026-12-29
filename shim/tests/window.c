@@ -1,5 +1,6 @@
 // Run from the repo root. Link only the window shim and the other modules' stubs.
 // clang -O2 -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,stubs}.c -o /tmp/hm-window-test
+// scripts/aero-off /tmp/hm-window-test
 #include "hm_internal.h"
 #include <ApplicationServices/ApplicationServices.h>
 #include <objc/message.h>
@@ -20,8 +21,23 @@ static uint32_t ids[4];
 static int events[HM_EV_NATIVE_FULLSCREEN + 1];
 
 static pid_t child, stalled;
-static uint32_t stalled_id;
+static uint32_t stalled_id, focused_id;
 static AXUIElementRef app, windows[4];
+static pthread_mutex_t border_lock = PTHREAD_MUTEX_INITIALIZER;
+static hm_frame border;
+
+void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) {
+    pthread_mutex_lock(&border_lock);
+    if (wid == border.wid) border = (hm_frame){.wid = wid, .x = x, .y = y, .w = w, .h = h};
+    pthread_mutex_unlock(&border_lock);
+}
+
+static hm_frame border_frame(void) {
+    pthread_mutex_lock(&border_lock);
+    hm_frame frame = border;
+    pthread_mutex_unlock(&border_lock);
+    return frame;
+}
 
 static void cleanup(void) {
     if (stalled > 0) {
@@ -139,6 +155,7 @@ static void offscreen(void) {
 
 static void record(hm_event e) {
     if (e.kind == HM_EV_FRAME || e.kind == HM_EV_QUIT) events[e.kind]++;
+    if (e.kind == HM_EV_WINDOW_FOCUSED) focused_id = e.wid;
     if (e.pid == stalled && stalled && e.kind == HM_EV_WINDOW_CREATED) stalled_id = e.wid;
     if (e.pid == child && (e.kind == HM_EV_APP_HIDDEN || e.kind == HM_EV_APP_SHOWN))
         events[e.kind]++;
@@ -220,13 +237,19 @@ static void latency_test(hm_frame f) {
 
 // Count only full four-window batches read back through AX, including size.
 static bool matches(int i, hm_frame f) {
-    if (position(windows[i]).x != f.x) return false;
-    AXValueRef value = NULL;
+    static CFArrayRef attrs;
+    if (!attrs) {
+        const void *names[] = {kAXPositionAttribute, kAXSizeAttribute};
+        attrs = CFArrayCreate(NULL, names, 2, &kCFTypeArrayCallBacks);
+    }
+    CFArrayRef values = NULL;
+    require(!AXUIElementCopyMultipleAttributeValues(windows[i], attrs, 0, &values), "AX frame");
+    CGPoint p;
     CGSize s;
-    require(!AXUIElementCopyAttributeValue(windows[i], kAXSizeAttribute, (CFTypeRef *)&value), "AXSize");
-    require(AXValueGetValue(value, kAXValueCGSizeType, &s), "CGSize");
-    CFRelease(value);
-    return s.width == f.w && s.height == f.h && position(windows[i]).y == f.y;
+    require(AXValueGetValue(CFArrayGetValueAtIndex(values, 0), kAXValueCGPointType, &p), "CGPoint");
+    require(AXValueGetValue(CFArrayGetValueAtIndex(values, 1), kAXValueCGSizeType, &s), "CGSize");
+    CFRelease(values);
+    return p.x == f.x && p.y == f.y && s.width == f.w && s.height == f.h;
 }
 
 static void animation_test(void) {
@@ -302,6 +325,7 @@ int main(int argc, char **argv) {
     atexit(cleanup);
     launch(argv[0]);
     offscreen();
+    border.wid = ids[0];
     require(!hm_init(), "init");
     await_count(HM_EV_WINDOW_CREATED, 4, "initial discovery");
     hm_monitor displays[16];
@@ -321,6 +345,11 @@ int main(int argc, char **argv) {
     require(hm_window_title(ids[0], title, sizeof title) == strlen("hyprmac test") &&
             !memcmp(title, "hyprmac test", strlen("hyprmac test")), "title");
     hm_frame f = {.wid = ids[0], .x = 100, .y = 150, .w = info.w + 40, .h = info.h + 30};
+    hm_frame outside = f;
+    outside.x = -100000;
+    hm_set_frames(&outside, 1);
+    pump(100);
+    require(matches(0, border_frame()), "border follows actual clamped frame");
     hm_set_frames(&f, 1);
     pump(100);
     require(matches(0, f), "move and resize");
@@ -335,16 +364,21 @@ int main(int argc, char **argv) {
     CFRelease(v);
     pump(150);
     require(events[HM_EV_WINDOW_MOVED] == 1, "external move event");
+    require(matches(0, border_frame()), "border follows external move");
     CGSize size = {260, 170};
     v = AXValueCreate(kAXValueCGSizeType, &size);
     require(!AXUIElementSetAttributeValue(windows[0], kAXSizeAttribute, v), "external resize");
     CFRelease(v);
     await_count(HM_EV_WINDOW_RESIZED, 1, "external resize event");
+    require(matches(0, border_frame()), "border follows external resize");
+    kill(child, SIGUSR1);
+    await_count(HM_EV_TITLE_CHANGED, 1, "title changed");
     hm_focus_window(ids[1]);
     pump(200);
     AXUIElementRef focused = NULL;
     require(!AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&focused), "focus");
     require(CFEqual(focused, windows[1]), "focused window");
+    require(focused_id == ids[1], "focus event");
     CFRelease(focused);
     hm_minimize_window(ids[1], 1);
     await_count(HM_EV_WINDOW_MINIMIZED, 1, "minimize");
@@ -352,8 +386,6 @@ int main(int argc, char **argv) {
     await_count(HM_EV_WINDOW_DEMINIMIZED, 1, "restore");
     hm_close_window(ids[1]);
     await_count(HM_EV_WINDOW_DESTROYED, 1, "close");
-    kill(child, SIGUSR1);
-    await_count(HM_EV_TITLE_CHANGED, 1, "title changed");
     require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanTrue), "hide");
     await_count(HM_EV_APP_HIDDEN, 1, "hide event");
     require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanFalse), "unhide");
@@ -365,6 +397,7 @@ int main(int argc, char **argv) {
     hm_set_frames(&f, 1);
     hm_shutdown();
     require(matches(0, f), "shutdown flush");
+    require(matches(0, border_frame()), "border receives final frame");
     cleanup();
     memset(events, 0, sizeof events);
     require(!hm_init(), "reinit");

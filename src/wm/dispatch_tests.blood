@@ -102,7 +102,7 @@ test "fullscreen covers the monitor, maximize keeps the gaps" {
     assert placed(out, 2).rect == hm.Rect { w: 1000.0, h: 800.0 } && placed(out, 1).n == 0
     assert view(st, 2).fullscreen && !border_visible(st)
     let _ = run(mut st, .Fullscreen(1))
-    assert at(st, 2) == hm.Rect { x: 20.0, y: 50.0, w: 960.0, h: 730.0 } && border_visible(st)
+    assert at(st, 2) == hm.Rect { x: 22.0, y: 52.0, w: 956.0, h: 726.0 } && border_visible(st)
     let _ = run(mut st, .Fullscreen(1))
     assert at(st, 2) == home && !view(st, 2).fullscreen
     // Focusing a covered window uncovers it.

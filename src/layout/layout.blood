@@ -88,6 +88,15 @@ pub fn Tree.arrange(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Pla
     out
 }
 
+/// The rect a window gets when it is the only one in `area`. Same as `arrange` gives it.
+pub fn single(area: hm.Rect, cfg: hm.config.Config) -> hm.Rect {
+    let bounds = whole(area)
+    let outer = (std.f64.max(cfg.general.gaps_out, 0.0) + std.f64.max(cfg.general.border_size, 0.0)).ceil()
+    let x = shrink(bounds.x, bounds.w, outer, outer)
+    let y = shrink(bounds.y, bounds.h, outer, outer)
+    hm.Rect { x: x.0, y: y.0, w: x.1, h: y.1 }
+}
+
 /// The tiled window next to `wid` in direction `dir`, or `0`. It shares an edge with `wid`.
 /// The longest shared edge wins. On a tie it is the center nearest to the center of `wid`.
 pub fn Tree.neighbor(t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) -> u32 {

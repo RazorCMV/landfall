@@ -1,0 +1,217 @@
+/// Special workspaces, focus history and the empty workspace.
+namespace hm.wm
+
+priv fn toggle(mut st: State, name: str) -> Vec<hm.Effect> { run(mut st, .ToggleSpecial(name.clone())) }
+
+/// Window 1 on workspace 1, windows 2 and 3 on the special workspace `term`, hidden.
+priv fn scratch() -> State {
+    let st = one_screen()
+    for id in [1u32, 2, 3] { let _ = open(mut st, id) }
+    let _ = run(mut st, .FocusWindow(.Address(2)))
+    let _ = run(mut st, .MoveToSpecial { name: "term", silent: true })
+    let _ = run(mut st, .FocusWindow(.Address(3)))
+    let _ = run(mut st, .MoveToSpecial { name: "term", silent: true })
+    st
+}
+
+test "a special workspace shows above the normal one and hides again" {
+    let st = scratch()
+    let home = at(st, 1)
+    assert active(st) == 1 && rect(st, 2).is_none() && rect(st, 3).is_none()
+    assert view(st, 2).special == "term" && view(st, 2).workspace == -98
+    assert_sound(st)
+
+    let shown = toggle(mut st, "term")
+    assert orders(shown) == "raise 2;raise 3;focus 3;" || orders(shown) == "raise 3;raise 2;focus 2;"
+    assert placed(shown, 1).n == 0 && at(st, 1) == home
+    assert placed(shown, 2).n == 1 && placed(shown, 2).anim == .Workspace && placed(shown, 2).from.is_some()
+    // Scaled down to 80 percent of the usable area, with the usual gaps inside.
+    let area = hm.Rect { x: 100.0, y: 107.0, w: 800.0, h: 616.0 }
+    for id in [2u32, 3] { assert area.contains(at(st, id).x, at(st, id).y) && at(st, id).right() < 900.0 }
+    assert !at(st, 2).intersects(at(st, 3)) && snapshot(st).active_workspace == 1
+    assert_sound(st)
+
+    let hidden = toggle(mut st, "term")
+    assert orders(hidden) == "focus 1;" && placed(hidden, 1).n == 0
+    assert sits_right(placed(hidden, 2).rect) && placed(hidden, 2).anim == .Workspace
+    assert_sound(st)
+}
+
+test "movetoworkspace special takes the view along, and back" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let home = at(st, 1)
+    let out = run(mut st, .MoveToSpecial { name: "special", silent: false })
+    assert orders(out) == "" && placed(out, 1).n == 1 && active(st) == 1
+    assert view(st, 1).workspace == -99 && view(st, 1).special == "special"
+    assert at(st, 1).w < home.w && at(st, 1).near(at(st, 1).centered_in(home), 1.0)
+    assert run(mut st, .MoveToSpecial { name: "special", silent: false }).len() == 0
+    let back = run(mut st, .MoveToWorkspace(.Id(1)))
+    assert orders(back) == "" && at(st, 1) == home && ws_of(st, 1) == 1
+    // Hidden and empty: hyprctl no longer lists it.
+    assert snapshot(st).workspaces.len() == 10
+    assert_sound(st)
+}
+
+test "a normal workspace hides the special one" {
+    for to in [1u32, 2] {
+        let st = scratch()
+        let _ = toggle(mut st, "term")
+        let out = run(mut st, .Workspace(.Id(to)))
+        assert orders(out) == (if to == 1 { "focus 1;" } else { "focus 0;" })
+        assert rect(st, 2).is_none() && snapshot(st).active_workspace == to.to_i32()
+        assert_sound(st)
+    }
+}
+
+test "one special workspace replaces another" {
+    let st = scratch()
+    let _ = run(mut st, .MoveToSpecial { name: "music", silent: true })
+    let _ = toggle(mut st, "term")
+    let out = toggle(mut st, "music")
+    assert orders(out) == "focus 1;" && rect(st, 1).is_some() && rect(st, 2).is_none()
+    assert_sound(st)
+}
+
+test "a new window opens on the special workspace, and closing the last one hides it" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    // Nothing on it yet, so focus stays.
+    assert toggle(mut st, "term").len() == 0 && active(st) == 1
+    let _ = open(mut st, 2)
+    assert view(st, 2).special == "term" && active(st) == 2
+    assert orders(step(mut st, .WindowDestroyed(2), 0)) == "focus 1;"
+    let _ = open(mut st, 3)
+    assert ws_of(st, 3) == 1
+    assert_sound(st)
+}
+
+test "the mouse does not reach below a special workspace" {
+    let st = scratch()
+    let _ = toggle(mut st, "term")
+    let was = active(st)
+    assert step(mut st, .MouseMoved { x: 40.0, y: 60.0 }, 0).len() == 0 && active(st) == was
+    let inside = at(st, 5 - was)
+    let out = step(mut st, .MouseMoved { x: inside.center_x(), y: inside.center_y() }, 0)
+    assert active(st) == 5 - was && orders(out) == "focus ${5 - was};"
+}
+
+test "a click on a window below hides the special workspace, an echo does not" {
+    let st = scratch()
+    let _ = toggle(mut st, "term")
+    assert step(mut st, .WindowFocused(1), 1000).len() == 0 && active(st) != 1
+    let out = step(mut st, .WindowFocused(1), LATER)
+    assert orders(out) == "" && active(st) == 1 && rect(st, 2).is_none()
+    // And the OS can bring it back.
+    let back = step(mut st, .WindowFocused(2), 3 * LATER)
+    assert orders(back) == "raise 3;raise 2;" && active(st) == 2
+    assert_sound(st)
+}
+
+test "a special workspace opens on the active monitor" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .MoveToSpecial { name: "term", silent: false })
+    assert at(st, 1).right() <= 1000.0
+    let _ = run(mut st, .FocusMonitor(.Right))
+    let _ = toggle(mut st, "term")
+    assert at(st, 1).x >= 1000.0 && view(st, 1).monitor == 2 && active(st) == 1
+    assert_sound(st)
+    let _ = step(mut st, .MonitorsChanged([screen(1, 0.0, true)]), 0)
+    assert rect(st, 1).is_none()
+    assert_sound(st)
+}
+
+test "a window rule can name a special workspace" {
+    let cfg = hm.config.Config {
+        rules: [hm.config.WindowRule { action: "workspace special:term silent", class: "com.test.App" }]
+    }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    assert orders(open(mut st, 1)) == "" && view(st, 1).special == "term" && rect(st, 1).is_none()
+    assert_sound(st)
+}
+
+test "an empty workspace takes the keyboard away once" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    assert orders(run(mut st, .Workspace(.Id(2)))) == "focus 0;"
+    assert orders(run(mut st, .Workspace(.Id(3)))) == ""
+    assert step(mut st, .WindowFocused(0), 1000).len() == 0
+    // The OS picks the parked window again, right after the switch.
+    assert orders(step(mut st, .WindowFocused(1), 2000)) == "focus 0;"
+    assert step(mut st, .WindowFocused(1), 3000).len() == 0
+    assert orders(run(mut st, .Workspace(.Id(1)))) == "focus 1;"
+}
+
+test "a window that enters native fullscreen keeps the keyboard" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    assert orders(step(mut st, .NativeFullscreen { wid: 1, on: true }, 0)) == "" && active(st) == 0
+}
+
+test "focuswindow finds a window on any workspace" {
+    let st = one_screen()
+    let mail = win(1)
+    mail.app_id = "com.apple.mail"
+    mail.app_name = "Mail"
+    mail.title = "Inbox"
+    let _ = step(mut st, .WindowCreated(mail), 0)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = open(mut st, 2)
+    assert orders(run(mut st, .FocusWindow(.Class("^com.apple.mail$")))) == "focus 1;warp;"
+    assert snapshot(st).active_workspace == 1
+    let _ = run(mut st, .FocusWindow(.Address(2)))
+    assert active(st) == 2 && snapshot(st).active_workspace == 2
+    let _ = run(mut st, .FocusWindow(.Title("Inb")))
+    assert active(st) == 1
+    assert run(mut st, .FocusWindow(.Class("nothing"))).len() == 0
+    let _ = step(mut st, .WindowMinimized(1), 0)
+    assert run(mut st, .FocusWindow(.Address(1))).len() == 0
+    assert_sound(st)
+}
+
+test "focuscurrentorlast goes back and forth across workspaces" {
+    let st = one_screen()
+    assert run(mut st, .FocusLast).len() == 0
+    let _ = open(mut st, 1)
+    assert run(mut st, .FocusLast).len() == 0
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .FocusLast)
+    assert active(st) == 1 && snapshot(st).active_workspace == 1
+    let _ = run(mut st, .FocusLast)
+    assert active(st) == 2 && snapshot(st).active_workspace == 2
+    // With nothing focused it is the last window that was.
+    let _ = run(mut st, .Workspace(.Id(5)))
+    let _ = run(mut st, .FocusLast)
+    assert active(st) == 2
+    let _ = step(mut st, .WindowDestroyed(1), 0)
+    assert run(mut st, .FocusLast).len() == 0
+    assert_sound(st)
+}
+
+priv fn rings(st: State) -> str {
+    let out: Vec<u32> = [99]
+    bordered(st, mut out)
+    let s = ""
+    for wid in out { s.push("$wid ") }
+    s
+}
+
+test "every window on screen has a border" {
+    let st = scratch()
+    let _ = step(mut st, .WindowCreated(dialog(4, 300.0, 200.0)), 0)
+    assert rings(st) == "1 4 "
+    let _ = toggle(mut st, "term")
+    assert rings(st) == "1 2 3 4 "
+    let _ = step(mut st, .WindowMinimized(4), 0)
+    let _ = step(mut st, .AppHidden(2), 0)
+    let _ = toggle(mut st, "term")
+    assert rings(st) == "1 "
+    let _ = run(mut st, .Fullscreen(0))
+    assert rings(st) == ""
+    let _ = run(mut st, .Fullscreen(1))
+    assert rings(st) == "1 "
+    let _ = step(mut st, .NativeFullscreen { wid: 1, on: true }, 0)
+    assert rings(st) == ""
+}

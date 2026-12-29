@@ -46,7 +46,7 @@ priv fn home_rects(st: State, ws: u32) -> Vec<hm.Placement> {
         if st.wins[w].floating { out.push(hm.Placement { wid, rect: st.wins[w].float_rect }) }
     }
     if st.spaces[s].fs != 0 {
-        let full = if st.spaces[s].fs_mode == 0 { mon.frame } else { area.inset(st.cfg.general.gaps_out) }
+        let full = if st.spaces[s].fs_mode == 0 { mon.frame } else { hm.layout.single(area, st.cfg) }
         for i in 0..out.len() {
             if out[i].wid == st.spaces[s].fs { out[i] = hm.Placement { wid: out[i].wid, rect: full } }
         }

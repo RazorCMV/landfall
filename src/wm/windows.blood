@@ -161,9 +161,7 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
     if r.near(old, 1.0) { return }
     let covering = st.spaces[space_index(st, ws)].fs == wid
     if st.wins[w].floating && !covering {
-        st.wins[w].float_rect = r
-        st.wins[w].target = r
-        rehome_float(mut st, w)
+        keep_float(mut st, w, r)
         return
     }
     if is_repeat(mut st, w, r) { return }
@@ -186,10 +184,38 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
     relayout(mut st, ws, .Move, mut out)
 }
 
+/// A window changed its frame by itself. A tiled one goes back to its tile once. If the
+/// app returns to the same rect, it stays there. The layout never follows it.
+priv fn adjusted(mut st: State, wid: u32, r: hm.Rect, mut out: Vec<hm.Effect>) {
+    let .Some(w) = win_index(st, wid) else { return }
+    let ws = st.wins[w].ws
+    if !present(st.wins[w]) || !is_visible(st, ws) || st.drag.wid == wid { return }
+    if r.near(st.wins[w].target, 1.0) { return }
+    if st.wins[w].floating && st.spaces[space_index(st, ws)].fs != wid {
+        keep_float(mut st, w, r)
+        return
+    }
+    if is_repeat(mut st, w, r) { return }
+    st.wins[w].target = r
+    st.wins[w].dirty = true
+    relayout(mut st, ws, .Move, mut out)
+}
+
+/// A floating window is where the user or its app put it.
+priv fn keep_float(mut st: State, w: u64, r: hm.Rect) {
+    st.wins[w].float_rect = r
+    st.wins[w].target = r
+    rehome_float(mut st, w)
+}
+
+/// How long a refused rect is remembered. The answer to a `Place` comes after its
+/// animation, so this must be longer than any sensible one.
+const REFUSED_NS: u64 = 3_000_000_000
+
 /// An app that insists on its own rect (minimum size, fixed grid) answers every `Place`
 /// with the same report. Answering back would never end.
 priv fn is_repeat(mut st: State, w: u64, r: hm.Rect) -> bool {
-    let again = r.near(st.wins[w].seen, 1.0) && st.now - st.wins[w].seen_ns < 1_000_000_000
+    let again = r.near(st.wins[w].seen, 1.0) && st.now - st.wins[w].seen_ns < REFUSED_NS
     // Keep the first rect, so that a slow drag in sub-point steps still adds up to a change.
     if !again { st.wins[w].seen = r }
     st.wins[w].seen_ns = st.now

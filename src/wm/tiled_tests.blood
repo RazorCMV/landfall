@@ -55,3 +55,73 @@ test "a resize drag past the limit comes back in step with the cursor" {
     let shrunk = r.w - at(st, 1).w
     assert hm.absf(shrunk - 50.0) < 1.0 || shrunk == 0.0
 }
+
+test "a pseudotiled window has its own size and leaves the split alone" {
+    let st = pair()
+    let other = at(st, 1)
+    let tile = at(st, 2)
+    let _ = run(mut st, .Pseudo)
+    assert at(st, 2) == win(2).rect.centered_in(tile)
+    let _ = run(mut st, .ResizeActive { dx: 20.0, dy: -40.0 })
+    let grown = hm.Rect { w: 420.0, h: 260.0 }.centered_in(tile)
+    assert at(st, 2) == grown && at(st, 1) == other
+    // Never larger than the tile.
+    let _ = run(mut st, .ResizeActive { dx: 5000.0, dy: 5000.0 })
+    assert at(st, 2) == tile && at(st, 1) == other
+    let r = hm.Rect { w: 300.0, h: 200.0 }.centered_in(tile)
+    let _ = step(mut st, .WindowResized { wid: 2, rect: r }, LATER)
+    assert at(st, 2) == r && at(st, 1) == other
+    let _ = step(mut st, .MouseDown { x: r.right() - 5.0, y: r.bottom() - 5.0, button: 1, mods: hm.MOD_SUPER, wid: 2 }, LATER)
+    let _ = step(mut st, .MouseDrag { x: r.right() + 5.0, y: r.bottom() - 5.0, button: 1 }, LATER)
+    assert at(st, 2).right() == r.right() + 10.0
+}
+
+test "reload can turn pseudotiling off" {
+    let st = pair()
+    let tile = at(st, 2)
+    let _ = run(mut st, .Pseudo)
+    let cfg = hm.config.Config {}
+    cfg.dwindle.pseudotile = false
+    let _ = step(mut st, .Reload(cfg), 0)
+    assert at(st, 2) == tile
+}
+
+test "movefocus never jumps sideways" {
+    let st = pair()
+    let _ = run(mut st, .MoveFocus(.Right))
+    let _ = run(mut st, .ToggleSplit)
+    let _ = open(mut st, 3)
+    // One full-height window beside two stacked ones, or the same thing turned.
+    for id in [1u32, 2, 3] {
+        for dir in [hm.Dir.Left, .Right, .Up, .Down] {
+            let _ = run(mut st, .FocusWindow(.Address(id)))
+            let next = st.spaces[0].tree.neighbor(id, dir, screen(1, 0.0, true).usable, st.cfg)
+            let out = run(mut st, .MoveFocus(dir))
+            assert active(st) == (if next == 0 { id } else { next })
+            assert next != 0 || out.len() == 0
+        }
+    }
+}
+
+test "a window that changes by itself never moves the layout" {
+    let st = pair()
+    let a = at(st, 1)
+    let b = at(st, 2)
+    let wide = a
+    wide.w += 60.0
+    let out = step(mut st, .WindowAdjusted { wid: 1, rect: wide }, LATER)
+    assert placed(out, 1).rect == a && placed(out, 1).n == 1 && placed(out, 2).n == 0
+    // It insists, so it stays.
+    assert step(mut st, .WindowAdjusted { wid: 1, rect: wide }, LATER + 1000).len() == 0
+    // On top of the other tile is not a drop.
+    let onto = step(mut st, .WindowAdjusted { wid: 1, rect: b }, 5 * LATER)
+    assert placed(onto, 1).rect == a && at(st, 2) == b
+    assert step(mut st, .WindowAdjusted { wid: 1, rect: a }, 6 * LATER).len() == 0
+}
+
+test "a floating window that changes by itself keeps its new rect" {
+    let st = one_screen()
+    let _ = step(mut st, .WindowCreated(dialog(1, 300.0, 200.0)), 0)
+    let r = hm.Rect { x: 310.0, y: 210.0, w: 260.0, h: 140.0 }
+    assert step(mut st, .WindowAdjusted { wid: 1, rect: r }, 0).len() == 0 && at(st, 1) == r
+}

@@ -5,6 +5,8 @@ namespace hm
 
 priv const VERSION: str = "hyprmac 0.1.0"
 priv const IPC_CAP: u64 = 1_048_576
+/// Same limit as the shim keeps per request.
+priv const IPC_REQUEST_CAP: u64 = 65_536
 
 priv struct Shell {
     cfg: hm.config.Config
@@ -25,7 +27,19 @@ priv struct Shell {
     /// A native drag in progress: the last move or resize the user made with the button down.
     /// It reaches the core once, when the button is released, so the core never fights the drag.
     holding: bool = false
+    /// One display refresh period. Animations start this far in the past so that the frame
+    /// sent right after an input already shows motion instead of the unchanged start rect.
+    lead_ns: u64 = 0
     held: hm.platform.RawEvent = hm.platform.RawEvent {}
+}
+
+/// The refresh period of the fastest monitor, in nanoseconds.
+priv fn frame_period_ns(monitors: Vec<Monitor>) -> u64 {
+    let hz = 60.0
+    for m in monitors {
+        if m.hz > hz { hz = m.hz }
+    }
+    (1_000_000_000.0 / hz).to_u64()
 }
 
 priv fn home() -> str needs { std.sys.Env } {
@@ -116,19 +130,25 @@ priv fn pump(mut sh: Shell, now: u64) needs { hm.platform.Shim } {
 
 priv fn reload(mut sh: Shell, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     let cfg = load_config(sh.conf_path)
+    adopt_config(mut sh, cfg, now)
+}
+
+/// Makes `cfg` the live config: input, animations, border style and the core all switch to it.
+priv fn adopt_config(mut sh: Shell, cfg: hm.config.Config, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     apply_input(cfg)
     sh.eng.configure(cfg.animations)
     sh.cfg = cfg.clone()
     // Force the border to be redrawn with the new style.
     sh.border_on = false
-    dispatch(mut sh, .Reload(cfg), now)
+    dispatch(mut sh, .Reload(cfg.clone()), now)
 }
 
 priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     for eff in move effects {
         match eff {
-            .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, now)
+            .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, if now > sh.lead_ns { now - sh.lead_ns } else { now })
             .Focus(wid) => hm.platform.Shim.focus_window(wid)
+            .Raise(wid) => hm.platform.Shim.raise_window(wid)
             .Close(wid) => hm.platform.Shim.close_window(wid)
             .Minimize { wid, on } => hm.platform.Shim.minimize_window(wid, if on { 1 } else { 0 })
             .Exec(cmd) => hm.platform.Shim.exec(cmd)
@@ -147,18 +167,15 @@ priv fn dispatch(mut sh: Shell, ev: Event, now: u64) needs { hm.platform.Shim, s
     run_effects(mut sh, effects, now)
 }
 
-priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
-    let buf: Vec<u8> = Vec.filled(4096, 0)
-    let n = hm.platform.Shim.ipc_read(client, mut buf)
-    let line = std.text.from_utf8_slice(buf[0..n]) ?? ""
+/// Answers one request line. Dispatchers and config changes take effect before the reply.
+priv fn answer(mut sh: Shell, line: str, now: u64) -> str needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     let word = line.trim()
     if word == "stats" || word == "-j stats" || word == "stats reset" {
         if word == "stats reset" { sh.stats.reset() }
-        hm.platform.Shim.ipc_reply(client, sh.stats.report(word == "-j stats"))
-        return
+        return sh.stats.report(word == "-j stats")
     }
     let p = hm.ipc.parse(line)
-    let reply: str = match p.request {
+    match p.request {
         .Dispatch { name, args } => {
             if hm.config.parse_dispatch(name, args) is .Some(d) {
                 dispatch(mut sh, .Dispatch(d), now)
@@ -167,6 +184,17 @@ priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shi
                 "Unknown dispatcher: $name"
             }
         }
+        .Keyword { name, value } => {
+            let r = hm.config.apply_keyword(sh.cfg, name, value)
+            if r.error.is_empty() {
+                adopt_config(mut sh, r.config, now)
+                "ok"
+            } else {
+                r.error
+            }
+        }
+        .GetOption(name) => hm.ipc.format_option(sh.cfg, name, p.json)
+        .Binds => hm.ipc.format_binds(sh.cfg, p.json)
         .Reload => {
             reload(mut sh, now)
             "ok"
@@ -178,6 +206,20 @@ priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shi
         .Version => VERSION
         other => hm.ipc.format(other, hm.wm.snapshot(sh.st), p.json)
     }
+}
+
+priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
+    let buf: Vec<u8> = Vec.filled(IPC_REQUEST_CAP, 0)
+    let n = hm.platform.Shim.ipc_read(client, mut buf)
+    let line = std.text.from_utf8_slice(buf[0..n]) ?? ""
+    let requests = hm.ipc.split_batch(line)
+    let reply: str = ""
+    // hyprctl separates the replies of a batch with blank lines.
+    for req in requests {
+        if !reply.is_empty() { reply.push("\n\n\n") }
+        reply.push(answer(mut sh, req, now))
+    }
+    if requests.is_empty() { reply.push(answer(mut sh, line, now)) }
     hm.platform.Shim.ipc_reply(client, reply)
 }
 
@@ -238,8 +280,10 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
     }
     let conf_path = std.os.env("HYPRMAC_CONFIG") ?? "${home()}/.config/hyprmac/hyprmac.conf"
     let cfg = load_config(conf_path)
+    let monitors = hm.platform.monitors()
     let sh = Shell {
-        st: hm.wm.State.new(cfg, hm.platform.monitors())
+        lead_ns: frame_period_ns(monitors)
+        st: hm.wm.State.new(cfg, monitors)
         eng: hm.anim.Engine.new(cfg.animations)
         cfg: cfg.clone()
         conf_path
@@ -282,6 +326,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
                 if sh.holding && sh.held.wid == raw.wid { sh.holding = false }
             }
             if hm.platform.to_event(raw) is .Some(ev) {
+                if ev is .MonitorsChanged(ms) { sh.lead_ns = frame_period_ns(ms) }
                 dispatch(mut sh, ev, now)
             }
         }

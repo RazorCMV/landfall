@@ -7,14 +7,21 @@ const QUIET_NS: u64 = 300_000_000
 
 priv fn expect_echo(mut st: State) { st.quiet_until = st.now + QUIET_NS }
 
+/// Makes a window the most recent one of its workspace.
+priv fn touch(mut st: State, w: u64) {
+    let wid = st.wins[w].wid
+    let s = space_index(st, st.wins[w].ws)
+    drop_value(mut st.spaces[s].order, wid)
+    st.spaces[s].order.push(wid)
+}
+
 /// Makes a window of a visible workspace the active one. `Focus` goes out only when focus
 /// changes and the OS does not know it yet.
 priv fn focus_window(mut st: State, w: u64, from_os: bool, mut out: Vec<hm.Effect>) {
     let wid = st.wins[w].wid
     let ws = st.wins[w].ws
     let s = space_index(st, ws)
-    drop_value(mut st.spaces[s].order, wid)
-    st.spaces[s].order.push(wid)
+    touch(mut st, w)
     st.active_mon = mon_of(st, ws)
     let covered = st.spaces[s].fs != 0 && st.spaces[s].fs != wid && !st.wins[w].floating
     if covered {
@@ -78,6 +85,7 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
             }
             return
         }
+        touch(mut st, w)
         show_space(mut st, ws, mut out)
     }
     focus_window(mut st, w, true, mut out)
@@ -130,6 +138,7 @@ priv fn focus_and_warp(mut st: State, w: u64, mut out: Vec<hm.Effect>) {
 /// Focuses a window wherever it is, showing its workspace first.
 priv fn reveal(mut st: State, w: u64, mut out: Vec<hm.Effect>) {
     let ws = st.wins[w].ws
+    touch(mut st, w)
     if ws != front_space(st, mon_of(st, ws)) { show_space(mut st, ws, mut out) }
     focus_and_warp(mut st, w, mut out)
 }

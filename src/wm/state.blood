@@ -153,6 +153,19 @@ pub fn border_visible(st: State) -> bool {
     !(st.spaces[s].fs == st.focused && st.spaces[s].fs_mode == 0)
 }
 
+/// Clears `out`, then pushes every window that should show a border now: on screen, and not
+/// covering the whole monitor. It runs after every step, so it only scans.
+pub fn bordered(st: State, mut out: Vec<u32>) {
+    out.clear()
+    for i in 0..st.wins.len() {
+        let ws = st.wins[i].ws
+        if !present(st.wins[i]) || !is_visible(st, ws) { continue }
+        let s = space_index(st, ws)
+        if st.spaces[s].fs == st.wins[i].wid && st.spaces[s].fs_mode == 0 { continue }
+        out.push(st.wins[i].wid)
+    }
+}
+
 priv fn win_index(st: State, wid: u32) -> Option<u64> {
     if wid == 0 { return .None }
     for i in 0..st.wins.len() {

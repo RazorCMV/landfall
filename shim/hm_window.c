@@ -189,16 +189,22 @@ static void refresh(Window *w) {
     bool resized = now.w != old.w || now.h != old.h;
     bool self = w->awaiting_readback;
     w->awaiting_readback = false;
-    if (!self && (moved || resized)) w->applied.wid = 0;
+    bool dragging = false;
+    if (!self && (moved || resized)) {
+        w->applied.wid = 0;
+        dragging = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+    }
     os_unfair_lock_lock(&lock);
     w->info = now;
     if (!w->app->stopped) {
+        if (self || moved || resized)
+            hm_border_frame_applied(now.wid, now.x, now.y, now.w, now.h);
         if ((now.flags ^ old.flags) & HM_WIN_MINIMIZED)
             emit(w, now.flags & HM_WIN_MINIMIZED ? HM_EV_WINDOW_MINIMIZED : HM_EV_WINDOW_DEMINIMIZED, 0);
         if ((now.flags ^ old.flags) & HM_WIN_FULLSCREEN)
             emit(w, HM_EV_NATIVE_FULLSCREEN, !!(now.flags & HM_WIN_FULLSCREEN));
-        if (!self && moved) emit(w, HM_EV_WINDOW_MOVED, 0);
-        if (!self && resized) emit(w, HM_EV_WINDOW_RESIZED, 0);
+        if (!self && moved) emit(w, HM_EV_WINDOW_MOVED, dragging);
+        if (!self && resized) emit(w, HM_EV_WINDOW_RESIZED, dragging);
     }
     os_unfair_lock_unlock(&lock);
 }

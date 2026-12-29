@@ -15,6 +15,9 @@ pub enum Request {
     Version
     Reload
     Kill
+    Keyword { name: str, value: str }
+    GetOption(str)
+    Binds
     Unknown(str)
 }
 
@@ -104,12 +107,22 @@ pub fn parse(line: str) -> Parsed {
         let request = Request.Dispatch { name: first_word(tail), args: after_first_word(tail) }
         return Parsed { request, json }
     }
-    // Only query commands take a trailing flag: dispatcher arguments stay as written.
+    // The value stays as written, like dispatcher arguments.
+    if command == "keyword" && !tail.is_empty() {
+        let request = Request.Keyword { name: first_word(tail), value: after_first_word(tail) }
+        return Parsed { request, json }
+    }
+    // Only query commands take a trailing flag.
     if tail == "-j" || tail == "--json" {
         json = true
         tail = ""
+    } else if command == "getoption" && (tail.ends_with(" -j") || tail.ends_with(" --json")) {
+        json = true
+        tail = "${first_word(tail)}"
     }
-    let request: Request = if !tail.is_empty() {
+    let request: Request = if command == "getoption" && !tail.is_empty() && !tail.contains(" ") {
+        .GetOption(tail.clone())
+    } else if !tail.is_empty() {
         .Unknown(rest.clone())
     } else {
         match command {
@@ -121,6 +134,7 @@ pub fn parse(line: str) -> Parsed {
             "version" => .Version
             "reload" => .Reload
             "kill" => .Kill
+            "binds" => .Binds
             _ => .Unknown(rest.clone())
         }
     }
@@ -136,7 +150,8 @@ pub fn format(req: Request, snap: hm.Snapshot, json: bool) -> str {
         .ActiveWindow => active_window(snap, json)
         .ActiveWorkspace => active_workspace(snap, json)
         .Version => if json { std.json.encode(Release { version: VERSION }) } else { "hyprmac $VERSION" }
-        .Dispatch { .. } | .Reload | .Kill => "ok"
+        // The shell answers these from the config with `format_binds` and `format_option`.
+        .Dispatch { .. } | .Reload | .Kill | .Keyword { .. } | .GetOption(_) | .Binds => "ok"
         .Unknown(text) => if text.is_empty() { "No command given." } else { "Unknown command: $text" }
     }
 }
@@ -152,12 +167,16 @@ pub fn usage() -> str {
       monitors                List monitors.
       activewindow            Show the focused window.
       activeworkspace         Show the current workspace.
+      binds                   List key and mouse binds.
+      getoption <name>        Show a config value. Example: getoption general:gaps_in
+      keyword <name> <value>  Change a config value until the next reload.
       reload                  Read the config file again.
       kill                    Stop hyprmac.
       version                 Show the version.
 
     Options:
       -j                      Print JSON.
+      --batch "<a> ; <b>"     Run several commands.
     """
 }
 

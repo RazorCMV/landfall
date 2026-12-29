@@ -53,7 +53,16 @@ priv fn show_space(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
         relayout(mut st, old, .Workspace, mut out)
     }
     relayout(mut st, ws, .Workspace, mut out)
+    if is_special(ws) { raise_space(st, ws, mut out) }
     st.hover = window_at(st, st.mouse_x, st.mouse_y)
+}
+
+/// Brings every window of a special workspace above the normal ones. `Focus` does it for a
+/// lone window.
+priv fn raise_space(st: State, ws: u32, mut out: Vec<hm.Effect>) {
+    let s = space_index(st, ws)
+    if st.spaces[s].order.len() < 2 { return }
+    for wid in st.spaces[s].order { out.push(hm.Effect.Raise(wid)) }
 }
 
 /// `togglespecialworkspace`: shows it on the active monitor, or hides it there.

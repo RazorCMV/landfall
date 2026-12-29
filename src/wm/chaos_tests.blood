@@ -57,7 +57,7 @@ priv fn some_event(mut seed: u64) -> hm.Event {
     let x = roll(mut seed, 2000).to_f64()
     let y = roll(mut seed, 800).to_f64()
     let button = roll(mut seed, 2).to_u32()
-    match roll(mut seed, 22) {
+    match roll(mut seed, 24) {
         0 | 1 | 2 => .WindowCreated(win(wid))
         3 => .WindowCreated(dialog(wid, x, y))
         4 => .WindowDestroyed(wid)
@@ -73,7 +73,8 @@ priv fn some_event(mut seed: u64) -> hm.Event {
         15 => .MouseDown { x, y, button, mods: hm.MOD_SUPER, wid }
         16 => .MouseDrag { x, y, button }
         17 => .MouseUp { x, y, button }
-        18 => .MonitorsChanged(match roll(mut seed, 4) {
+        18 => .WindowAdjusted { wid, rect: hm.Rect { x, y, w: 300.0, h: 200.0 } }
+        19 => .MonitorsChanged(match roll(mut seed, 4) {
             0 => [screen(1, 0.0, true)]
             1 => [screen(1, 0.0, true), screen(2, 1000.0, false)]
             2 => [screen(3, 0.0, true), screen(2, 1000.0, false)]

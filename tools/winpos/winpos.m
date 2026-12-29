@@ -2,6 +2,9 @@
 //
 // Usage: winpos OWNER [--pid PID[,PID]]
 //          Every normal window of that app as a JSON array, front to back.
+//        winpos --serve
+//          For every line "PID[,PID]" on stdin, the same array for those apps on one line.
+//          Saves a caller that polls the cost of starting a process each time.
 //        winpos --screens
 //          Every display: full frame and usable frame, as a JSON array.
 //        winpos --watch FILE OWNER [--pid PID[,PID]] [--seconds S]
@@ -53,6 +56,11 @@ static void print_json(id value) {
     NSData *d = [NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingSortedKeys error:nil];
     fwrite(d.bytes, 1, d.length, stdout);
     putchar('\n');
+}
+
+static void set_pids(const char *text) {
+    pids = [NSMutableSet new];
+    for (NSString *p in [@(text) componentsSeparatedByString:@","]) [pids addObject:@(p.intValue)];
 }
 
 static void list(void) {
@@ -156,17 +164,26 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         const char *file = NULL;
         double seconds = 0;
-        pids = [NSMutableSet new];
         for (int i = 1; i < argc; i++) {
             if (!strcmp(argv[i], "--screens")) {
                 screens();
+                return 0;
+            } else if (!strcmp(argv[i], "--serve")) {
+                char line[4096];
+                while (fgets(line, sizeof line, stdin)) {
+                    @autoreleasepool {
+                        set_pids(line);
+                        list();
+                        fflush(stdout);
+                    }
+                }
                 return 0;
             } else if (!strcmp(argv[i], "--watch") && i + 1 < argc) {
                 file = argv[++i];
             } else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) {
                 seconds = atof(argv[++i]);
             } else if (!strcmp(argv[i], "--pid") && i + 1 < argc) {
-                for (NSString *p in [@(argv[++i]) componentsSeparatedByString:@","]) [pids addObject:@(p.intValue)];
+                set_pids(argv[++i]);
             } else {
                 owner = @(argv[i]);
             }

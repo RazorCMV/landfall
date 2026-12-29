@@ -180,9 +180,8 @@ priv fn move_focus(mut st: State, dir: hm.Dir, mut out: Vec<hm.Effect>) {
     if next == 0 {
         if mon_toward(st, m, dir) is .Some(other) {
             focus_monitor(mut st, other, mut out)
-            return
         }
-        next = nearest(st, w, dir)
+        return
     }
     if win_index(st, next) is .Some(n) { focus_and_warp(mut st, n, mut out) }
 }

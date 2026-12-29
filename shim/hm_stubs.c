@@ -10,6 +10,7 @@ WEAK uint64_t hm_now_ns(void) { return 0; }
 WEAK void hm_shutdown(void) {}
 WEAK void hm_post(const hm_event *ev) { (void)ev; }
 WEAK void hm_post_coalesced(const hm_event *ev) { (void)ev; }
+WEAK void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) { (void)wid; (void)x; (void)y; (void)w; (void)h; }
 WEAK int32_t hm_window_start(void) { return 0; }
 WEAK void hm_window_stop(void) {}
 WEAK int32_t hm_input_start(void) { return 0; }
@@ -23,6 +24,7 @@ WEAK uint64_t hm_window_app_id(uint32_t wid, uint8_t *buf, size_t cap) { (void)w
 WEAK uint64_t hm_window_app_name(uint32_t wid, uint8_t *buf, size_t cap) { (void)wid; (void)buf; (void)cap; return 0; }
 WEAK void hm_set_frames(const hm_frame *frames, size_t n) { (void)frames; (void)n; }
 WEAK void hm_focus_window(uint32_t wid) { (void)wid; }
+WEAK void hm_raise_window(uint32_t wid) { (void)wid; }
 WEAK void hm_close_window(uint32_t wid) { (void)wid; }
 WEAK void hm_minimize_window(uint32_t wid, int32_t on) { (void)wid; (void)on; }
 WEAK uint64_t hm_monitors(hm_monitor *out, size_t cap) { (void)out; (void)cap; return 0; }
