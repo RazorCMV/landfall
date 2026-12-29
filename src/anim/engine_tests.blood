@@ -1,0 +1,317 @@
+namespace hm.anim
+
+priv const MS: u64 = 1_000_000
+
+priv fn rule(name: str, speed: f64, curve: str) -> hm.config.AnimRule {
+    hm.config.AnimRule { name: name.clone(), speed, curve: curve.clone() }
+}
+
+/// Every window move is linear and takes 700 ms.
+priv fn linear_cfg() -> hm.config.Animations {
+    hm.config.Animations { rules: [rule("windows", 7.0, "linear"), rule("workspaces", 6.0, "linear")] }
+}
+
+priv fn box(x: f64, y: f64, w: f64, h: f64) -> hm.Rect {
+    hm.Rect { x, y, w, h }
+}
+
+/// Ticks once and returns what was emitted.
+priv fn frame(mut e: Engine, now_ns: u64) -> Vec<hm.Placement> {
+    let out: Vec<hm.Placement> = []
+    e.tick(now_ns, mut out)
+    out
+}
+
+priv fn expect_frame(mut e: Engine, now_ns: u64, want: hm.Rect) {
+    let out = frame(mut e, now_ns)
+    assert out.len() == 1
+    assert out[0].rect == want
+}
+
+priv fn expect_silence(mut e: Engine, now_ns: u64) {
+    assert frame(mut e, now_ns).len() == 0
+}
+
+priv fn expect_ease(c: Curve, x: f64, want: f64) {
+    assert hm.absf(ease(c, x) - want) < 0.00001
+}
+
+test "bezier matches reference values" {
+    let linear = Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+    expect_ease(linear, 0.1, 0.1)
+    expect_ease(linear, 0.25, 0.25)
+    expect_ease(linear, 0.9, 0.9)
+
+    let css_ease = Curve { x1: 0.25, y1: 0.1, x2: 0.25, y2: 1.0 }
+    expect_ease(css_ease, 0.1, 0.094796)
+    expect_ease(css_ease, 0.5, 0.802403)
+    expect_ease(css_ease, 0.9, 0.994316)
+
+    let ease_in = Curve { x1: 0.42, y1: 0.0, x2: 1.0, y2: 1.0 }
+    expect_ease(ease_in, 0.25, 0.093465)
+    expect_ease(ease_in, 0.75, 0.621862)
+
+    let hypr_default = Curve { x1: 0.0, y1: 0.75, x2: 0.15, y2: 1.0 }
+    expect_ease(hypr_default, 0.1, 0.662046)
+    expect_ease(hypr_default, 0.5, 0.953009)
+
+    // Flat slopes at both ends force the bisection fallback.
+    let steep = Curve { x1: 1.0, y1: 0.0, x2: 0.0, y2: 1.0 }
+    expect_ease(steep, 0.25, 0.029725)
+    expect_ease(steep, 0.75, 0.970275)
+
+    assert ease(css_ease, 0.0) == 0.0 && ease(css_ease, 1.0) == 1.0
+}
+
+test "overshoot passes the target and settles on it" {
+    expect_ease(Curve { x1: 0.05, y1: 0.9, x2: 0.1, y2: 1.05 }, 0.75, 1.008475)
+    let cfg = hm.config.Animations {
+        beziers: [hm.config.Bezier { name: "over", x1: 0.05, y1: 0.9, x2: 0.1, y2: 1.05 }]
+        rules: [rule("windows", 10.0, "over")]
+    }
+    let e = Engine.new(cfg)
+    e.place(1, box(1000.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    expect_frame(mut e, 750 * MS, box(1008.0, 0.0, 100.0, 100.0))
+    expect_frame(mut e, 1000 * MS, box(1000.0, 0.0, 100.0, 100.0))
+}
+
+test "overshoot never emits a negative size" {
+    let cfg = hm.config.Animations {
+        beziers: [hm.config.Bezier { name: "wild", x1: 0.3, y1: 2.0, x2: 0.6, y2: 2.0 }]
+        rules: [rule("windows", 10.0, "wild")]
+    }
+    let e = Engine.new(cfg)
+    e.place(1, box(0.0, 0.0, 10.0, 10.0), .Some(box(0.0, 0.0, 500.0, 500.0)), .Move, 0)
+    expect_frame(mut e, 500 * MS, box(0.0, 0.0, 0.0, 0.0))
+}
+
+test "speed is deciseconds and progress follows time" {
+    let e = Engine.new(linear_cfg())
+    e.place(1, box(700.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 1000 * MS)
+    expect_frame(mut e, 1000 * MS, box(0.0, 0.0, 100.0, 100.0))
+    expect_frame(mut e, 1350 * MS, box(350.0, 0.0, 100.0, 100.0))
+    assert e.current(1) == .Some(box(350.0, 0.0, 100.0, 100.0))
+    // A dropped frame does not slow the animation down.
+    expect_frame(mut e, 1699 * MS, box(699.0, 0.0, 100.0, 100.0))
+    assert e.active()
+    expect_frame(mut e, 1700 * MS, box(700.0, 0.0, 100.0, 100.0))
+    assert !e.active()
+    expect_silence(mut e, 1800 * MS)
+}
+
+test "emitted rects are whole points and the exact target comes last" {
+    let e = Engine.new(linear_cfg())
+    e.place(1, box(10.5, 0.0, 100.25, 100.0), .Some(box(0.0, 0.0, 100.25, 100.0)), .Move, 0)
+    expect_frame(mut e, 350 * MS, box(5.0, 0.0, 100.0, 100.0))
+    expect_frame(mut e, 700 * MS, box(10.5, 0.0, 100.25, 100.0))
+}
+
+test "a frame that rounds to the same rect is not emitted again" {
+    let e = Engine.new(linear_cfg())
+    e.place(1, box(7.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    expect_frame(mut e, 100 * MS, box(1.0, 0.0, 100.0, 100.0))
+    expect_silence(mut e, 100 * MS)
+    expect_silence(mut e, 120 * MS)
+    assert e.active()
+    expect_frame(mut e, 690 * MS, box(7.0, 0.0, 100.0, 100.0))
+    expect_silence(mut e, 700 * MS)
+    assert !e.active()
+}
+
+test "retargeting continues from the interpolated rect" {
+    let e = Engine.new(linear_cfg())
+    e.place(1, box(700.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    expect_frame(mut e, 350 * MS, box(350.0, 0.0, 100.0, 100.0))
+    e.place(1, box(0.0, 700.0, 100.0, 100.0), .None, .Move, 420 * MS)
+    expect_frame(mut e, 420 * MS, box(420.0, 0.0, 100.0, 100.0))
+    expect_frame(mut e, 770 * MS, box(210.0, 350.0, 100.0, 100.0))
+    expect_frame(mut e, 1120 * MS, box(0.0, 700.0, 100.0, 100.0))
+}
+
+test "the same goal again does not restart the clock" {
+    let e = Engine.new(linear_cfg())
+    let goal = box(700.0, 0.0, 100.0, 100.0)
+    e.place(1, goal, .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    e.place(1, goal, .None, .Move, 350 * MS)
+    expect_frame(mut e, 700 * MS, goal)
+    assert !e.active()
+    e.place(1, goal, .None, .Move, 800 * MS)
+    assert !e.active()
+    expect_silence(mut e, 800 * MS)
+}
+
+test "an unknown window with no start jumps once" {
+    let e = Engine.new(linear_cfg())
+    let goal = box(10.0, 20.0, 300.0, 200.0)
+    e.place(1, goal, .None, .Move, 0)
+    assert e.active()
+    assert e.current(1) == .None
+    expect_frame(mut e, 0, goal)
+    assert !e.active()
+    expect_silence(mut e, MS)
+}
+
+test "kind None jumps and cancels a running animation" {
+    let e = Engine.new(linear_cfg())
+    e.place(1, box(700.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    expect_frame(mut e, 350 * MS, box(350.0, 0.0, 100.0, 100.0))
+    let goal = box(700.0, 0.0, 100.0, 100.0)
+    e.place(1, goal, .Some(box(9.0, 9.0, 9.0, 9.0)), .None, 360 * MS)
+    expect_frame(mut e, 360 * MS, goal)
+    assert !e.active()
+    e.place(1, goal, .None, .None, 400 * MS)
+    assert !e.active()
+}
+
+test "disabled animations jump" {
+    let off = hm.config.Animations { enabled: false, rules: [rule("windows", 7.0, "linear")] }
+    let disabled_rule = hm.config.Animations {
+        rules: [hm.config.AnimRule { name: "windows", enabled: false }, rule("global", 7.0, "linear")]
+    }
+    let zero_speed = hm.config.Animations { rules: [rule("windows", 0.0, "linear")] }
+    let goal = box(10.0, 20.0, 300.0, 200.0)
+    for cfg in [off, disabled_rule, zero_speed] {
+        let e = Engine.new(cfg)
+        e.place(1, goal, .Some(box(0.0, 0.0, 1.0, 1.0)), .Move, 0)
+        expect_frame(mut e, 0, goal)
+        assert !e.active()
+        e.place(2, goal, .None, .Open, 0)
+        expect_frame(mut e, 0, goal)
+    }
+}
+
+priv fn duration_ms(cfg: hm.config.Animations, kind: hm.AnimKind) -> u64 {
+    let e = Engine.new(cfg)
+    e.place(1, box(1000.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), kind, 0)
+    loop (ms: u64 = 0) {
+        let _ = frame(mut e, ms * MS)
+        if !e.active() { break ms }
+        continue(ms + 100)
+    }
+}
+
+test "rules fall back along the animation tree" {
+    let tree = hm.config.Animations {
+        rules: [
+            rule("global", 1.0, "linear")
+            rule("windows", 2.0, "linear")
+            rule("windowsIn", 3.0, "linear")
+            rule("windowsMove", 4.0, "linear")
+            rule("workspaces", 5.0, "linear")
+        ]
+    }
+    assert duration_ms(tree, .Open) == 300
+    assert duration_ms(tree, .Move) == 400
+    assert duration_ms(tree, .Workspace) == 500
+
+    let parents = hm.config.Animations { rules: [rule("global", 1.0, "linear"), rule("windows", 2.0, "linear")] }
+    assert duration_ms(parents, .Open) == 200
+    assert duration_ms(parents, .Move) == 200
+    assert duration_ms(parents, .Workspace) == 100
+
+    let repeated = hm.config.Animations { rules: [rule("windows", 2.0, "linear"), rule("windows", 9.0, "linear")] }
+    assert duration_ms(repeated, .Move) == 900
+}
+
+test "with no rules windows take 700 ms and workspaces 600 ms" {
+    assert duration_ms(hm.config.Animations {}, .Move) == 700
+    assert duration_ms(hm.config.Animations {}, .Open) == 700
+    assert duration_ms(hm.config.Animations {}, .Workspace) == 600
+}
+
+test "an unknown curve name uses the default bezier" {
+    let cfg = hm.config.Animations { rules: [rule("windows", 10.0, "nope")] }
+    let e = Engine.new(cfg)
+    e.place(1, box(1000.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    expect_frame(mut e, 500 * MS, box(953.0, 0.0, 100.0, 100.0))
+}
+
+test "an opening window pops in around its center" {
+    let cfg = hm.config.Animations {
+        rules: [hm.config.AnimRule { name: "windowsIn", speed: 10.0, curve: "linear", style: "popin 60%" }]
+    }
+    let goal = box(100.0, 100.0, 400.0, 200.0)
+    let e = Engine.new(cfg)
+    e.place(1, goal, .None, .Open, 0)
+    expect_frame(mut e, 0, box(180.0, 140.0, 240.0, 120.0))
+    // A retile with the same goal keeps the popin going.
+    e.place(1, goal, .None, .Move, 100 * MS)
+    expect_frame(mut e, 500 * MS, box(140.0, 120.0, 320.0, 160.0))
+    expect_frame(mut e, 1000 * MS, goal)
+
+    // Adopting the on-screen rect first does not cancel the popin.
+    e.sync(2, goal)
+    e.place(2, goal, .None, .Open, 0)
+    expect_frame(mut e, 0, box(180.0, 140.0, 240.0, 120.0))
+}
+
+test "popin styles" {
+    assert popin_scale("popin 60%") == 0.6
+    assert popin_scale("popin") == 0.8
+    assert popin_scale("slide") == 0.8
+    assert popin_scale("") == 0.8
+    assert popin_scale("popin 400%") == 0.8
+}
+
+test "from wins over the popin start" {
+    let e = Engine.new(linear_cfg())
+    let start = box(0.0, 900.0, 100.0, 100.0)
+    e.place(1, box(0.0, 200.0, 100.0, 100.0), .Some(start), .Open, 0)
+    expect_frame(mut e, 0, start)
+    expect_frame(mut e, 350 * MS, box(0.0, 550.0, 100.0, 100.0))
+}
+
+test "sync adopts the user's rect and cancels the animation" {
+    let e = Engine.new(linear_cfg())
+    e.place(1, box(700.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    expect_frame(mut e, 350 * MS, box(350.0, 0.0, 100.0, 100.0))
+    let dragged = box(50.0, 60.0, 100.0, 100.0)
+    e.sync(1, dragged)
+    assert !e.active()
+    assert e.current(1) == .Some(dragged)
+    expect_silence(mut e, 400 * MS)
+    e.place(1, box(750.0, 60.0, 100.0, 100.0), .None, .Move, 1000 * MS)
+    expect_frame(mut e, 1350 * MS, box(400.0, 60.0, 100.0, 100.0))
+}
+
+test "forget drops only that window" {
+    let e = Engine.new(linear_cfg())
+    let goal = box(10.0, 10.0, 100.0, 100.0)
+    e.place(1, goal, .None, .Move, 0)
+    e.place(2, goal, .None, .Move, 0)
+    e.place(3, goal, .None, .Move, 0)
+    e.forget(1)
+    e.forget(9)
+    assert frame(mut e, 0).len() == 2
+    assert e.current(1) == .None
+    assert e.current(3) == .Some(goal)
+}
+
+test "a reload keeps running animations going" {
+    let e = Engine.new(linear_cfg())
+    let goal = box(700.0, 0.0, 100.0, 100.0)
+    e.place(1, goal, .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    e.configure(hm.config.Animations { enabled: false })
+    expect_frame(mut e, 350 * MS, box(350.0, 0.0, 100.0, 100.0))
+    e.place(2, goal, .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 350 * MS)
+    assert frame(mut e, 350 * MS).len() == 1
+    expect_frame(mut e, 700 * MS, goal)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tick_without_allocating(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
+    e.tick(now_ns, mut out)
+}
+
+test "a warmed up tick does not allocate" {
+    let e = Engine.new(linear_cfg())
+    for wid in 0..32 {
+        e.place(wid.to_u32(), box(700.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    }
+    let out: Vec<hm.Placement> = []
+    e.tick(MS, mut out)
+    for ms in [100u64, 200, 300, 700, 800] {
+        tick_without_allocating(mut e, ms * MS, mut out)
+    }
+    assert !e.active()
+}

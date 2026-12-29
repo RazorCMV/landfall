@@ -1,0 +1,177 @@
+namespace hm.ipc
+
+priv fn expect(line: str, request: Request, json: bool) {
+    let got = parse(line)
+    assert got.request == request
+    assert got.json == json
+}
+
+priv fn expect_dispatch(line: str, name: str, args: str) {
+    expect(line, Request.Dispatch { name: name.clone(), args: args.clone() }, false)
+}
+
+test "every query parses in each form" {
+    let cases: Vec<(str, Request)> = [
+        ("clients", .Clients)
+        ("workspaces", .Workspaces)
+        ("monitors", .Monitors)
+        ("activewindow", .ActiveWindow)
+        ("activeworkspace", .ActiveWorkspace)
+        ("version", .Version)
+        ("reload", .Reload)
+        ("kill", .Kill)
+    ]
+    for c in cases {
+        match c {
+            (name, request) => {
+                expect(name, request.clone(), false)
+                expect("  $name\n", request.clone(), false)
+                expect("/$name", request.clone(), false)
+                expect("-j $name", request.clone(), true)
+                expect("--json $name", request.clone(), true)
+                expect("$name -j", request.clone(), true)
+                expect("j/$name\n", request.clone(), true)
+            }
+        }
+    }
+}
+
+test "dispatch splits the name from its arguments" {
+    expect_dispatch("dispatch workspace 3", "workspace", "3")
+    expect_dispatch("dispatch movefocus l\n", "movefocus", "l")
+    expect_dispatch("dispatch killactive", "killactive", "")
+    expect_dispatch("  dispatch   resizeactive   40 0  ", "resizeactive", "40 0")
+    expect_dispatch("dispatch exec open -a Terminal  -j", "exec", "open -a Terminal  -j")
+    expect_dispatch("/dispatch workspace e+1", "workspace", "e+1")
+    expect("j/dispatch togglefloating", Request.Dispatch { name: "togglefloating", args: "" }, true)
+    expect("-j dispatch fullscreen 1", Request.Dispatch { name: "fullscreen", args: "1" }, true)
+}
+
+test "anything else is unknown" {
+    expect("dispatch", .Unknown("dispatch"), false)
+    expect("splash", .Unknown("splash"), false)
+    expect("clients now", .Unknown("clients now"), false)
+    expect("Clients", .Unknown("Clients"), false)
+    expect("", .Unknown(""), false)
+    expect("-j", .Unknown(""), true)
+    expect("j/", .Unknown(""), true)
+}
+
+priv fn snapshot() -> hm.Snapshot {
+    let main = hm.Monitor {
+        id: 1
+        is_main: true
+        frame: hm.Rect { w: 1512.0, h: 982.0 }
+        usable: hm.Rect { y: 38.0, w: 1512.0, h: 944.0 }
+        scale: 2.0
+        hz: 120.0
+    }
+    let side = hm.Monitor {
+        id: 7
+        frame: hm.Rect { x: -1920.0, w: 1920.0, h: 1080.0 }
+        usable: hm.Rect { x: -1920.0, w: 1920.0, h: 1000.0 }
+    }
+    hm.Snapshot {
+        windows: [
+            hm.WindowView {
+                wid: 6699
+                pid: 42
+                app_id: "com.apple.Terminal"
+                title: "say \"hi\" \\ tab\there\nünï 🚀"
+                rect: hm.Rect { x: 20.4, y: 58.0, w: 731.5, h: 904.0 }
+                workspace: 1
+                monitor: 1
+                focused: true
+            }
+            hm.WindowView { wid: 2, app_id: "a", title: "two", workspace: 3, monitor: 7, floating: true, fullscreen: true }
+        ]
+        workspaces: [
+            hm.WorkspaceView { id: 1, monitor: 1, windows: 1, active: true }
+            hm.WorkspaceView { id: 3, monitor: 7, windows: 1, active: true }
+        ]
+        monitors: [main, side]
+        active_window: 6699
+        active_workspace: 1
+    }
+}
+
+test "clients json decodes back with hyprctl field names" {
+    let text = format(.Clients, snapshot(), true)
+    let list: Vec<Client> = std.json.decode(text)?
+    assert list.len() == 2
+    assert list[0].address == "0x1a2b"
+    assert list[0].title == "say \"hi\" \\ tab\there\nünï 🚀"
+    assert list[0].class == "com.apple.Terminal"
+    assert list[0].at == [20i64, 58]
+    assert list[0].size == [732i64, 904]
+    assert list[0].workspace.id == 1 && list[0].workspace.name == "1"
+    assert list[0].pid == 42 && !list[0].floating && list[0].fullscreen == 0
+    assert list[1].floating && list[1].fullscreen == 2
+    assert text.contains(r#""address":"0x1a2b","at":[20,58],"size":[732,904],"workspace":{"id":1,"name":"1"}"#)
+    assert text.contains(r#"say \"hi\" \\ tab\there\nünï 🚀"#)
+}
+
+test "control characters in titles stay escaped" {
+    let snap = snapshot()
+    snap.windows[0].title = "bell\u{7}"
+    let text = format(.ActiveWindow, snap, true)
+    assert !text.contains("\u{7}")
+    let got: Client = std.json.decode(text)?
+    assert got.title == "bell\u{7}"
+}
+
+test "workspaces and monitors json" {
+    let list: Vec<Workspace> = std.json.decode(format(.Workspaces, snapshot(), true))?
+    assert list.len() == 2
+    assert list[1].id == 3 && list[1].monitor_id == 7 && list[1].windows == 1 && list[1].hasfullscreen
+
+    let active: Workspace = std.json.decode(format(.ActiveWorkspace, snapshot(), true))?
+    assert active.id == 1 && !active.hasfullscreen
+
+    let text = format(.Monitors, snapshot(), true)
+    assert text.contains(r#""refreshRate":120.0"#)
+    assert text.contains(r#""activeWorkspace":{"id":3,"name":"3"}"#)
+    let screens: Vec<Screen> = std.json.decode(text)?
+    assert screens[0].width == 3024 && screens[0].height == 1964
+    assert screens[0].focused && !screens[1].focused
+    assert screens[0].reserved == [0i64, 38, 0, 0]
+    assert screens[1].reserved == [0i64, 0, 0, 80]
+    assert screens[1].x == -1920
+    assert screens[0].active_workspace.id == 1
+}
+
+test "plain text follows hyprctl" {
+    let win = format(.ActiveWindow, snapshot(), false)
+    assert win.starts_with("Window 1a2b -> say \"hi\" \\ tab\there ünï 🚀:\n\tat: 20,58\n\tsize: 732,904\n")
+    assert win.contains("\n\tworkspace: 1 (1)\n\tfloating: 0\n\tmonitor: 1\n\tclass: com.apple.Terminal\n")
+    assert win.contains("\n\tpid: 42\n")
+    assert format(.Clients, snapshot(), false).contains("\n\nWindow 2 -> two:\n")
+    assert format(.ActiveWorkspace, snapshot(), false).starts_with("workspace ID 1 (1) on monitor 1:\n\tmonitorID: 1\n\twindows: 1\n")
+    assert format(.Workspaces, snapshot(), false).contains("workspace ID 3 (3) on monitor 7:\n")
+    let screens = format(.Monitors, snapshot(), false)
+    assert screens.starts_with("Monitor 1 (ID 1):\n\t3024x1964@120.0 at 0x0\n\tactive workspace: 1 (1)\n\treserved: 0 38 0 0\n")
+}
+
+test "nothing focused and an empty state" {
+    let empty = hm.Snapshot {}
+    assert format(.ActiveWindow, empty, true) == "{}"
+    assert format(.ActiveWindow, empty, false) == "Invalid"
+    assert format(.Clients, empty, true) == "[]"
+    assert format(.Clients, empty, false) == ""
+    assert format(.Monitors, empty, true) == "[]"
+    let ws: Workspace = std.json.decode(format(.ActiveWorkspace, empty, true))?
+    assert ws.id == 1 && ws.windows == 0
+}
+
+test "other replies and help" {
+    let snap = hm.Snapshot {}
+    assert format(Request.Dispatch { name: "workspace", args: "3" }, snap, false) == "ok"
+    assert format(.Reload, snap, true) == "ok"
+    assert format(.Kill, snap, false) == "ok"
+    assert format(.Unknown("splash"), snap, false) == "Unknown command: splash"
+    assert format(.Unknown(""), snap, false) == "No command given."
+    assert format(.Version, snap, false) == "hyprmac 0.1.0"
+    assert format(.Version, snap, true) == r#"{"version":"0.1.0"}"#
+    assert usage().starts_with("Usage: hyprmac")
+    assert usage().contains("\n  dispatch <name> [args]")
+}

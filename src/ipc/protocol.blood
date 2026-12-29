@@ -1,0 +1,326 @@
+/// The text protocol behind `hyprmac dispatch ...` and `hyprmac clients`. Replies follow
+/// hyprctl, so scripts written for Hyprland keep working.
+namespace hm.ipc
+
+priv const VERSION: str = "0.1.0"
+
+@derive(Eq, Show)
+pub enum Request {
+    Dispatch { name: str, args: str }
+    Clients
+    Workspaces
+    Monitors
+    ActiveWindow
+    ActiveWorkspace
+    Version
+    Reload
+    Kill
+    Unknown(str)
+}
+
+pub struct Parsed {
+    request: Request
+    json: bool
+}
+
+@derive(std.Json)
+priv struct WorkspaceRef {
+    id: u32
+    name: str
+}
+
+@derive(std.Json)
+priv struct Client {
+    address: str
+    at: Vec<i64>
+    size: Vec<i64>
+    workspace: WorkspaceRef
+    floating: bool
+    monitor: u32
+    class: str
+    title: str
+    pid: i32
+    /// Hyprland's fullscreen mode: 0 none, 2 fullscreen.
+    fullscreen: u32
+}
+
+@derive(std.Json)
+priv struct Workspace {
+    id: u32
+    name: str
+    monitor: str
+    @std.Json(rename: "monitorID")
+    monitor_id: u32
+    windows: u64
+    hasfullscreen: bool
+}
+
+@derive(std.Json)
+priv struct Screen {
+    id: u32
+    name: str
+    /// Pixels. `x` and `y` are points, like Hyprland's layout coordinates.
+    width: i64
+    height: i64
+    @std.Json(rename: "refreshRate")
+    refresh_rate: f64
+    x: i64
+    y: i64
+    @std.Json(rename: "activeWorkspace")
+    active_workspace: WorkspaceRef
+    /// Left, top, right, bottom.
+    reserved: Vec<i64>
+    scale: f64
+    focused: bool
+}
+
+@derive(std.Json)
+priv struct Release {
+    version: str
+}
+
+/// Accepts `-j clients`, `clients -j`, `j/clients` and `dispatch movefocus l`.
+pub fn parse(line: str) -> Parsed {
+    let rest = "${line.trim()}"
+    let json = false
+    while (first_word(rest) == "-j" || first_word(rest) == "--json") {
+        json = true
+        rest = after_first_word(rest)
+    }
+    // hyprctl's socket form is `flags/command`.
+    if rest.starts_with("j/") {
+        json = true
+        rest = "${rest[2..]}"
+    } else if rest.starts_with("/") {
+        rest = "${rest[1..]}"
+    }
+
+    let command = first_word(rest)
+    let tail = after_first_word(rest)
+    if command == "dispatch" && !tail.is_empty() {
+        let request = Request.Dispatch { name: first_word(tail), args: after_first_word(tail) }
+        return Parsed { request, json }
+    }
+    // Only query commands take a trailing flag: dispatcher arguments stay as written.
+    if tail == "-j" || tail == "--json" {
+        json = true
+        tail = ""
+    }
+    let request: Request = if !tail.is_empty() {
+        .Unknown(rest.clone())
+    } else {
+        match command {
+            "clients" => .Clients
+            "workspaces" => .Workspaces
+            "monitors" => .Monitors
+            "activewindow" => .ActiveWindow
+            "activeworkspace" => .ActiveWorkspace
+            "version" => .Version
+            "reload" => .Reload
+            "kill" => .Kill
+            _ => .Unknown(rest.clone())
+        }
+    }
+    Parsed { request, json }
+}
+
+/// Reply text. Commands that only need an acknowledgement reply `ok`.
+pub fn format(req: Request, snap: hm.Snapshot, json: bool) -> str {
+    match req {
+        .Clients => clients(snap, json)
+        .Workspaces => workspaces(snap, json)
+        .Monitors => monitors(snap, json)
+        .ActiveWindow => active_window(snap, json)
+        .ActiveWorkspace => active_workspace(snap, json)
+        .Version => if json { std.json.encode(Release { version: VERSION }) } else { "hyprmac $VERSION" }
+        .Dispatch { .. } | .Reload | .Kill => "ok"
+        .Unknown(text) => if text.is_empty() { "No command given." } else { "Unknown command: $text" }
+    }
+}
+
+pub fn usage() -> str {
+    """
+    Usage: hyprmac [-j] <command>
+
+    Commands:
+      dispatch <name> [args]  Run a dispatcher. Example: dispatch workspace 3
+      clients                 List windows.
+      workspaces              List workspaces.
+      monitors                List monitors.
+      activewindow            Show the focused window.
+      activeworkspace         Show the current workspace.
+      reload                  Read the config file again.
+      kill                    Stop hyprmac.
+      version                 Show the version.
+
+    Options:
+      -j                      Print JSON.
+    """
+}
+
+priv fn first_word(s: str) -> str {
+    let cut = s.find(" ") ?? s.len()
+    "${s[0..cut]}"
+}
+
+priv fn after_first_word(s: str) -> str {
+    let cut = s.find(" ") ?? s.len()
+    "${s[cut..].trim()}"
+}
+
+priv fn clients(snap: hm.Snapshot, json: bool) -> str {
+    if json {
+        let list: Vec<Client> = []
+        for w in snap.windows {
+            list.push(client(w))
+        }
+        return std.json.encode(list)
+    }
+    let out = ""
+    for w in snap.windows {
+        out.push(client_text(w))
+    }
+    out
+}
+
+priv fn active_window(snap: hm.Snapshot, json: bool) -> str {
+    for w in snap.windows {
+        if w.wid == snap.active_window {
+            return if json { std.json.encode(client(w)) } else { client_text(w) }
+        }
+    }
+    if json { "{}" } else { "Invalid" }
+}
+
+priv fn client(w: hm.WindowView) -> Client {
+    Client {
+        address: "0x${hex(w.wid)}"
+        at: [points(w.rect.x), points(w.rect.y)]
+        size: [points(w.rect.w), points(w.rect.h)]
+        workspace: workspace_ref(w.workspace)
+        floating: w.floating
+        monitor: w.monitor
+        class: w.app_id.clone()
+        title: w.title.clone()
+        pid: w.pid
+        fullscreen: fullscreen_mode(w)
+    }
+}
+
+priv fn client_text(w: hm.WindowView) -> str {
+    // A newline in a title would break the line-based format.
+    let title = w.title.replace("\n", " ")
+    let floating: u32 = if w.floating { 1 } else { 0 }
+    "Window ${hex(w.wid)} -> $title:\n\tat: ${points(w.rect.x)},${points(w.rect.y)}\n\tsize: ${points(w.rect.w)},${points(w.rect.h)}\n\tworkspace: ${w.workspace} (${w.workspace})\n\tfloating: $floating\n\tmonitor: ${w.monitor}\n\tclass: ${w.app_id}\n\ttitle: $title\n\tpid: ${w.pid}\n\tfullscreen: ${fullscreen_mode(w)}\n\n"
+}
+
+priv fn fullscreen_mode(w: hm.WindowView) -> u32 {
+    if w.fullscreen { 2 } else { 0 }
+}
+
+priv fn workspaces(snap: hm.Snapshot, json: bool) -> str {
+    if json {
+        let list: Vec<Workspace> = []
+        for ws in snap.workspaces {
+            list.push(workspace(snap, ws.id))
+        }
+        return std.json.encode(list)
+    }
+    let out = ""
+    for ws in snap.workspaces {
+        out.push(workspace_text(workspace(snap, ws.id)))
+    }
+    out
+}
+
+priv fn active_workspace(snap: hm.Snapshot, json: bool) -> str {
+    let ws = workspace(snap, snap.active_workspace)
+    if json { std.json.encode(ws) } else { workspace_text(ws) }
+}
+
+/// A workspace the snapshot does not list is reported as empty.
+priv fn workspace(snap: hm.Snapshot, id: u32) -> Workspace {
+    let monitor: u32 = 0
+    let windows: u64 = 0
+    for ws in snap.workspaces {
+        if ws.id == id {
+            monitor = ws.monitor
+            windows = ws.windows
+        }
+    }
+    let hasfullscreen = false
+    for w in snap.windows {
+        if w.workspace == id && w.fullscreen { hasfullscreen = true }
+    }
+    Workspace { id, name: "$id", monitor: "$monitor", monitor_id: monitor, windows, hasfullscreen }
+}
+
+priv fn workspace_text(ws: Workspace) -> str {
+    let full: u32 = if ws.hasfullscreen { 1 } else { 0 }
+    "workspace ID ${ws.id} (${ws.name}) on monitor ${ws.monitor}:\n\tmonitorID: ${ws.monitor_id}\n\twindows: ${ws.windows}\n\thasfullscreen: $full\n\n"
+}
+
+priv fn workspace_ref(id: u32) -> WorkspaceRef {
+    WorkspaceRef { id, name: "$id" }
+}
+
+priv fn monitors(snap: hm.Snapshot, json: bool) -> str {
+    if json {
+        let list: Vec<Screen> = []
+        for m in snap.monitors {
+            list.push(screen(snap, m))
+        }
+        return std.json.encode(list)
+    }
+    let out = ""
+    for m in snap.monitors {
+        let s = screen(snap, m)
+        let focused = if s.focused { "yes" } else { "no" }
+        out.push("Monitor ${s.name} (ID ${s.id}):\n\t${s.width}x${s.height}@${s.refresh_rate} at ${s.x}x${s.y}\n\tactive workspace: ${s.active_workspace.id} (${s.active_workspace.name})\n\treserved: ${s.reserved[0]} ${s.reserved[1]} ${s.reserved[2]} ${s.reserved[3]}\n\tscale: ${s.scale}\n\tfocused: $focused\n\n")
+    }
+    out
+}
+
+priv fn screen(snap: hm.Snapshot, m: hm.Monitor) -> Screen {
+    // The focused monitor is the one showing the active workspace.
+    let focused = m.is_main
+    let shown: u32 = 0
+    for ws in snap.workspaces {
+        if ws.id == snap.active_workspace { focused = ws.monitor == m.id }
+        if ws.active && ws.monitor == m.id { shown = ws.id }
+    }
+    if focused { shown = snap.active_workspace }
+    Screen {
+        id: m.id
+        // macOS display ids are the only stable name the platform reports.
+        name: "${m.id}"
+        width: points(m.frame.w * m.scale)
+        height: points(m.frame.h * m.scale)
+        refresh_rate: m.hz
+        x: points(m.frame.x)
+        y: points(m.frame.y)
+        active_workspace: workspace_ref(shown)
+        reserved: [
+            points(m.usable.x - m.frame.x)
+            points(m.usable.y - m.frame.y)
+            points(m.frame.right() - m.usable.right())
+            points(m.frame.bottom() - m.usable.bottom())
+        ]
+        scale: m.scale
+        focused
+    }
+}
+
+priv fn points(v: f64) -> i64 {
+    std.f64.round(v).to_i64()
+}
+
+priv fn hex(n: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0u32..8 {
+        let nibble = ((n >> (28 - 4 * i)) & 15).to_u64()
+        if nibble != 0 || !out.is_empty() || i == 7 { out.push(digits[nibble..nibble + 1]) }
+    }
+    out
+}
