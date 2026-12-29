@@ -308,6 +308,34 @@ static bool matches(int i, hm_frame f) {
     return p.x == f.x && p.y == f.y && s.width == f.w && s.height == f.h;
 }
 
+static void parked_resize_test(hm_monitor m) {
+    hm_frame home = {.wid = ids[0], .x = m.vx + 15, .y = m.vy + 14, .h = m.vh - 28};
+    double wide = floor((m.vw - 44) / 2), narrow = floor((m.vw - 62) / 3);
+    for (int right = 0; right <= 1; right++) {
+        for (int grow = 0; grow <= 1; grow++) {
+            home.w = grow ? narrow : wide;
+            hm_set_frames(&home, 1);
+            pump(100);
+            require(matches(0, home), "initial column");
+            hm_frame parked = home;
+            parked.x = right ? m.x + m.w - 1 : m.x - home.w + 1;
+            parked.y = m.y + m.h - 1;
+            hm_set_frames(&parked, 1);
+            pump(100);
+            hm_frame actual = border_frame();
+            require(matches(0, actual) && actual.w == home.w && actual.y >= m.y + m.h - 60 &&
+                    (right ? actual.x >= m.x + m.w - 60 : actual.x + actual.w <= m.x + 60),
+                    "park in bottom corner");
+            home.w = grow ? wide : narrow;
+            hm_set_frames(&home, 1);
+            pump(100);
+            printf("bottom %s (%.0f, %.0f) width %.0f -> %.0f, got %.0f\n",
+                   right ? "right" : "left", actual.x, actual.y, actual.w, home.w, border_frame().w);
+            require(matches(0, home) && matches(0, border_frame()), "resize on return from corner");
+        }
+    }
+}
+
 static void animation_test(void) {
     hm_frame frames[4];
     int applied = 0;
@@ -500,6 +528,7 @@ int main(int argc, char **argv) {
     pump(100);
     require(matches(0, f), "move and resize");
     latency_test(f);
+    parked_resize_test(m);
     animation_test();
     pump(150);
     printf("echoes: %d moved, %d resized\n", events[HM_EV_WINDOW_MOVED], events[HM_EV_WINDOW_RESIZED]);
