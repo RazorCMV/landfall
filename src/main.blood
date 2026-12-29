@@ -36,6 +36,8 @@ priv struct Shell {
     /// One display refresh period. Animations start this far in the past so that the frame
     /// sent right after an input already shows motion instead of the unchanged start rect.
     lead_ns: u64 = 0
+    /// The frame clock just stopped. The statistics are told after the last frame is recorded.
+    went_idle: bool = false
     held: hm.platform.RawEvent = hm.platform.RawEvent {}
 }
 
@@ -150,8 +152,15 @@ priv fn pump(mut sh: Shell, now: u64) needs { hm.platform.Shim } {
     if active != sh.clock_on {
         hm.platform.Shim.frame_clock(if active { 1 } else { 0 })
         sh.clock_on = active
-        // The next animation is a new run: the pause between them is not a frame gap.
-        if !active { sh.stats.idle() }
+        if !active { sh.went_idle = true }
+    }
+}
+
+/// The next animation is a new run: the pause before it must not count as a frame gap.
+priv fn end_run(mut sh: Shell) {
+    if sh.went_idle {
+        sh.stats.idle()
+        sh.went_idle = false
     }
 }
 
@@ -374,6 +383,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         if k == hm.platform.EV_FRAME {
             pump(mut sh, now)
             sh.stats.frame(now, hm.platform.Shim.now_ns() - now, sh.frames.len())
+            end_run(mut sh)
             continue
         }
         if skip_unmanaged(mut sh, raw, now) { continue }
@@ -407,6 +417,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         }
         // Apply the first frame now instead of waiting for the next display refresh.
         pump(mut sh, now)
+        end_run(mut sh)
         sync_borders(mut sh)
         let done = hm.platform.Shim.now_ns()
         sh.stats.event(done - now)
