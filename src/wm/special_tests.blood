@@ -162,8 +162,10 @@ test "focuswindow finds a window on any workspace" {
     assert snapshot(st).active_workspace == 1
     let _ = run(mut st, .FocusWindow(.Address(2)))
     assert active(st) == 2 && snapshot(st).active_workspace == 2
-    let _ = run(mut st, .FocusWindow(.Title("Inb")))
+    let _ = run(mut st, .FocusWindow(.Title("Inb.*")))
     assert active(st) == 1
+    // The pattern covers the whole text, as in window rules.
+    assert run(mut st, .FocusWindow(.Title("Inb"))).len() == 0
     assert run(mut st, .FocusWindow(.Class("nothing"))).len() == 0
     let _ = step(mut st, .WindowMinimized(1), 0)
     assert run(mut st, .FocusWindow(.Address(1))).len() == 0

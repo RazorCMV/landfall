@@ -15,7 +15,7 @@ pub enum WsTarget {
     Previous
 }
 
-/// Which window `focuswindow` looks for.
+/// Which window `focuswindow` looks for. A regex must match the whole text.
 pub enum WindowMatch {
     /// Regex on the bundle id or app name.
     Class(str)

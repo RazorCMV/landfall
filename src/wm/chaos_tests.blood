@@ -47,7 +47,7 @@ priv fn some_dispatch(mut seed: u64) -> hm.config.Dispatch {
         18 | 19 => .MoveToSpecial { name: some_name(mut seed), silent: roll(mut seed, 2) == 0 }
         20 => .FocusLast
         21 => .FocusWindow(.Address(roll(mut seed, 9).to_u32()))
-        22 => .FocusWindow(.Class("test"))
+        22 => .FocusWindow(.Class("com.test.*"))
         _ => .ToggleSplit
     }
 }
