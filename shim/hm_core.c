@@ -164,9 +164,9 @@ void hm_shutdown(void) {
     if (display) CVDisplayLinkRelease(display);
     display = NULL;
     hm_ipc_stop();
-    hm_border_stop();
     hm_input_stop();
     hm_window_stop();
+    hm_border_stop();
     for (int i = 0; i < 2; i++) {
         if (!signals[i]) continue;
         dispatch_source_cancel(signals[i]);
