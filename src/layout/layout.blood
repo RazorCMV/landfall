@@ -89,7 +89,7 @@ pub fn Tree.arrange(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Pla
 }
 
 /// The tiled window next to `wid` in direction `dir`, or `0`. It shares an edge with `wid`.
-/// The longest shared edge wins, then the center nearest to the center of `wid`.
+/// The longest shared edge wins. On a tie it is the center nearest to the center of `wid`.
 pub fn Tree.neighbor(t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) -> u32 {
     let all = cells(t, area, cfg)
     let .Some(at) = all.find_index { p => p.wid == wid } else { return 0 }
@@ -113,7 +113,9 @@ pub fn Tree.neighbor(t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.conf
             std.f64.min(r.right(), me.right()) - std.f64.max(r.x, me.x)
         }
         let dist = if sideways { hm.absf(r.center_y() - me.center_y()) } else { hm.absf(r.center_x() - me.center_x()) }
-        if shared > best_shared || (shared > 0.0 && shared == best_shared && dist < best_dist) {
+        // Rounding makes even cells differ by one point, so that still counts as a tie.
+        let tie = best != 0 && hm.absf(shared - best_shared) <= 1.0
+        if shared > 0.0 && (if tie { dist < best_dist } else { shared > best_shared }) {
             best = p.wid
             best_shared = shared
             best_dist = dist
