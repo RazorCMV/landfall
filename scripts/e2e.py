@@ -1755,6 +1755,115 @@ def columns():
             need_tiled(s.settle())
 
 
+def middle_of(r):
+    return r[0] + r[2] / 2
+
+
+def tapeoptions():
+    """The less common messages and options of the scrolling layout."""
+    with case("tape: the layout exists") as there:
+        need_scrolling()
+    if not there.ok:
+        return
+    half = TAPE.format(width=0.5)
+    centre = FULL[0] + FULL[2] / 2
+    with Session(4, extra=half) as s:
+        order = s.wids()
+        tape = [[w] for w in order]
+        with case("tape: inhibit_scroll keeps the view, fit_into_view brings the column in"):
+            go(s, order, 0)
+            go(s, order, 1)
+            before = s.do("layoutmsg", "move", "+200")
+            s.do("layoutmsg", "inhibit_scroll", "1")
+            after = s.do("movefocus", "r")
+            need(s.active() == order[2], f"focus is on {s.active()}, expected {order[2]}")
+            need(abs(shift(before, after)) <= TOL, f"the view moved by {shift(before, after):g}")
+            need(after[order[2]][0] + after[order[2]][2] > FULL[2] + TOL, "the column was already fully in view, so nothing was tested")
+            need_in_view(s.do("layoutmsg", "fit_into_view")[order[2]])
+        with case("tape: with inhibit_scroll, a parked column still scrolls in when focused"):
+            s.do("layoutmsg", "inhibit_scroll", "1")
+            go(s, order, 2)
+            need(parked(s.real()[order[0]]), "column 1 is not parked, so nothing was tested")
+            s.focus(order[0])
+            need_in_view(s.settle()[order[0]])
+        with case("tape: inhibit_scroll off scrolls with focus again"):
+            s.do("layoutmsg", "inhibit_scroll", "0")
+            go(s, order, 1)
+            need_in_view(s.do("movefocus", "r")[order[2]])
+        with case("tape: fit toend shares the screen between this column and all after it"):
+            go(s, order, 1)
+            rects = s.do("layoutmsg", "fit", "toend")
+            need(need_tape(rects, tape) == [1, 2, 3], "columns 2 to 4 are not the ones in view")
+            for w in order[1:]:
+                need(abs(rects[w][2] - column_width(1 / 3)) <= WIDTH_TOL, f"window {w} is {rects[w][2]:g} wide")
+    with Session(4, extra=half) as s:
+        order = s.wids()
+        with case("tape: fit tobeg shares the screen between this column and all before it"):
+            go(s, order, 2)
+            rects = s.do("layoutmsg", "fit", "tobeg")
+            need(need_tape(rects, [[w] for w in order]) == [0, 1, 2], "columns 1 to 3 are not the ones in view")
+            for w in order[:3]:
+                need(abs(rects[w][2] - column_width(1 / 3)) <= WIDTH_TOL, f"window {w} is {rects[w][2]:g} wide")
+    with Session(2, extra=half) as s:
+        a, b = s.wids()
+        with case("tape: fit expand takes the free space"):
+            s.focus(b)
+            s.do("layoutmsg", "colresize", "0.333")
+            rects = s.do("layoutmsg", "fit", "expand")
+            need(abs(rects[b][2] - column_width(0.5)) <= WIDTH_TOL and abs(rects[a][2] - column_width(0.5)) <= WIDTH_TOL,
+                 f"widths are {rects[a][2]:g} and {rects[b][2]:g}")
+        with case("tape: fit visible fills the screen with the columns in view"):
+            s.do("layoutmsg", "colresize", "all", "0.333")
+            rects = s.do("layoutmsg", "fit", "visible")
+            need_tape(rects, [[a], [b]])
+            need(all(abs(r[2] - column_width(0.5)) <= WIDTH_TOL for r in rects.values()), f"widths are {[r[2] for r in rects.values()]}")
+        with case("tape: focus u and d move inside a stacked column"):
+            s.do("layoutmsg", "consume")
+            upper, lower = by_height(s.real(), [a, b])
+            s.focus(lower)
+            for d, want in (("u", upper), ("d", lower)):
+                s.do("layoutmsg", "focus", d)
+                need(s.active() == want == s.key(), f"focus {d}: active {s.active()}, keyboard in {s.key()}, expected {want}")
+    for method, name in ((0, "center"), (2, "clamped center")):
+        with Session(4, extra=half + f"scrolling {{\n    focus_fit_method = {method}\n    wrap_focus = false\n}}\n") as s:
+            order = s.wids()
+            with case(f"tape: focus_fit_method {method} is {name}"):
+                for i in (3, 2, 1, 0):
+                    r = go(s, order, i)[order[i]]
+                    if method == 2 and i in (0, 3):
+                        edge = r[0] - TILED_ALONE[0] if i == 0 else r[0] + r[2] - TILED_ALONE[0] - TILED_ALONE[2]
+                        need(abs(edge) <= WIDTH_TOL, f"column {i + 1} is {edge:g} pt off the end: {fmt(r)}")
+                    else:
+                        need(abs(middle_of(r) - centre) <= WIDTH_TOL, f"column {i + 1} is not centered: {fmt(r)}")
+            if method == 0:
+                with case("tape: wrap_focus off stops at both ends"):
+                    go(s, order, 0)
+                    s.do("layoutmsg", "focus", "l")
+                    need(s.active() == order[0], f"focus l from the first column went to {s.active()}")
+                    go(s, order, 3)
+                    s.do("layoutmsg", "focus", "r")
+                    need(s.active() == order[3], f"focus r from the last column went to {s.active()}")
+    with Session(4, follow=1, extra=half) as s:
+        order = s.wids()
+        back = subprocess.check_output([INPUT, "cursor"], text=True).split()
+        try:
+            with case("tape: hovering a column that barely shows does not focus it"):
+                go(s, order, 0)
+                go(s, order, 1)
+                before = s.do("layoutmsg", "move", "+200")
+                r = before[order[2]]
+                need(not parked(r) and visible(r)[0] < 0.4 * r[2], f"column 3 is at {fmt(r)}, so nothing was tested")
+                me = s.active()
+                # Start over the focused column, so the hover is a real crossing.
+                hminput("move", middle_of(before[me]), r[1] + 300)
+                hminput("move", r[0] + visible(r)[0] / 2, r[1] + 300)
+                after = s.settle()
+                need(s.active() == me, f"focus went to {s.active()}, expected {me}")
+                need(abs(shift(before, after)) <= TOL, "the tape moved")
+        finally:
+            hminput("move", *map(float, back))
+
+
 def scrollmotion():
     """How a scroll looks and how soon it starts."""
     with case("scroll: the layout exists") as there:
@@ -1816,7 +1925,7 @@ def idle():
             need(later - cpu < 0.02, c.note)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, scrollmotion, latency, smoothness, moveonly, slowapp, idle]
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, latency, smoothness, moveonly, slowapp, idle]
 
 
 def main():
