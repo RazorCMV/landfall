@@ -6,7 +6,7 @@ test "switching slides the old windows out left and the new ones in from the rig
     let home = at(st, 1)
     let out = run(mut st, .Workspace(.Id(3)))
     assert placed(out, 1).anim == .Workspace && sits_left(placed(out, 1).rect)
-    assert orders(out) == "" && active(st) == 0
+    assert orders(out) == "focus 0;" && active(st) == 0
     assert rect(st, 1).is_none() && !border_visible(st)
     let _ = open(mut st, 2)
     let home2 = at(st, 2)
@@ -131,7 +131,7 @@ test "each monitor has its own workspace" {
     let st = two_screens()
     let _ = open(mut st, 1)
     let out = run(mut st, .FocusMonitor(.Right))
-    assert orders(out) == "warp;" && active(st) == 0
+    assert orders(out) == "focus 0;warp;" && active(st) == 0
     assert snapshot(st).active_workspace == 2
     let _ = open(mut st, 2)
     assert at(st, 2).x >= 1000.0 && rect(st, 1).is_some()

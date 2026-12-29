@@ -6,16 +6,24 @@ priv fn resolve(st: State, t: hm.config.WsTarget) -> u32 {
     let here = active_space(st)
     match t {
         .Id(n) => if n > MAX_SPACES { 0 } else { n }
-        .Next => if here.to_u64() < st.spaces.len() { here + 1 } else { 0 }
+        .Next => if here < st.numbered { here + 1 } else { 0 }
         .Prev => here - 1
         .Previous => st.mons[st.active_mon].prev
     }
 }
 
-/// Makes sure `ws` exists. An empty hidden workspace opens on the active monitor.
+/// Makes sure `ws` exists. A hidden workspace that is empty or special opens on the active
+/// monitor.
 priv fn claim(mut st: State, ws: u32) {
+    if is_special(ws) {
+        if !is_visible(st, ws) {
+            let m = st.active_mon
+            carry_special(mut st, ws, m)
+        }
+        return
+    }
     ensure_spaces(mut st, ws)
-    let s = space_index(ws)
+    let s = space_index(st, ws)
     if !is_visible(st, ws) && st.spaces[s].order.len() == 0 {
         let here = active_space(st)
         st.spaces[s].monitor = st.mons[st.active_mon].info.id
@@ -25,25 +33,69 @@ priv fn claim(mut st: State, ws: u32) {
 
 /// Shows `ws` on its monitor and makes that monitor active. A higher workspace pushes the
 /// old windows out to the left and comes in from the right. A lower one mirrors that.
+/// A special workspace goes on top of the normal one. Showing a normal one hides it.
 priv fn show_space(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
     let m = mon_of(st, ws)
     st.active_mon = m
     let old = st.mons[m].ws
-    if old == ws { return }
-    let up = ws > old
-    st.mons[m].prev = old
-    st.mons[m].ws = ws
-    st.spaces[space_index(old)].park_right = !up
-    st.spaces[space_index(ws)].park_right = up
+    let over = st.mons[m].special
+    if over == (if is_special(ws) { ws } else { 0 }) && (is_special(ws) || old == ws) { return }
     st.drag = Drag {}
     expect_echo(mut st)
-    relayout(mut st, old, .Workspace, mut out)
+    st.mons[m].special = if is_special(ws) { ws } else { 0 }
+    if over != 0 { relayout(mut st, over, .Workspace, mut out) }
+    if !is_special(ws) && old != ws {
+        let up = ws > old
+        st.mons[m].prev = old
+        st.mons[m].ws = ws
+        st.spaces[space_index(st, old)].park_right = !up
+        st.spaces[space_index(st, ws)].park_right = up
+        relayout(mut st, old, .Workspace, mut out)
+    }
     relayout(mut st, ws, .Workspace, mut out)
+    if is_special(ws) { raise_space(st, ws, mut out) }
     st.hover = window_at(st, st.mouse_x, st.mouse_y)
 }
 
+/// Brings every window of a special workspace above the normal ones. `Focus` does it for a
+/// lone window.
+priv fn raise_space(st: State, ws: u32, mut out: Vec<hm.Effect>) {
+    let s = space_index(st, ws)
+    if st.spaces[s].order.len() < 2 { return }
+    for wid in st.spaces[s].order { out.push(hm.Effect.Raise(wid)) }
+}
+
+/// `togglespecialworkspace`: shows it on the active monitor, or hides it there.
+priv fn toggle_special(mut st: State, name: str, mut out: Vec<hm.Effect>) {
+    let ws = special_space(mut st, name)
+    if ws == 0 { return }
+    let m = st.active_mon
+    if st.mons[m].special == ws {
+        let below = st.mons[m].ws
+        show_space(mut st, below, mut out)
+    } else {
+        carry_special(mut st, ws, m)
+        show_space(mut st, ws, mut out)
+    }
+    focus_top(mut st, mut out)
+}
+
+/// Gives a special workspace to monitor `m`, hidden. Its floating windows keep their
+/// place on the monitor.
+priv fn carry_special(mut st: State, ws: u32, m: u64) {
+    let from = mon_of(st, ws)
+    if from == m { return }
+    if st.mons[from].special == ws { st.mons[from].special = 0 }
+    let a = st.mons[from].info.usable
+    let b = st.mons[m].info.usable
+    for i in 0..st.wins.len() {
+        if st.wins[i].ws == ws { st.wins[i].float_rect = st.wins[i].float_rect.translate(b.x - a.x, b.y - a.y) }
+    }
+    st.spaces[space_index(st, ws)].monitor = st.mons[m].info.id
+}
+
 priv fn switch_to(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
-    if ws == 0 || ws == active_space(st) { return }
+    if ws == 0 || (ws == active_space(st) && st.mons[st.active_mon].special == 0) { return }
     claim(mut st, ws)
     show_space(mut st, ws, mut out)
     focus_top(mut st, mut out)
@@ -128,7 +180,7 @@ priv fn monitors_changed(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Ef
     }
     for m in now {
         if old.find_index({ o => o.info.id == m.id }) is .Some(i) {
-            st.mons.push(Mon { info: m, ws: old[i].ws, prev: old[i].prev })
+            st.mons.push(Mon { info: m, ws: old[i].ws, prev: old[i].prev, special: old[i].special })
             continue
         }
         let ws = spare_space(st, taken, orphans)
@@ -140,7 +192,7 @@ priv fn monitors_changed(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Ef
     for t in taken { highest = std.num.max(highest, t) }
     ensure_spaces(mut st, highest)
     for i in 0..st.mons.len() {
-        let s = space_index(st.mons[i].ws)
+        let s = space_index(st, st.mons[i].ws)
         st.spaces[s].monitor = st.mons[i].info.id
     }
     for i in 0..st.wins.len() {
@@ -173,9 +225,9 @@ priv fn same_monitors(st: State, now: Vec<hm.Monitor>) -> bool {
 /// one, else any hidden one, else a new one.
 priv fn spare_space(st: State, taken: Vec<u32>, orphans: Vec<u32>) -> u32 {
     for id in orphans { if !taken.contains(id) { return id } }
-    for s in st.spaces { if !taken.contains(s.id) && s.order.len() == 0 { return s.id } }
-    for s in st.spaces { if !taken.contains(s.id) { return s.id } }
-    let id: u32 = st.spaces.len().to_u32() + 1
+    for s in st.spaces { if !is_special(s.id) && !taken.contains(s.id) && s.order.len() == 0 { return s.id } }
+    for s in st.spaces { if !is_special(s.id) && !taken.contains(s.id) { return s.id } }
+    let id: u32 = st.numbered + 1
     while taken.contains(id) { id += 1 }
     id
 }

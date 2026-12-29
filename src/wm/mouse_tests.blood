@@ -103,11 +103,12 @@ test "a drag ends with its window, and needs its modifier" {
 
 /// The paths that run many times a second on a still layout must not touch the heap.
 @budget(max_heap_allocs: 0)
-priv fn hot_paths(mut st: State) -> u64 {
+priv fn hot_paths(mut st: State, mut rings: Vec<u32>) -> u64 {
     let seen: u64 = 0
     for i in 0..50 {
         let out = step(mut st, .MouseMoved { x: 400.0 + i.to_f64(), y: 300.0 }, 0)
         if out.len() == 0 && rect(st, 1).is_some() && border_visible(st) { seen += 1 }
+        bordered(st, mut rings)
     }
     seen
 }
@@ -115,5 +116,6 @@ priv fn hot_paths(mut st: State) -> u64 {
 test "mouse moves inside a window do not allocate" {
     let st = one_screen()
     let _ = open(mut st, 1)
-    assert hot_paths(mut st) == 50
+    let rings: Vec<u32> = Vec.with_capacity(8)
+    assert hot_paths(mut st, mut rings) == 50 && rings.len() == 1
 }

@@ -28,7 +28,7 @@ pub struct Parsed {
 
 @derive(std.Json)
 priv struct WorkspaceRef {
-    id: u32
+    id: i32
     name: str
 }
 
@@ -49,7 +49,7 @@ priv struct Client {
 
 @derive(std.Json)
 priv struct Workspace {
-    id: u32
+    id: i32
     name: str
     monitor: str
     @std.Json(rename: "monitorID")
@@ -71,6 +71,9 @@ priv struct Screen {
     y: i64
     @std.Json(rename: "activeWorkspace")
     active_workspace: WorkspaceRef
+    /// The special workspace on show. Id 0 and no name if there is none, as in hyprctl.
+    @std.Json(rename: "specialWorkspace")
+    special_workspace: WorkspaceRef
     /// Left, top, right, bottom.
     reserved: Vec<i64>
     scale: f64
@@ -155,7 +158,8 @@ pub fn format(req: Request, snap: hm.Snapshot, json: bool) -> str {
 
 pub fn usage() -> str {
     """
-    Usage: hyprmac [-j] <command>
+    Usage: hyprmac                 Start the window manager.
+           hyprmac [-j] <command>  Talk to the running one.
 
     Commands:
       dispatch <name> [args]  Run a dispatcher. Example: dispatch workspace 3
@@ -170,6 +174,7 @@ pub fn usage() -> str {
       reload                  Read the config file again.
       kill                    Stop hyprmac.
       version                 Show the version.
+      stats                   Show latency and frame timing. `stats reset` clears it.
 
     Options:
       -j                      Print JSON.
@@ -216,7 +221,7 @@ priv fn client(w: hm.WindowView) -> Client {
         address: "0x${hex(w.wid)}"
         at: [points(w.rect.x), points(w.rect.y)]
         size: [points(w.rect.w), points(w.rect.h)]
-        workspace: workspace_ref(w.workspace)
+        workspace: workspace_ref(w.workspace, w.special)
         floating: w.floating
         monitor: w.monitor
         class: w.app_id.clone()
@@ -230,7 +235,8 @@ priv fn client_text(w: hm.WindowView) -> str {
     // A newline in a title would break the line-based format.
     let title = w.title.replace("\n", " ")
     let floating: u32 = if w.floating { 1 } else { 0 }
-    "Window ${hex(w.wid)} -> $title:\n\tat: ${points(w.rect.x)},${points(w.rect.y)}\n\tsize: ${points(w.rect.w)},${points(w.rect.h)}\n\tworkspace: ${w.workspace} (${w.workspace})\n\tfloating: $floating\n\tmonitor: ${w.monitor}\n\tclass: ${w.app_id}\n\ttitle: $title\n\tpid: ${w.pid}\n\tfullscreen: ${fullscreen_mode(w)}\n\n"
+    let ws = workspace_ref(w.workspace, w.special)
+    "Window ${hex(w.wid)} -> $title:\n\tat: ${points(w.rect.x)},${points(w.rect.y)}\n\tsize: ${points(w.rect.w)},${points(w.rect.h)}\n\tworkspace: ${ws.id} (${ws.name})\n\tfloating: $floating\n\tmonitor: ${w.monitor}\n\tclass: ${w.app_id}\n\ttitle: $title\n\tpid: ${w.pid}\n\tfullscreen: ${fullscreen_mode(w)}\n\n"
 }
 
 priv fn fullscreen_mode(w: hm.WindowView) -> u32 {
@@ -258,20 +264,22 @@ priv fn active_workspace(snap: hm.Snapshot, json: bool) -> str {
 }
 
 /// A workspace the snapshot does not list is reported as empty.
-priv fn workspace(snap: hm.Snapshot, id: u32) -> Workspace {
+priv fn workspace(snap: hm.Snapshot, id: i32) -> Workspace {
     let monitor: u32 = 0
     let windows: u64 = 0
+    let special = ""
     for ws in snap.workspaces {
         if ws.id == id {
             monitor = ws.monitor
             windows = ws.windows
+            special = ws.special.clone()
         }
     }
     let hasfullscreen = false
     for w in snap.windows {
         if w.workspace == id && w.fullscreen { hasfullscreen = true }
     }
-    Workspace { id, name: "$id", monitor: "$monitor", monitor_id: monitor, windows, hasfullscreen }
+    Workspace { id, name: workspace_ref(id, special).name, monitor: "$monitor", monitor_id: monitor, windows, hasfullscreen }
 }
 
 priv fn workspace_text(ws: Workspace) -> str {
@@ -279,8 +287,8 @@ priv fn workspace_text(ws: Workspace) -> str {
     "workspace ID ${ws.id} (${ws.name}) on monitor ${ws.monitor}:\n\tmonitorID: ${ws.monitor_id}\n\twindows: ${ws.windows}\n\thasfullscreen: $full\n\n"
 }
 
-priv fn workspace_ref(id: u32) -> WorkspaceRef {
-    WorkspaceRef { id, name: "$id" }
+priv fn workspace_ref(id: i32, special: str) -> WorkspaceRef {
+    WorkspaceRef { id, name: if special.is_empty() { "$id" } else { "special:$special" } }
 }
 
 priv fn monitors(snap: hm.Snapshot, json: bool) -> str {
@@ -295,7 +303,7 @@ priv fn monitors(snap: hm.Snapshot, json: bool) -> str {
     for m in snap.monitors {
         let s = screen(snap, m)
         let focused = if s.focused { "yes" } else { "no" }
-        out.push("Monitor ${s.name} (ID ${s.id}):\n\t${s.width}x${s.height}@${s.refresh_rate} at ${s.x}x${s.y}\n\tactive workspace: ${s.active_workspace.id} (${s.active_workspace.name})\n\treserved: ${s.reserved[0]} ${s.reserved[1]} ${s.reserved[2]} ${s.reserved[3]}\n\tscale: ${s.scale}\n\tfocused: $focused\n\n")
+        out.push("Monitor ${s.name} (ID ${s.id}):\n\t${s.width}x${s.height}@${s.refresh_rate} at ${s.x}x${s.y}\n\tactive workspace: ${s.active_workspace.id} (${s.active_workspace.name})\n\tspecial workspace: ${s.special_workspace.id} (${s.special_workspace.name})\n\treserved: ${s.reserved[0]} ${s.reserved[1]} ${s.reserved[2]} ${s.reserved[3]}\n\tscale: ${s.scale}\n\tfocused: $focused\n\n")
     }
     out
 }
@@ -303,10 +311,12 @@ priv fn monitors(snap: hm.Snapshot, json: bool) -> str {
 priv fn screen(snap: hm.Snapshot, m: hm.Monitor) -> Screen {
     // The focused monitor is the one showing the active workspace.
     let focused = m.is_main
-    let shown: u32 = 0
+    let shown: i32 = 0
+    let special = WorkspaceRef { id: 0, name: "" }
     for ws in snap.workspaces {
         if ws.id == snap.active_workspace { focused = ws.monitor == m.id }
-        if ws.active && ws.monitor == m.id { shown = ws.id }
+        if !ws.active || ws.monitor != m.id { continue }
+        if ws.special.is_empty() { shown = ws.id } else { special = workspace_ref(ws.id, ws.special) }
     }
     if focused { shown = snap.active_workspace }
     Screen {
@@ -318,7 +328,8 @@ priv fn screen(snap: hm.Snapshot, m: hm.Monitor) -> Screen {
         refresh_rate: m.hz
         x: points(m.frame.x)
         y: points(m.frame.y)
-        active_workspace: workspace_ref(shown)
+        active_workspace: workspace_ref(shown, "")
+        special_workspace: special
         reserved: [
             points(m.usable.x - m.frame.x)
             points(m.usable.y - m.frame.y)

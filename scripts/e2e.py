@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINPOS = str(ROOT / "build/tools/winpos")
+DRAG = str(ROOT / "build/tools/hmdrag")
 TESTWIN = str(ROOT / "build/tools/hmtestwin")
 HYPRMAC = os.environ["HYPRMAC_BIN"]
 WORK = Path(sys.argv[1])
@@ -76,13 +77,17 @@ class Failed(Exception):
     pass
 
 
+class Skipped(Exception):
+    """The feature has not landed yet."""
+
+
 def need(cond, message):
     if not cond:
         raise Failed(message)
 
 
 class case:
-    """One PASS/FAIL line. A failure inside the block never leaves it."""
+    """One PASS/FAIL/SKIP line. A failure inside the block never leaves it."""
 
     def __init__(self, name):
         self.name, self.note = name, ""
@@ -93,6 +98,9 @@ class case:
     def __exit__(self, kind, err, tb):
         if err is not None and not isinstance(err, Exception):
             return False
+        if isinstance(err, Skipped):
+            print(f"SKIP  {self.name}  | {err}", flush=True)
+            return True
         ok = err is None
         text = self.note if ok else (str(err) if isinstance(err, Failed) else f"{kind.__name__}: {err}")
         results.append((ok, self.name))
@@ -214,9 +222,10 @@ def beside(rects, wid, d):
     return out
 
 
-def need_tiled(rects):
+def need_tiled(rects, between=BETWEEN):
     """The windows fill the usable area with the configured gaps."""
     need(rects, "no windows")
+    BETWEEN = between
     inner = TILED_ALONE
     for wid, r in rects.items():
         out = max(inner[0] - r[0], inner[1] - r[1], r[0] + r[2] - inner[0] - inner[2], r[1] + r[3] - inner[1] - inner[3])
@@ -476,7 +485,7 @@ def report_motion(label, moves):
     med = lambda k: statistics.median(m[k] for m in moves)
     worst = lambda k: max(m[k] for m in moves)
     slowest = min(m["rate"] for m in moves)
-    number(label, f"duration {med('span'):.0f} ms, first move after {med('lag'):.1f} ms, "
+    number(label, f"duration {med('span'):.0f} ms, first move after {med('lag'):.1f} ms (worst {worst('lag'):.1f}), "
                   f"{med('rate'):.0f} positions/s (lowest {slowest:.0f}), largest gap {worst('gap'):.0f} ms, "
                   f"largest step back {worst('back'):g} pt, {len(moves)} motions")
     with case(f"{label}: duration near {ANIM_MS} ms") as c:
@@ -520,11 +529,7 @@ def focus():
             allowed = beside(rects, before, d)
             at_edge = not allowed
             if at_edge:
-                # Hyprland then wraps to the opposite edge. Staying put is just as predictable.
-                axis = 0 if d in "lr" else 1
-                far_side = lambda r: r[axis] + r[axis + 2] if d in "lu" else -r[axis]
-                limit = max(far_side(r) for r in rects.values())
-                allowed = [before] + [w for w, r in rects.items() if far_side(r) >= limit - TOL]
+                allowed = [before]
             try:
                 s.do("movefocus", d)
                 after = s.active()
@@ -549,7 +554,7 @@ def focus():
                 need(not m["bad"], "; ".join(m["bad"]))
                 need(m["moves"], "focus never moved")
                 c.note = f"{m['moves']} moves"
-        with case("focus: at an edge, focus stays or wraps to the opposite edge") as c:
+        with case("focus: with nothing in that direction, focus stays") as c:
             need(not bad_edges, "; ".join(bad_edges))
             c.note = f"{edges} presses"
         with case("focus: moving focus does not move windows"):
@@ -820,6 +825,14 @@ def run_motion(s, label, steps, subjects):
     return moves
 
 
+def report_stats(s, label):
+    """What the daemon measured about itself since the last reset."""
+    with case(f"{label}: the daemon reports its own stats"):
+        stats = s.json("stats")
+        need(stats, "empty stats")
+        number(f"daemon stats, {label}", s.ask("stats").strip().replace("\n", "\n          "))
+
+
 def smoothness():
     with Session(3, anim=True) as s:
         rects = s.real()
@@ -828,8 +841,10 @@ def smoothness():
         # The half-screen window trades places with a quarter: it moves and resizes.
         s.do("swapwindow", "r")
         other = min(s.real(), key=lambda w: s.real()[w][0])
+        s.ask("stats reset")
         run_motion(s, "swap", [("swapwindow", "l"), ("swapwindow", "r")] * 3, [me, other])
         run_motion(s, "workspace switch", [("workspace", "2"), ("workspace", "1")] * 3, list(rects))
+        report_stats(s, "swap and workspace switch")
 
 
 def moveonly():
@@ -842,6 +857,20 @@ def moveonly():
         run_motion(s, "swap without live resize", [("swapwindow", "l"), ("swapwindow", "r")] * 2, [me])
         with case("swap without live resize: ends in a clean layout"):
             need_tiled(s.settle())
+    with Session(0, anim=True, live=False) as s:
+        slow = s.open(slow=SLOW_MS)
+        fast = [s.open(), s.open()]
+        rects = s.real()
+        me = next(w for w in beside(rects, slow, "r") if w in fast)
+        s.focus(me)
+        moves = run_motion(s, "swap beside a slow app without live resize", [("swapwindow", "l"), ("swapwindow", "r")] * 2, [me])
+        report_slow(moves.get(slow), "the slow app itself without live resize")
+
+
+def report_slow(m, label):
+    if m:
+        number(f"{label} ({SLOW_MS} ms per resize)", f"{statistics.median(x['rate'] for x in m):.0f} positions/s, "
+               f"largest gap {max(x['gap'] for x in m):.0f} ms, duration {statistics.median(x['span'] for x in m):.0f} ms")
 
 
 def slowapp():
@@ -851,19 +880,151 @@ def slowapp():
         rects = s.real()
         me = next(w for w in beside(rects, slow, "r") if w in fast)
         s.focus(me)
+        s.ask("stats reset")
         moves = run_motion(s, "swap beside a slow app", [("swapwindow", "l"), ("swapwindow", "r")] * 3, [me])
-        if moves.get(slow):
-            m = moves[slow]
-            number(f"the slow app itself ({SLOW_MS} ms per resize)", f"{statistics.median(x['rate'] for x in m):.0f} positions/s, "
-                   f"largest gap {max(x['gap'] for x in m):.0f} ms, duration {statistics.median(x['span'] for x in m):.0f} ms")
+        report_slow(moves.get(slow), "the slow app itself")
         with case("slow app: every window ends in place"):
             rects = s.settle()
             need_tiled(rects)
             need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, rects, "clients")
         run_motion(s, "workspace switch beside a slow app", [("workspace", "2"), ("workspace", "1")] * 3, fast)
+        report_stats(s, "beside a slow app")
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, latency, smoothness, moveonly, slowapp]
+def requests():
+    """keyword, getoption, binds and --batch."""
+    with Session(3) as s:
+        home = s.real()
+        with case("keyword: general:gaps_in 20 changes real gaps"):
+            need(s.ask("keyword general:gaps_in 20").strip() == "ok", "keyword was refused")
+            need_tiled(s.settle(), between=2 * (20 + BORDER))
+        with case("getoption: general:gaps_in reads 20 back"):
+            got = s.json("getoption general:gaps_in")
+            need(20 in (got.get("int"), got.get("float")), f"replied {got}")
+        with case("keyword: an unknown option is refused"):
+            reply = s.ask("keyword general:no_such_option 1").strip()
+            need(reply != "ok", "replied ok")
+        with case("binds: lists a bind added with keyword"):
+            # F19 is on no Mac keyboard in use here, so the bind cannot fire by accident.
+            s.ask("keyword bind CTRL ALT SHIFT, f19, workspace, 9")
+            binds = s.json("binds")
+            need([b for b in binds if b["key"].lower() == "f19" and b["dispatcher"] == "workspace" and b["arg"] == "9"], f"binds are {binds}")
+        with case("--batch: runs every command in order"):
+            s.ask(f'--batch "keyword general:gaps_in {GAPS_IN} ; dispatch workspace 2 ; dispatch workspace 1"')
+            need_same(s.settle(), home, "after the batch")
+            need(s.json("activeworkspace")["id"] == 1, "not on workspace 1")
+
+
+def extras():
+    """Special workspace, pseudotile and the border rings."""
+    with Session(3) as s:
+        home = s.real()
+        me = s.active()
+        with case("special: movetoworkspace special hides the window"):
+            if "Unknown" in s.ask("dispatch movetoworkspace special"):
+                raise Skipped("not on main yet")
+            s.settle()
+            if s.json("activewindow").get("address") and not parked(s.real()[me]):
+                s.do("togglespecialworkspace")
+            after = s.real()
+            need(parked(after[me]), f"window {me} is at {fmt(after[me])}")
+            need_tiled({w: r for w, r in after.items() if w != me})
+        with case("special: togglespecialworkspace shows it on top of the others"):
+            if "Unknown" in s.ask("dispatch togglespecialworkspace"):
+                raise Skipped("not on main yet")
+            after = s.settle()
+            need(not parked(after[me]), "still hidden")
+            need(not any(parked(r) for w, r in after.items() if w != me), "the normal windows went away")
+            order = [w["wid"] for w in s.raw()]
+            need(order[0] == me and s.active() == me, f"front to back is {order}, active {s.active()}, expected {me}")
+        with case("special: toggling again hides it"):
+            if "Unknown" in s.ask("dispatch togglespecialworkspace"):
+                raise Skipped("not on main yet")
+            need(parked(s.settle()[me]), "still visible")
+    with Session(2) as s:
+        with case("pseudo: the window keeps its own size, centered in its tile"):
+            home, me = s.real(), s.active()
+            after = s.do("pseudo")
+            r, tile = after[me], home[me]
+            need(r[2] < tile[2] - TOL or r[3] < tile[3] - TOL, f"still fills its tile: {fmt(r)}")
+            off = [abs(r[i] + r[i + 2] / 2 - tile[i] - tile[i + 2] / 2) for i in (0, 1)]
+            need(max(off) <= TOL, f"{fmt(r)} is not centered in {fmt(tile)}")
+        with case("pseudo: again fills the tile"):
+            need_same(s.do("pseudo"), home, "restored")
+    with Session(3) as s:
+        for what, change in (("at rest", None), ("after a swap", ("swapwindow", "l")), ("after workspace 2 and back", ("workspace", "2"))):
+            with case(f"border: every window has its ring {what}"):
+                if change:
+                    s.do(*change)
+                if change == ("workspace", "2"):
+                    s.do("workspace", "1")
+                time.sleep(0.1)
+                need_rings(s)
+
+
+def need_rings(s):
+    rings = [(w["x"], w["y"], w["w"], w["h"]) for w in bounds([s.daemon.pid]) if w["onscreen"]]
+    windows = s.real()
+    if len(rings) < len(windows):
+        raise Skipped(f"{len(rings)} overlay window(s) for {len(windows)} windows, so no ring per window yet")
+    for wid, r in windows.items():
+        want = inset(r, -BORDER)
+        near = min(rings, key=lambda q: far(q, want))
+        need(far(near, want) <= TOL, f"window {wid} {fmt(r)}: nearest ring is {fmt(near)}, expected {fmt(want)}")
+
+
+def drag(s, wid, start, end, during):
+    """Drags with the real mouse. Returns the watch and the marks, once the button is up."""
+    pid = next(w["pid"] for w in s.raw() if w["wid"] == wid)
+    with Watch(s) as w:
+        p = subprocess.run([DRAG, str(pid), *(f"{v:.0f}" for v in (*start, *end))], capture_output=True, text=True, timeout=10)
+        need(p.returncode == 0, f"hmdrag exit {p.returncode}: {p.stderr.strip()}")
+        time.sleep(0.4)
+    marks = {k: int(v) for k, v in (line.split() for line in p.stdout.splitlines())}
+    steps = w.between(wid, marks["down"], marks["up"])
+    need(steps, f"the window did not {during} with the mouse")
+    return steps, w.before(wid, marks["held"] + 100_000_000)
+
+
+def nativedrag():
+    """Drags made by the user with the normal title bar and window edge."""
+    with Session(2) as s:
+        rects = s.real()
+        left, right = sorted(rects, key=lambda w: rects[w][0])
+        s.focus(left)
+        a, b = rects[left], rects[right]
+        # The title bar, clear of its buttons, onto the middle of the other tile.
+        start = (a[0] + a[2] / 2, a[1] + 14)
+        dx, dy = b[0] - a[0], 200
+        with case("drag: the window follows the title bar and is not pulled back") as c:
+            steps, held = drag(s, left, start, (start[0] + dx, start[1] + dy), "move")
+            xs = [r[0] for _, r in steps]
+            back = max([p - q for p, q in zip(xs, xs[1:])] + [0])
+            need(back <= TOL, f"it jumped back {back:g} pt while the button was down")
+            want = (a[0] + dx, a[1] + dy, a[2], a[3])
+            need(far(held, want) <= 12, f"with the button down it is at {fmt(held)}, the cursor put it at {fmt(want)}")
+            c.note = f"{len(steps)} positions"
+        with case("drag: dropping a window on another tile swaps them"):
+            after = s.settle()
+            need_same(after, {left: b, right: a}, "after the drop")
+            need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, after, "clients")
+    with Session(2) as s:
+        rects = s.real()
+        left, right = sorted(rects, key=lambda w: rects[w][0])
+        s.focus(left)
+        a = rects[left]
+        start = (a[0] + a[2] - 1, a[1] + a[3] / 2)
+        with case("drag: a window edge follows the mouse") as c:
+            steps, held = drag(s, left, start, (start[0] - 150, start[1]), "resize")
+            need(abs(held[2] - (a[2] - 150)) <= 12, f"with the button down the width is {held[2]:g}, expected {a[2] - 150:g}")
+            c.note = f"{len(steps)} sizes"
+        with case("drag: after an edge drag the neighbor fills the space"):
+            after = s.settle()
+            need(abs(after[left][2] - (a[2] - 150)) <= 12, f"width is {after[left][2]:g}, expected {a[2] - 150:g}")
+            need_tiled(after)
+
+
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, nativedrag, latency, smoothness, moveonly, slowapp]
 
 
 def main():

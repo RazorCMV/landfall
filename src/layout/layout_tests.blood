@@ -453,3 +453,15 @@ priv fn check_random_calls(mut tape: std.Tape, steps: u64) {
 test "random calls always tile the area with exactly the tiled windows" (seed: u64, mut tape: std.Tape) {
     check_random_calls(mut tape, 60)
 }
+
+test "a lone window gets the single rect in both layouts" {
+    let cfg = hm.config.Config {}
+    cfg.general.gaps_out = 12.0
+    let area = hm.Rect { y: 38.0, w: 1710.0, h: 1074.0 }
+    for kind in ["dwindle", "master"] {
+        let t = Tree.new(kind)
+        t.insert(1, 0, area, cfg)
+        assert t.arrange(area, cfg)[0].rect == single(area, cfg)
+    }
+    assert single(area, cfg) == hm.Rect { x: 14.0, y: 52.0, w: 1682.0, h: 1046.0 }
+}

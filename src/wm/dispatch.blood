@@ -8,6 +8,9 @@ priv fn dispatch(mut st: State, d: hm.config.Dispatch, mut out: Vec<hm.Effect>) 
             let ws = resolve(st, t)
             switch_to(mut st, ws, mut out)
         }
+        .ToggleSpecial(name) => toggle_special(mut st, name, mut out)
+        .FocusWindow(m) => focus_match(mut st, m, mut out)
+        .FocusLast => focus_last(mut st, mut out)
         .FocusMonitor(dir) => {
             if mon_toward(st, st.active_mon, dir) is .Some(m) { focus_monitor(mut st, m, mut out) }
         }
@@ -29,9 +32,9 @@ priv fn dispatch(mut st: State, d: hm.config.Dispatch, mut out: Vec<hm.Effect>) 
 priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: Vec<hm.Effect>) {
     let wid = st.wins[w].wid
     let ws = st.wins[w].ws
-    let s = space_index(ws)
+    let s = space_index(st, ws)
     let floating = st.wins[w].floating
-    let area = st.mons[mon_of(st, ws)].info.usable
+    let area = area_of(st, ws)
     match d {
         .KillActive => {
             // The OS may focus another window before it reports this one gone.
@@ -45,6 +48,10 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
         .MoveToWorkspaceSilent(t) => {
             let to = resolve(st, t)
             send_to(mut st, w, to, false, mut out)
+        }
+        .MoveToSpecial { name, silent } => {
+            let to = special_space(mut st, name)
+            send_to(mut st, w, to, !silent, mut out)
         }
         .MoveWindowToMonitor(dir) => { let _ = send_toward(mut st, w, dir, mut out) }
         .MoveWindow(dir) => {
@@ -101,7 +108,12 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
                 move_float(mut st, w, hm.Rect { x: r.x, y: r.y, w: max2(MIN_SIZE, r.w + dx), h: max2(MIN_SIZE, r.h + dy) }, mut out)
                 return
             }
-            st.spaces[s].tree.resize(wid, dx, dy, area, st.cfg)
+            if is_pseudo(st, w) {
+                let r = st.wins[w].target
+                set_pseudo_size(mut st, w, r.w + dx, r.h + dy)
+            } else {
+                st.spaces[s].tree.resize(wid, dx, dy, area, st.cfg)
+            }
             relayout(mut st, ws, .Move, mut out)
         }
         .MoveActive { dx, dy } => {
@@ -121,7 +133,7 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
 /// Gives a floating window a new rect. A fullscreen one keeps covering.
 priv fn move_float(mut st: State, w: u64, r: hm.Rect, mut out: Vec<hm.Effect>) {
     let wid = st.wins[w].wid
-    if st.spaces[space_index(st.wins[w].ws)].fs == wid { return }
+    if st.spaces[space_index(st, st.wins[w].ws)].fs == wid { return }
     st.wins[w].float_rect = r
     rehome_float(mut st, w)
     place(mut st, w, r, .Move, mut out)
@@ -143,7 +155,7 @@ priv fn push_to_edge(mut st: State, w: u64, dir: hm.Dir, mut out: Vec<hm.Effect>
 /// Sends a window to the monitor in a direction. False if there is none.
 priv fn send_toward(mut st: State, w: u64, dir: hm.Dir, mut out: Vec<hm.Effect>) -> bool {
     let .Some(m) = mon_toward(st, mon_of(st, st.wins[w].ws), dir) else { return false }
-    let ws = st.mons[m].ws
+    let ws = front_space(st, m)
     send_to(mut st, w, ws, true, mut out)
     true
 }
@@ -151,7 +163,7 @@ priv fn send_toward(mut st: State, w: u64, dir: hm.Dir, mut out: Vec<hm.Effect>)
 priv fn move_focus(mut st: State, dir: hm.Dir, mut out: Vec<hm.Effect>) {
     let .Some(w) = win_index(st, st.focused) else {
         // Nothing has focus: the first press picks a window here, or goes to the next monitor.
-        if top_window(st, active_space(st)) != 0 {
+        if top_window(st, front_space(st, st.active_mon)) != 0 {
             focus_top(mut st, mut out)
             return
         }
@@ -163,14 +175,13 @@ priv fn move_focus(mut st: State, dir: hm.Dir, mut out: Vec<hm.Effect>) {
     let next = if st.wins[w].floating {
         nearest(st, w, dir)
     } else {
-        st.spaces[space_index(ws)].tree.neighbor(st.focused, dir, st.mons[m].info.usable, st.cfg)
+        st.spaces[space_index(st, ws)].tree.neighbor(st.focused, dir, area_of(st, ws), st.cfg)
     }
     if next == 0 {
         if mon_toward(st, m, dir) is .Some(other) {
             focus_monitor(mut st, other, mut out)
-            return
         }
-        next = nearest(st, w, dir)
+        return
     }
     if win_index(st, next) is .Some(n) { focus_and_warp(mut st, n, mut out) }
 }
@@ -179,7 +190,7 @@ priv fn move_focus(mut st: State, dir: hm.Dir, mut out: Vec<hm.Effect>) {
 priv fn nearest(st: State, w: u64, dir: hm.Dir) -> u32 {
     let best: u32 = 0
     let best_d = 0.0
-    for wid in st.spaces[space_index(st.wins[w].ws)].order {
+    for wid in st.spaces[space_index(st, st.wins[w].ws)].order {
         if wid == st.wins[w].wid { continue }
         let .Some(i) = win_index(st, wid) else { continue }
         let d = distance(st.wins[w].target, st.wins[i].target, dir)
@@ -193,8 +204,8 @@ priv fn nearest(st: State, w: u64, dir: hm.Dir) -> u32 {
 
 /// `cyclenext`: tiled windows in layout order, then floating ones in the order they opened.
 priv fn cycle(mut st: State, prev: bool, mut out: Vec<hm.Effect>) {
-    let ws = active_space(st)
-    let ring = st.spaces[space_index(ws)].tree.windows()
+    let ws = front_space(st, st.active_mon)
+    let ring = st.spaces[space_index(st, ws)].tree.windows()
     for w in st.wins {
         if w.ws == ws && w.floating && present(w) { ring.push(w.wid) }
     }

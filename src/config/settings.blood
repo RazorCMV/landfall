@@ -24,6 +24,8 @@ priv fn setting(mut c: Config, path: str, value: str) fails { Bad } {
             c.dwindle.default_split_ratio = r
         }
         "dwindle:pseudotile" => { c.dwindle.pseudotile = boolean(value)? }
+        "dwindle:special_scale_factor" => { c.dwindle.special_scale_factor = scale(value)? }
+        "master:special_scale_factor" => { c.master.special_scale_factor = scale(value)? }
         "master:mfact" => {
             let f = number(value)?
             if f < 0.0 || f > 1.0 { fail Bad { why: "mfact must be from 0 to 1" } }
@@ -43,6 +45,12 @@ priv fn setting(mut c: Config, path: str, value: str) fails { Bad } {
         "animations:live_resize" => { c.animations.live_resize = boolean(value)? }
         _ => {}
     }
+}
+
+priv fn scale(value: str) -> f64 fails { Bad } {
+    let f = number(value)?
+    if f < 0.1 || f > 1.0 { fail Bad { why: "special_scale_factor must be from 0.1 to 1" } }
+    f
 }
 
 priv fn one_of(value: str, allowed: [str]) -> str fails { Bad } {

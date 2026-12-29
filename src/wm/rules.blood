@@ -21,6 +21,8 @@ priv struct Wish {
     floating: Option<bool> = .None
     /// 0 when no rule names a workspace.
     ws: u32 = 0
+    /// Name of the special workspace a rule asks for.
+    special: str = ""
     silent: bool = false
     /// Raw `size` and `move` arguments: points, or a percentage of the monitor.
     size: Vec<str> = []
@@ -51,7 +53,7 @@ priv fn compile_pattern(text: str) -> Pattern {
     .Re(m)
 }
 
-priv fn Pattern.hits(p: Pattern, text: str) -> bool {
+priv fn pattern_hits(p: Pattern, text: str) -> bool {
     match p {
         .Any => true
         .Broken => false
@@ -62,14 +64,18 @@ priv fn Pattern.hits(p: Pattern, text: str) -> bool {
 priv fn wish_for(rules: Vec<Rule>, info: hm.WindowInfo) -> Wish {
     let wish = Wish {}
     for r in rules {
-        if !r.class.hits(info.app_id) && !r.class.hits(info.app_name) { continue }
-        if !r.title.hits(info.title) { continue }
+        if !pattern_hits(r.class, info.app_id) && !pattern_hits(r.class, info.app_name) { continue }
+        if !pattern_hits(r.title, info.title) { continue }
         match r.verb {
             "unmanaged" => { wish.unmanaged = true }
             "float" => { wish.floating = .Some(true) }
             "tile" => { wish.floating = .Some(false) }
             "workspace" => {
-                if r.args.len() > 1 { wish.ws = (std.num.parse_u64(r.args[1]) ?? 0).to_u32() }
+                if r.args.len() > 1 {
+                    let to = r.args[1].clone()
+                    wish.special = if to == "special" { "special" } else if to.starts_with("special:") { to[8..].clone() } else { "" }
+                    wish.ws = (std.num.parse_u64(to) ?? 0).to_u32()
+                }
                 wish.silent = r.args.len() > 2 && r.args[2] == "silent"
             }
             "size" => { wish.size = r.args.clone() }

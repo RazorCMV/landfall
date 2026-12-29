@@ -74,6 +74,8 @@ pub fn get_option(cfg: Config, name: str) -> Option<str> {
         "dwindle:force_split" => "${cfg.dwindle.force_split}"
         "dwindle:default_split_ratio" => opt_fixed(cfg.dwindle.default_split_ratio)
         "dwindle:pseudotile" => opt_bool(cfg.dwindle.pseudotile)
+        "dwindle:special_scale_factor" => opt_fixed(cfg.dwindle.special_scale_factor)
+        "master:special_scale_factor" => opt_fixed(cfg.master.special_scale_factor)
         "master:mfact" => opt_fixed(cfg.master.mfact)
         "master:new_status" => cfg.master.new_status.clone()
         "master:orientation" => cfg.master.orientation.clone()
@@ -97,6 +99,16 @@ pub fn dispatch_text(d: Dispatch) -> DispatchText {
         .Workspace(t) => opt_text("workspace", opt_target(t))
         .MoveToWorkspace(t) => opt_text("movetoworkspace", opt_target(t))
         .MoveToWorkspaceSilent(t) => opt_text("movetoworkspacesilent", opt_target(t))
+        .ToggleSpecial(name) => opt_text("togglespecialworkspace", name)
+        .MoveToSpecial { name, silent } => {
+            opt_text(if silent { "movetoworkspacesilent" } else { "movetoworkspace" }, "special:$name")
+        }
+        .FocusWindow(m) => opt_text("focuswindow", match m {
+            .Class(p) => "class:$p"
+            .Title(p) => "title:$p"
+            .Address(wid) => "address:0x${opt_hex(wid)}"
+        })
+        .FocusLast => opt_text("focuscurrentorlast", "")
         .ToggleFloating => opt_text("togglefloating", "")
         .Fullscreen(mode) => opt_text("fullscreen", "$mode")
         .ToggleSplit => opt_text("togglesplit", "")
@@ -157,11 +169,15 @@ priv fn opt_fixed(v: f64) -> str {
 
 /// 0xRRGGBBAA as `aarrggbb`.
 priv fn opt_color(rgba: u32) -> str {
-    let argb = std.u32.rotate_left(rgba, 24)
+    opt_hex(std.u32.rotate_left(rgba, 24))
+}
+
+/// Eight hex digits.
+priv fn opt_hex(n: u32) -> str {
     let digits = "0123456789abcdef"
     let out = ""
     for i in 0u32..8 {
-        let nibble = ((argb >> (28 - 4 * i)) & 15).to_u64()
+        let nibble = ((n >> (28 - 4 * i)) & 15).to_u64()
         out.push(digits[nibble..nibble + 1])
     }
     out

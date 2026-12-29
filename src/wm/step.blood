@@ -14,6 +14,7 @@ pub fn step(mut st: State, ev: hm.Event, now_ns: u64) -> Vec<hm.Effect> {
         .WindowFocused(wid) => os_focused(mut st, wid, mut out)
         .WindowMoved { wid, rect: r } => user_changed(mut st, wid, r, false, mut out)
         .WindowResized { wid, rect: r } => user_changed(mut st, wid, r, true, mut out)
+        .WindowAdjusted { wid, rect: r } => adjusted(mut st, wid, r, mut out)
         .WindowMinimized(wid) => set_absent_id(mut st, wid, .Minimized, true, mut out)
         .WindowDeminimized(wid) => set_absent_id(mut st, wid, .Minimized, false, mut out)
         .NativeFullscreen { wid, on } => set_absent_id(mut st, wid, .NativeFs, on, mut out)
@@ -41,12 +42,17 @@ pub fn step(mut st: State, ev: hm.Event, now_ns: u64) -> Vec<hm.Effect> {
     out
 }
 
+/// Workspace id as hyprctl shows it.
+priv fn view_id(ws: u32) -> i32 {
+    if is_special(ws) { (ws - SPECIAL_BASE).to_i32() - 99 } else { ws.to_i32() }
+}
+
 /// Read-only view for IPC queries.
 pub fn snapshot(st: State) -> hm.Snapshot {
-    let snap = hm.Snapshot { active_window: st.focused, active_workspace: active_space(st) }
+    let snap = hm.Snapshot { active_window: st.focused, active_workspace: view_id(active_space(st)) }
     for m in st.mons { snap.monitors.push(m.info) }
     for w in st.wins {
-        let s = space_index(w.ws)
+        let s = space_index(st, w.ws)
         snap.windows.push(hm.WindowView {
             wid: w.wid
             pid: w.pid
@@ -54,7 +60,8 @@ pub fn snapshot(st: State) -> hm.Snapshot {
             app_name: w.app_name.clone()
             title: w.title.clone()
             rect: w.target
-            workspace: w.ws
+            workspace: view_id(w.ws)
+            special: st.spaces[s].name.clone()
             monitor: st.spaces[s].monitor
             floating: w.floating
             fullscreen: st.spaces[s].fs == w.wid
@@ -62,8 +69,11 @@ pub fn snapshot(st: State) -> hm.Snapshot {
         })
     }
     for s in st.spaces {
+        // Hyprland drops a special workspace once it is hidden and empty.
+        if is_special(s.id) && s.order.len() == 0 && !is_visible(st, s.id) { continue }
         snap.workspaces.push(hm.WorkspaceView {
-            id: s.id
+            id: view_id(s.id)
+            special: s.name.clone()
             monitor: s.monitor
             windows: s.order.len()
             active: is_visible(st, s.id)

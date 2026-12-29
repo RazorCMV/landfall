@@ -87,16 +87,17 @@ pub fn to_event(raw: RawEvent) -> Option<hm.Event> needs { Shim } {
     .None
 }
 
-/// `HYPRMAC_ONLY` filter: a comma-separated list of app names or bundle ids. A window is
-/// managed when its app id or app name equals one entry, ignoring case. Empty manages all.
-pub fn only_matches(filter: str, app_id: str, app_name: str) -> bool {
+/// `HYPRMAC_ONLY` filter: a comma-separated list of app names, bundle ids or `pid:N`.
+/// A window is managed when its app matches one entry, ignoring case. Empty manages all.
+pub fn only_matches(filter: str, app_id: str, app_name: str, pid: i32) -> bool {
     if filter.trim().is_empty() { return true }
     let id = app_id.lower()
     let name = app_name.lower()
+    let pid_entry = "pid:$pid"
     for part in filter.split(",") {
         let want = part.trim().lower()
         if want.is_empty() { continue }
-        if want == id || want == name { return true }
+        if want == id || want == name || want == pid_entry { return true }
     }
     false
 }
