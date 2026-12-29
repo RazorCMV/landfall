@@ -112,7 +112,9 @@ int main(int argc, char **argv) {
             CGKeyCode code = (CGKeyCode)atoi(argv[3]);
             require(atoi(argv[2]), NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier, "The keyboard");
             hold_mods(mods, true);
-            usleep(5000);
+            // The four modifier events take about 20 ms to pass through the system. A person also
+            // holds the modifiers well before the key.
+            usleep(80000);
             mark("down");
             key(code, true, false);
             int repeats = (int)option(argc, argv, "--repeat", 0);
