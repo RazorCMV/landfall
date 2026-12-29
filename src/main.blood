@@ -18,6 +18,9 @@ priv struct Shell {
     border_on: bool = false
     border_rect: Rect = Rect {}
     running: bool = true
+    /// `HYPRMAC_ONLY`: when set, only windows of these apps are managed.
+    only: str = ""
+    ignored: Set<u32> = []
 }
 
 priv fn home() -> str needs { std.sys.Env } {
@@ -167,6 +170,29 @@ priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shi
     hm.platform.Shim.ipc_reply(client, reply)
 }
 
+/// With `HYPRMAC_ONLY` set, windows of other apps never reach the core. Returns true when
+/// the event belongs to such a window and has been dealt with.
+priv fn skip_unmanaged(mut sh: Shell, raw: hm.platform.RawEvent, now: u64) -> bool needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
+    if sh.only.is_empty() || raw.wid == 0 { return false }
+    let k = raw.kind
+    if k == hm.platform.EV_WINDOW_CREATED {
+        let app_id = hm.platform.window_app_id(raw.wid)
+        let app_name = hm.platform.window_app_name(raw.wid)
+        if hm.platform.only_matches(sh.only, app_id, app_name) { return false }
+        let _new = sh.ignored.insert(raw.wid)
+        return true
+    }
+    if !sh.ignored.contains(raw.wid) { return false }
+    if k == hm.platform.EV_WINDOW_DESTROYED {
+        let _was = sh.ignored.remove(raw.wid)
+    } else if k == hm.platform.EV_WINDOW_FOCUSED {
+        // Focus left the managed windows.
+        dispatch(mut sh, .WindowFocused(0), now)
+        pump(mut sh, now)
+    }
+    true
+}
+
 priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let sock = sock_path()
     let probe: Vec<u8> = Vec.filled(64, 0)
@@ -178,13 +204,14 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         std.sys.Stdio.eprintln("hyprmac needs Accessibility permission. Open System Settings, Privacy & Security, Accessibility, and allow the app that starts hyprmac.")
         return 1
     }
-    let conf_path = "${home()}/.config/hyprmac/hyprmac.conf"
+    let conf_path = std.os.env("HYPRMAC_CONFIG") ?? "${home()}/.config/hyprmac/hyprmac.conf"
     let cfg = load_config(conf_path)
     let sh = Shell {
         st: hm.wm.State.new(cfg, hm.platform.monitors())
         eng: hm.anim.Engine.new(cfg.animations)
         cfg: cfg.clone()
         conf_path
+        only: std.os.env("HYPRMAC_ONLY") ?? ""
     }
     apply_input(cfg)
     if hm.platform.Shim.ipc_listen(sock) != 0 {
@@ -202,6 +229,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
             pump(mut sh, now)
             continue
         }
+        if skip_unmanaged(mut sh, raw, now) { continue }
         if k == hm.platform.EV_QUIT {
             dispatch(mut sh, .Dispatch(.Exit), now)
             sh.running = false
