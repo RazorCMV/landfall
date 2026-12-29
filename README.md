@@ -10,9 +10,9 @@ Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapp
 
 | What | Median | Worst |
 |---|---|---|
-| Key press to the first real window change, animations on | 4.0 ms | 6.2 ms |
-| Key press to the first real window change, animations off | 4.7 ms | 12.0 ms |
-| Key press to the first real change of a scroll step | 7.7 ms | 20.2 ms |
+| Key press to the first real window change, animations on | 4.0 ms | 6.4 ms |
+| Key press to the first real window change, animations off | 4.7 ms | 16.0 ms |
+| Key press to the first real change of a scroll step | 8 to 13 ms | 24 ms |
 | An unbound key reaching the app, for comparison | 0.7 ms | |
 
 - Swaps, workspace switches and scrolls run at 58 to 60 window positions per second, with no dropped frame and no step back.
