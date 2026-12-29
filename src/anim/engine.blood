@@ -1,0 +1,272 @@
+/// Hyprland-style window animations. Pure: time arrives as `now_ns`.
+namespace hm.anim
+
+/// Control points of a cubic bezier from (0,0) to (1,1).
+@derive(Copy)
+priv struct Curve {
+    x1: f64
+    y1: f64
+    x2: f64
+    y2: f64
+}
+
+/// One rule of the animation tree, resolved at configure time.
+@derive(Copy)
+priv struct Plan {
+    curve: Curve
+    dur_ns: u64
+    /// Start size of an opening window, as a fraction of its target.
+    popin: f64
+}
+
+/// An idle track always has `last == to`, the rect the window has on screen.
+priv struct Track {
+    wid: u32
+    from: hm.Rect
+    to: hm.Rect
+    last: Option<hm.Rect>
+    start_ns: u64
+    dur_ns: u64
+    curve: Curve
+    running: bool
+}
+
+/// A `.None` plan means windows of that kind jump.
+pub struct Engine {
+    priv opening: Option<Plan>
+    priv moving: Option<Plan>
+    priv switching: Option<Plan>
+    priv tracks: Vec<Track> = []
+}
+
+pub fn Engine.new(cfg: hm.config.Animations) -> Engine {
+    Engine {
+        opening: plan_for(cfg, ["windowsIn", "windows", "global"], 7.0)
+        moving: plan_for(cfg, ["windowsMove", "windows", "global"], 7.0)
+        switching: plan_for(cfg, ["workspaces", "global"], 6.0)
+    }
+}
+
+/// Applies a reloaded config. Running animations keep their curve and duration.
+pub fn Engine.configure(mut e: Engine, cfg: hm.config.Animations) {
+    let next = Engine.new(cfg)
+    e.opening = next.opening
+    e.moving = next.moving
+    e.switching = next.switching
+}
+
+/// New target for a window. `from` overrides the start rect.
+pub fn Engine.place(mut e: Engine, wid: u32, rect: hm.Rect, from: Option<hm.Rect>, kind: hm.AnimKind, now_ns: u64) {
+    let plan: Option<Plan> = match kind {
+        .None => .None
+        .Open => e.opening
+        .Move => e.moving
+        .Workspace => e.switching
+    }
+    let found = track_index(e.tracks, wid)
+    let start: Option<hm.Rect> = .None
+    let last: Option<hm.Rect> = .None
+    if found is .Some(i) {
+        last = e.tracks[i].last
+        if plan is .Some(_) && from.is_none() {
+            // The same goal again must not restart the clock. An idle window may still pop in.
+            if e.tracks[i].to == rect && (e.tracks[i].running || kind != .Open) { return }
+            if e.tracks[i].running {
+                start = .Some(value_at(e.tracks[i], now_ns))
+            } else if kind != .Open {
+                start = .Some(e.tracks[i].to)
+            }
+        }
+    }
+
+    let track = Track {
+        wid
+        from: rect
+        to: rect
+        last
+        start_ns: now_ns
+        dur_ns: 0
+        curve: Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+        running: !same(last, rect)
+    }
+    if plan is .Some(p) {
+        if from is .Some(f) {
+            start = .Some(f)
+        } else if start.is_none() && kind == .Open {
+            start = .Some(popin_rect(rect, p.popin))
+        }
+        if start is .Some(s) {
+            track.from = s
+            track.dur_ns = p.dur_ns
+            track.curve = p.curve
+            track.running = true
+        }
+    }
+
+    if found is .Some(i) {
+        e.tracks[i] = track
+    } else {
+        e.tracks.push(track)
+    }
+}
+
+/// Clears `out`, then pushes the rect every moving window should have at `now_ns`.
+pub fn Engine.tick(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
+    out.clear()
+    for t in mut e.tracks {
+        if !t.running { continue }
+        let done = elapsed_ns(t, now_ns) >= t.dur_ns
+        let rect = if done { t.to } else { rounded(value_at(t, now_ns)) }
+        if done { t.running = false }
+        if !same(t.last, rect) {
+            t.last = .Some(rect)
+            out.push(hm.Placement { wid: t.wid, rect })
+        }
+    }
+}
+
+/// True while any window still has frames to emit.
+pub fn Engine.active(e: Engine) -> bool {
+    for t in e.tracks {
+        if t.running { return true }
+    }
+    false
+}
+
+/// The last emitted rect.
+pub fn Engine.current(e: Engine, wid: u32) -> Option<hm.Rect> {
+    if track_index(e.tracks, wid) is .Some(i) { e.tracks[i].last } else { .None }
+}
+
+/// The user moved the window: adopt `rect` and cancel its animation.
+pub fn Engine.sync(mut e: Engine, wid: u32, rect: hm.Rect) {
+    let track = Track {
+        wid
+        from: rect
+        to: rect
+        last: .Some(rect)
+        start_ns: 0
+        dur_ns: 0
+        curve: Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+        running: false
+    }
+    if track_index(e.tracks, wid) is .Some(i) {
+        e.tracks[i] = track
+    } else {
+        e.tracks.push(track)
+    }
+}
+
+pub fn Engine.forget(mut e: Engine, wid: u32) {
+    e.tracks.retain { t => t.wid != wid }
+}
+
+priv fn track_index(tracks: Vec<Track>, wid: u32) -> Option<u64> {
+    for i in 0..tracks.len() {
+        if tracks[i].wid == wid { return .Some(i) }
+    }
+    .None
+}
+
+priv fn same(last: Option<hm.Rect>, rect: hm.Rect) -> bool {
+    if last is .Some(r) { r == rect } else { false }
+}
+
+priv fn elapsed_ns(t: Track, now_ns: u64) -> u64 {
+    if now_ns > t.start_ns { now_ns - t.start_ns } else { 0 }
+}
+
+/// The interpolated rect at `now_ns`, before rounding.
+priv fn value_at(t: Track, now_ns: u64) -> hm.Rect {
+    let elapsed = elapsed_ns(t, now_ns)
+    if elapsed >= t.dur_ns { return t.to }
+    let r = t.from.lerp(t.to, ease(t.curve, elapsed.to_f64() / t.dur_ns.to_f64()))
+    // An overshooting curve can push a shrinking size below zero.
+    hm.Rect { x: r.x, y: r.y, w: std.f64.max(r.w, 0.0), h: std.f64.max(r.h, 0.0) }
+}
+
+priv fn rounded(r: hm.Rect) -> hm.Rect {
+    hm.Rect { x: std.f64.round(r.x), y: std.f64.round(r.y), w: std.f64.round(r.w), h: std.f64.round(r.h) }
+}
+
+priv fn popin_rect(target: hm.Rect, scale: f64) -> hm.Rect {
+    hm.Rect { w: target.w * scale, h: target.h * scale }.centered_in(target)
+}
+
+/// One axis of the bezier at parameter `t`, with end points 0 and 1.
+priv fn bezier_at(p1: f64, p2: f64, t: f64) -> f64 {
+    let u = 1.0 - t
+    3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t
+}
+
+priv fn bezier_slope(p1: f64, p2: f64, t: f64) -> f64 {
+    let u = 1.0 - t
+    3.0 * u * u * p1 + 6.0 * u * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+}
+
+/// Progress `y` for time `x`. Solves x(t) = `x` with Newton steps, kept inside a bisection bracket.
+/// `y` may leave 0..1 on overshooting curves.
+priv fn ease(c: Curve, x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    let t = x
+    for _ in 0..48 {
+        let err = bezier_at(c.x1, c.x2, t) - x
+        if hm.absf(err) < 0.0000001 { break }
+        if err < 0.0 { lo = t } else { hi = t }
+        let step = t - err / bezier_slope(c.x1, c.x2, t)
+        t = if step > lo && step < hi { step } else { (lo + hi) / 2.0 }
+    }
+    bezier_at(c.y1, c.y2, t)
+}
+
+/// The first name in `chain` that has a rule decides. The last line for a name wins.
+priv fn plan_for(cfg: hm.config.Animations, chain: Vec<str>, fallback_speed: f64) -> Option<Plan> {
+    if !cfg.enabled { return .None }
+    for name in chain {
+        let found: Option<u64> = .None
+        for i in 0..cfg.rules.len() {
+            if cfg.rules[i].name == name { found = .Some(i) }
+        }
+        if found is .Some(i) {
+            if !cfg.rules[i].enabled { return .None }
+            return make_plan(cfg, cfg.rules[i].speed, cfg.rules[i].curve, cfg.rules[i].style)
+        }
+    }
+    make_plan(cfg, fallback_speed, "default", "")
+}
+
+/// `speed` is in deciseconds, like Hyprland.
+priv fn make_plan(cfg: hm.config.Animations, speed: f64, curve: str, style: str) -> Option<Plan> {
+    if speed <= 0.0 { return .None }
+    .Some(Plan {
+        curve: curve_named(cfg, curve)
+        dur_ns: (speed * 100_000_000.0).to_u64()
+        popin: popin_scale(style)
+    })
+}
+
+/// Config curves override the built-ins. An unknown name falls back to `default`.
+priv fn curve_named(cfg: hm.config.Animations, name: str) -> Curve {
+    let curve = if name == "linear" {
+        Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+    } else {
+        Curve { x1: 0.0, y1: 0.75, x2: 0.15, y2: 1.0 }
+    }
+    for b in cfg.beziers {
+        if b.name == name { curve = Curve { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 } }
+    }
+    curve
+}
+
+/// `popin 80%` gives 0.8. Every other style uses that too: `slide` needs monitor edges,
+/// which the engine does not know.
+priv fn popin_scale(style: str) -> f64 {
+    let s = style.trim()
+    if !s.starts_with("popin") { return 0.8 }
+    let digits = s.replace("popin", "").replace("%", "")
+    let pct = std.num.parse_f64(digits.trim()) ?? 80.0
+    if pct >= 0.0 && pct <= 100.0 { pct / 100.0 } else { 0.8 }
+}
