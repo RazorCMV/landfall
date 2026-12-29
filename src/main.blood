@@ -84,7 +84,7 @@ priv fn read_config(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio 
         }
         .Some(std.sys.Fs.read_text(path)?)
     } catch {
-        _ => .None
+        std.sys.IoError { .. } | std.Malformed { .. } => .None
     }
 }
 
@@ -480,7 +480,7 @@ priv fn client(args: Vec<str>) -> u8 needs { hm.platform.Shim, std.sys.Env, std.
         std.sys.Stdio.write_out("$text\n")?
         0
     } catch {
-        _ => 1
+        std.sys.IoError { .. } => 1
     }
 }
 

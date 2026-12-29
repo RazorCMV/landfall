@@ -131,7 +131,8 @@ void hm_border_attach(uint32_t wid, double width, double radius, uint32_t rgba_a
 void hm_border_detach(uint32_t wid);
 void hm_border_clear(void);
 
-// One overlay ring around a rect, above normal windows, click-through. w <= 0 hides it.
+// One free overlay ring around a rect. Not used by the window manager: the shim harnesses
+// draw with it. w <= 0 hides it.
 // Colors are 0xRRGGBBAA. A gradient runs from rgba_a to rgba_b at angle_deg.
 void hm_border_set(double x, double y, double w, double h, double width, double radius, uint32_t rgba_a, uint32_t rgba_b, double angle_deg);
 

@@ -25,21 +25,21 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 - The loop: `hm_next_event` -> `hm.Event` -> `hm.wm.step` -> `hm.Effect`s -> `hm.anim.Engine` -> `hm_set_frames`.
 - Blood never receives callbacks from C. The shim queues events and Blood polls them.
 
-## Ownership
+## Layout of the repo
 
-| Path | Owner |
+| Path | What it is |
 |---|---|
-| `src/types.blood`, `src/geo.blood`, `src/config/model.blood`, `src/platform/`, `src/main.blood`, `shim/hm.h`, `shim/hm_internal.h`, `shim/hm_stubs.c`, `package.blood`, `AGENTS.md` | lead (contract) |
-| `shim/hm_core.c`, `shim/hm_window.c` | shim-window |
-| `shim/hm_input.c`, `shim/hm_border.*`, `shim/hm_ipc.c` | shim-input |
-| `src/layout/` | layout |
-| `src/wm/` | wm |
-| `src/config/` except `model.blood` | config |
-| `src/anim/`, `src/ipc/` | anim-ipc |
+| `src/types.blood`, `src/geo.blood`, `src/config/model.blood`, `shim/hm.h`, `shim/hm_internal.h` | Contracts between modules. Change them deliberately, and update every side in the same commit. |
+| `src/main.blood`, `src/platform/` | The shell: event loop, effects, FFI binding and adapter. |
+| `src/wm/`, `src/layout/`, `src/anim/`, `src/config/`, `src/ipc/`, `src/perf/` | The pure core. |
+| `shim/hm_core.c`, `shim/hm_window.c` | Event queue, run loop, Accessibility windows, frame writes. |
+| `shim/hm_input.c`, `shim/hm_border.m`, `shim/hm_ipc.c` | Event tap, border rings, socket, exec. |
+| `shim/hm_stubs.c` | Weak no-op fallbacks. A new shim function gets a stub here first. |
+| `shim/tests/`, `tools/`, `scripts/e2e.*`, `scripts/realapps.*` | Shim harnesses, test window app, window-server probe, live suites. |
 
-- Edit only what you own. If a contract file blocks you, make the smallest change that unblocks you, and list it in your final report so the lead can merge it.
 - Do not add companion functions on contract types (`hm.Rect`, `hm.config.Config`, ...) outside the contract files. Use `priv fn` helpers in your own namespace.
-- Commit to your branch early and often. The lead merges branches.
+- `hm.config.dispatch_text` and `hm.config.get_option` match every `Dispatch` variant and model option. Extend them when you add one.
+- Several agents may work here at once, each in its own git worktree and branch. Keep to the files your task names.
 
 ## Performance rules
 
@@ -51,6 +51,9 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 
 - This is the user's working machine. Only move, resize, focus or close windows that you opened yourself for the test. Close them when done.
 - AeroSpace (the user's current tiling manager) is running and must stay on, except during a live test. Wrap every live test in `scripts/aero-off <command>`: it pauses AeroSpace for the duration of the command and turns it back on after. Never call `aerospace enable` yourself and never quit AeroSpace.
+- The wrapper also gives live tests turns: a second caller waits until the first has finished. Keep each wrapped command under about two minutes.
+- Run the daemon under test with `HYPRMAC_ONLY=<app name or pid:N>` so it manages only your test windows, a short `HYPRMAC_SOCKET` path of your own, and a `HYPRMAC_CONFIG` without key binds. `HYPRMAC_DRY=1` observes without touching anything.
+- `scripts/e2e.sh` is the live acceptance suite. It must stay green.
 - The terminal that runs you already has Accessibility permission. Child processes inherit it.
 - Kill every test process you start. Do not leave event taps, overlay windows or sockets behind.
 
