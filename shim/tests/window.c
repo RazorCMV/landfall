@@ -209,6 +209,16 @@ static void queue_test(void) {
         require(hm_next_event(&e, 0) && e.kind == HM_EV_HOTKEY && e.a == i, "FIFO");
     }
     require(!hm_next_event(&e, 1), "queue empty");
+    for (unsigned i = 0; i < 2; i++) {
+        hm_post(&(hm_event){.kind = HM_EV_MOUSE_DOWN});
+        hm_post_coalesced(&(hm_event){.kind = HM_EV_MOUSE_DRAG, .x = i});
+        hm_post(&(hm_event){.kind = HM_EV_MOUSE_UP});
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        require(hm_next_event(&e, 0) && e.kind == HM_EV_MOUSE_DOWN, "down");
+        require(hm_next_event(&e, 0) && e.kind == HM_EV_MOUSE_DRAG && e.x == i, "separate drags");
+        require(hm_next_event(&e, 0) && e.kind == HM_EV_MOUSE_UP, "up");
+    }
     pthread_t thread;
     uint64_t latency[SAMPLES];
     require(!pthread_create(&thread, NULL, producer, NULL), "producer");
@@ -391,8 +401,9 @@ int main(int argc, char **argv) {
     require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanFalse), "unhide");
     await_count(HM_EV_APP_SHOWN, 1, "unhide event");
     kill(getpid(), SIGTERM);
-    pump(30);
-    require(events[HM_EV_QUIT], "quit");
+    await_count(HM_EV_QUIT, 1, "terminate");
+    kill(getpid(), SIGHUP);
+    await_count(HM_EV_QUIT, 2, "hangup");
     f.x += 50;
     hm_set_frames(&f, 1);
     hm_shutdown();
