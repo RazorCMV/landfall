@@ -20,8 +20,8 @@ extern void objc_autoreleasePoolPop(void *);
 typedef struct app App;
 typedef struct window Window;
 
-enum { SCAN = 1, FOCUS = 2, WORK = 4 };
-enum { GEOMETRY = 1, TITLE = 2, DESTROY = 4, FRAME = 8, MAKE_KEY = 16, CLOSE = 32,
+enum { SCAN = 1, WORK = 2 };
+enum { GEOMETRY = 1, TITLE = 2, FRAME = 8, MAKE_KEY = 16, CLOSE = 32,
        MINIMIZE = 64, RESTORE = 128, RAISE = 256 };
 
 struct window {
@@ -48,7 +48,7 @@ struct app {
     AXObserverRef observer;
     CFArrayRef attributes;
     unsigned retries;
-    bool stopped, hidden;
+    bool stopped, hidden, subscribed;
 };
 
 // The main thread owns the app list. Only an app's serial queue mutates its
@@ -152,9 +152,16 @@ static CFTypeRef copy_attr(AXUIElementRef ax, CFStringRef name) {
     return value;
 }
 
-static bool settable(AXUIElementRef ax, CFStringRef name) {
+static bool unavailable(AXError err) {
+    return err && err != kAXErrorAttributeUnsupported && err != kAXErrorNoValue;
+}
+
+static bool capability(Window *w, CFStringRef name, uint32_t flag) {
     Boolean yes = false;
-    return !AXUIElementIsAttributeSettable(ax, name, &yes) && yes;
+    AXError err = AXUIElementIsAttributeSettable(w->ax, name, &yes);
+    if (unavailable(err)) return false;
+    if (yes) w->info.flags |= flag;
+    return true;
 }
 
 static void emit(Window *w, int kind, unsigned arg) {
@@ -318,12 +325,23 @@ static uint32_t discover(App *a, AXUIElementRef ax);
 typedef struct {
     App *app;
     AXUIElementRef ax;
-} Creation;
+    bool destroyed;
+} WindowNotice;
 
-static void created(void *ctx) {
-    Creation *event = ctx;
+static void window_notice(void *ctx) {
+    WindowNotice *event = ctx;
     App *a = event->app;
-    if (!discover(a, event->ax)) dispatch_source_merge_data(a->work, SCAN);
+    if (event->destroyed) {
+        for (Window *w = a->windows; w; w = w->next) {
+            if (CFEqual(w->ax, event->ax)) {
+                remove_window(w);
+                break;
+            }
+        }
+    } else {
+        discover(a, event->ax);
+        dispatch_source_merge_data(a->work, SCAN);
+    }
     CFRelease(event->ax);
     free(event);
 }
@@ -331,19 +349,21 @@ static void created(void *ctx) {
 static void observe(AXObserverRef observer, AXUIElementRef ax, CFStringRef name, void *context) {
     App *a = context;
     (void)observer;
-    if (CFEqual(name, kAXWindowCreatedNotification) || CFEqual(name, kAXSheetCreatedNotification)) {
-        // Sheets and very new windows may not appear in AXWindows yet.
-        Creation *event = malloc(sizeof *event);
-        *event = (Creation){a, CFRetain(ax)};
-        dispatch_async_f(a->queue, event, created);
-    } else if (CFEqual(name, kAXFocusedWindowChangedNotification)) {
-        dispatch_source_merge_data(a->work, FOCUS);
+    bool destroyed = CFEqual(name, kAXUIElementDestroyedNotification);
+    if (destroyed || CFEqual(name, kAXWindowCreatedNotification) || CFEqual(name, kAXSheetCreatedNotification)) {
+        // Serialize destruction behind discovery, even if it arrives between
+        // subscribing to the element and publishing it in the window list.
+        WindowNotice *event = malloc(sizeof *event);
+        *event = (WindowNotice){a, CFRetain(ax), destroyed};
+        dispatch_async_f(a->queue, event, window_notice);
+    } else if (CFEqual(name, kAXFocusedWindowChangedNotification) ||
+               CFEqual(name, kAXMainWindowChangedNotification)) {
+        dispatch_source_merge_data(a->work, SCAN);
     } else {
         os_unfair_lock_lock(&lock);
         for (Window *w = a->windows; w; w = w->next) {
             if (!CFEqual(w->ax, ax)) continue;
-            if (CFEqual(name, kAXUIElementDestroyedNotification)) request(w, DESTROY);
-            else if (CFEqual(name, kAXTitleChangedNotification)) request(w, TITLE);
+            if (CFEqual(name, kAXTitleChangedNotification)) request(w, TITLE);
             else request(w, GEOMETRY);
             break;
         }
@@ -370,7 +390,14 @@ static uint32_t discover(App *a, AXUIElementRef ax) {
         release_window(w);
         return 0;
     }
-    CFStringRef role = copy_attr(ax, kAXSubroleAttribute);
+    CFStringRef role = NULL;
+    if (unavailable(AXUIElementCopyAttributeValue(ax, kAXSubroleAttribute, (CFTypeRef *)&role)) ||
+        !capability(w, kAXSizeAttribute, HM_WIN_RESIZABLE) ||
+        !capability(w, kAXPositionAttribute, HM_WIN_MOVABLE)) {
+        if (role) CFRelease(role);
+        release_window(w);
+        return 0;
+    }
     if (role) {
         if (CFEqual(role, kAXStandardWindowSubrole)) w->info.flags |= HM_WIN_STANDARD;
         if (CFEqual(role, kAXDialogSubrole) || CFEqual(role, kAXSystemDialogSubrole) ||
@@ -383,8 +410,6 @@ static uint32_t discover(App *a, AXUIElementRef ax) {
         if (kind && CFEqual(kind, kAXSheetRole)) w->info.flags |= HM_WIN_DIALOG;
         if (kind) CFRelease(kind);
     }
-    if (settable(ax, kAXSizeAttribute)) w->info.flags |= HM_WIN_RESIZABLE;
-    if (settable(ax, kAXPositionAttribute)) w->info.flags |= HM_WIN_MOVABLE;
     w->title = copy_attr(ax, kAXTitleAttribute);
     watch(a, ax, kAXTitleChangedNotification);
     os_unfair_lock_lock(&lock);
@@ -399,10 +424,52 @@ static uint32_t discover(App *a, AXUIElementRef ax) {
     return wid;
 }
 
-static void scan(App *a) {
+static void retry_later(App *a) {
+    if (a->retries < 7) a->retries++;
+    dispatch_source_set_timer(a->retry, dispatch_time(DISPATCH_TIME_NOW, (25LL << a->retries) * NSEC_PER_MSEC),
+                              DISPATCH_TIME_FOREVER, 10 * NSEC_PER_MSEC);
+}
+
+// AppKit removes inactive native tabs from AXWindows without destroying the
+// element. Keep visible sheets and newly created windows omitted from that list.
+static bool reconcile(App *a, CFArrayRef list) {
+    CFArrayRef visible = NULL;
+    bool complete = true;
+    CFRange range = CFRangeMake(0, CFArrayGetCount(list));
+    for (Window *w = a->windows, *next; w; w = next) {
+        next = w->next;
+        if (CFArrayContainsValue(list, range, w->ax)) continue;
+        if (!visible) {
+            os_unfair_lock_lock(&lock);
+            bool hidden = a->hidden || a->stopped;
+            os_unfair_lock_unlock(&lock);
+            if (hidden) return true;
+            CFTypeRef value = NULL;
+            AXError err = AXUIElementCopyAttributeValue(a->ax, kAXHiddenAttribute, &value);
+            hidden = value == kCFBooleanTrue;
+            if (value) CFRelease(value);
+            if (unavailable(err)) return false;
+            if (hidden) return true;
+            visible = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+            if (!visible) return false;
+        }
+        if (CFArrayContainsValue(visible, CFRangeMake(0, CFArrayGetCount(visible)),
+                                 (const void *)(uintptr_t)w->info.wid)) continue;
+        CFTypeRef minimized = NULL;
+        AXError err = AXUIElementCopyAttributeValue(w->ax, kAXMinimizedAttribute, &minimized);
+        bool keep = minimized == kCFBooleanTrue;
+        if (minimized) CFRelease(minimized);
+        if (err == kAXErrorCannotComplete) complete = false;
+        else if (!keep) remove_window(w);
+    }
+    if (visible) CFRelease(visible);
+    return complete;
+}
+
+static bool scan(App *a) {
     if (!a->observer) {
         AXObserverRef observer;
-        if (AXObserverCreate(a->pid, observe, &observer)) goto retry;
+        if (AXObserverCreate(a->pid, observe, &observer)) return false;
         os_unfair_lock_lock(&lock);
         a->observer = observer;
         if (!a->stopped)
@@ -411,40 +478,41 @@ static void scan(App *a) {
     }
     CFStringRef notifications[] = {
         kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXSheetCreatedNotification,
+        kAXMainWindowChangedNotification,
         kAXWindowMovedNotification, kAXWindowResizedNotification, kAXWindowMiniaturizedNotification,
         kAXWindowDeminiaturizedNotification
     };
     bool complete = true;
-    for (size_t i = 0; i < sizeof notifications / sizeof *notifications; ++i)
-        if (!watch(a, a->ax, notifications[i])) complete = false;
+    if (!a->subscribed) {
+        for (size_t i = 0; i < sizeof notifications / sizeof *notifications; ++i)
+            if (!watch(a, a->ax, notifications[i])) complete = false;
+        a->subscribed = complete;
+    }
     CFArrayRef list = copy_attr(a->ax, kAXWindowsAttribute);
-    if (!list) goto retry;
+    if (!list) return false;
     if (!CFArrayGetCount(list) && a->retries < 2) complete = false;
     for (CFIndex i = 0; i < CFArrayGetCount(list); i++)
         if (!discover(a, CFArrayGetValueAtIndex(list, i))) complete = false;
+    if (!reconcile(a, list)) complete = false;
     CFRelease(list);
-    if (complete) {
-        a->retries = 0;
-        dispatch_source_set_timer(a->retry, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
-        return;
-    }
-retry:
-    if (a->retries < 7) a->retries++;
-    dispatch_source_set_timer(a->retry, dispatch_time(DISPATCH_TIME_NOW, (25LL << a->retries) * NSEC_PER_MSEC),
-                              DISPATCH_TIME_FOREVER, 10 * NSEC_PER_MSEC);
+    return complete;
 }
 
-static void update_focus(App *a) {
+static bool update_focus(App *a) {
     os_unfair_lock_lock(&lock);
     bool front = !a->stopped && active == a->pid;
     os_unfair_lock_unlock(&lock);
-    if (!front || !a->observer) return;
-    AXUIElementRef ax = copy_attr(a->ax, kAXFocusedWindowAttribute);
+    if (!front || !a->observer) return true;
+    AXUIElementRef ax = NULL;
+    AXError err = AXUIElementCopyAttributeValue(a->ax, kAXFocusedWindowAttribute, (CFTypeRef *)&ax);
+    if (err == kAXErrorCannotComplete) return false;
     uint32_t wid = ax ? discover(a, ax) : 0;
     if (ax) CFRelease(ax);
+    if (!err && !wid) return false;
     os_unfair_lock_lock(&lock);
     if (!a->stopped && active == a->pid) focus_changed(wid);
     os_unfair_lock_unlock(&lock);
+    return true;
 }
 
 static void retry_scan(void *ctx) {
@@ -546,10 +614,6 @@ static void drain(void *ctx) {
         bool stop = a->stopped;
         os_unfair_lock_unlock(&lock);
         if (stop) break;
-        if (flags & DESTROY) {
-            remove_window(w);
-            continue;
-        }
         if (flags & GEOMETRY) refresh(w, false);
         if (flags & TITLE) update_title(w);
         if ((flags & FRAME) && changed(w, f)) {
@@ -564,7 +628,7 @@ static void drain(void *ctx) {
             os_unfair_lock_lock(&lock);
             f = w->frame;
             w->pending &= ~FRAME;
-            stop = a->stopped || (w->pending & DESTROY);
+            stop = a->stopped;
             os_unfair_lock_unlock(&lock);
             if (!stop && changed(w, f)) apply(w, f);
         }
@@ -577,8 +641,14 @@ static void work(void *ctx) {
     App *a = ctx;
     unsigned tasks = dispatch_source_get_data(a->work);
     drain(a);
-    if (tasks & SCAN) scan(a);
-    if (tasks & (SCAN | FOCUS)) update_focus(a);
+    if (tasks & SCAN) {
+        bool complete = scan(a);
+        if (!update_focus(a) || !complete) retry_later(a);
+        else {
+            a->retries = 0;
+            dispatch_source_set_timer(a->retry, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+        }
+    }
 }
 
 static void flush_frames(void *ctx) {
@@ -677,7 +747,7 @@ static void activate(id running) {
     App *a = track(running);
     os_unfair_lock_lock(&lock);
     active = a ? a->pid : 0;
-    if (a) dispatch_source_merge_data(a->work, FOCUS);
+    if (a) dispatch_source_merge_data(a->work, SCAN);
     else focus_changed(0);
     os_unfair_lock_unlock(&lock);
 }
@@ -688,11 +758,16 @@ extern id NSWorkspaceDidTerminateApplicationNotification;
 extern id NSWorkspaceDidActivateApplicationNotification;
 extern id NSWorkspaceDidHideApplicationNotification;
 extern id NSWorkspaceDidUnhideApplicationNotification;
+extern id NSWorkspaceActiveSpaceDidChangeNotification;
 extern id NSApplicationDidChangeScreenParametersNotification;
 
 static void notification(id self, SEL cmd, id note) {
     (void)self; (void)cmd;
     id name = get(id, note, "name");
+    if (CFEqual(name, NSWorkspaceActiveSpaceDidChangeNotification)) {
+        for (App *a = apps; a; a = a->next) dispatch_source_merge_data(a->work, SCAN);
+        return;
+    }
     if (CFEqual(name, NSApplicationDidChangeScreenParametersNotification)) {
         hm_post_coalesced(&(hm_event){.kind = HM_EV_MONITORS_CHANGED, .t_ns = hm_now_ns()});
         return;
@@ -710,6 +785,7 @@ static void notification(id self, SEL cmd, id note) {
         bool hidden = CFEqual(name, NSWorkspaceDidHideApplicationNotification);
         os_unfair_lock_lock(&lock);
         a->hidden = hidden;
+        if (!hidden) dispatch_source_merge_data(a->work, SCAN);
         int kind = hidden ? HM_EV_APP_HIDDEN : HM_EV_APP_SHOWN;
         hm_post(&(hm_event){.kind = kind, .pid = pid, .t_ns = hm_now_ns()});
         os_unfair_lock_unlock(&lock);
@@ -756,6 +832,7 @@ int32_t hm_window_start(void) {
     subscribe(center, NSWorkspaceDidActivateApplicationNotification);
     subscribe(center, NSWorkspaceDidHideApplicationNotification);
     subscribe(center, NSWorkspaceDidUnhideApplicationNotification);
+    subscribe(center, NSWorkspaceActiveSpaceDidChangeNotification);
     subscribe(default_center(), NSApplicationDidChangeScreenParametersNotification);
     CGDisplayRegisterReconfigurationCallback(reconfigured, NULL);
     activate(get(id, ws, "frontmostApplication"));
