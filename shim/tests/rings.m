@@ -191,8 +191,11 @@ int main(int argc, char **argv) {
         hm_input_stop();
         unsigned before = redraws;
         hm_border_attach(ids[3], 3, 8, 0x00ff88ff, 0xff00ffff, 60);
-        pump(.05);
+        pump(.25);
         require(redraws == before+1, "one restyle");
+        uint64_t settled = hm_test_stack;
+        pump(.20);
+        require(settled && hm_test_stack == settled, "no idle stack checks");
         int back = ids[N-1] == foremost ? N-2 : N-1;
         require(!AXUIElementPerformAction(windows[back], kAXRaiseAction), "raise");
         pump(.15);

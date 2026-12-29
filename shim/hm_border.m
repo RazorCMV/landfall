@@ -38,7 +38,9 @@ typedef struct ring {
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static ring *rings;
 static CFRunLoopSourceRef updates;
-static CFRunLoopTimerRef stack_timer;
+static dispatch_source_t stack_timer;
+static unsigned checks;
+static bool scanning, discard_scan;
 static bool scheduled;
 static HMBorderPanel *legacy;
 static NSRect *screens;
@@ -166,6 +168,15 @@ static void draw(HMBorderPanel *panel, CGRect frame, border_style style) {
     }
 }
 
+// One check per 30 ms during motion, then a final check for late AppKit
+// ordering. The one-shot timer stays disarmed once the stack has settled.
+static void arm_check(void) {
+    if (!checks || scanning) return;
+    int64_t delay = (checks == 2 ? 30 : 120) * NSEC_PER_MSEC;
+    dispatch_source_set_timer(stack_timer, dispatch_time(DISPATCH_TIME_NOW, delay),
+                              DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+}
+
 static void apply_pending(void *unused) {
     (void)unused;
 #ifdef HM_RING_TEST
@@ -175,6 +186,10 @@ static void apply_pending(void *unused) {
         os_unfair_lock_lock(&lock);
         scheduled = false;
         os_unfair_lock_unlock(&lock);
+        if (rings && checks < 2) {
+            checks = 2;
+            arm_check();
+        }
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         for (ring *r = rings; r; r = r->next) {
@@ -194,9 +209,7 @@ static void apply_pending(void *unused) {
 #endif
 }
 
-static void schedule(ring *r, CGRect frame) {
-    r->pending = frame;
-    r->dirty = true;
+static void signal_updates(void) {
     if (!scheduled) {
         scheduled = true;
         CFRunLoopSourceSignal(updates);
@@ -204,20 +217,32 @@ static void schedule(ring *r, CGRect frame) {
     }
 }
 
+static void schedule(ring *r, CGRect frame) {
+    r->pending = frame;
+    r->dirty = true;
+    signal_updates();
+}
+
+void hm_border_stack_dirty(void) {
+    os_unfair_lock_lock(&lock);
+    if (rings) signal_updates();
+    os_unfair_lock_unlock(&lock);
+}
+
 void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) {
     os_unfair_lock_lock(&lock);
     ring *r = find_ring(wid);
     if (r) schedule(r, CGRectMake(x, y, w, h));
+    else if (rings) signal_updates();
     os_unfair_lock_unlock(&lock);
 }
 
 // A raise can change stacking without changing focus. Query only window IDs
 // off the main loop, with at most one WindowServer request outstanding.
-static bool scanning, discard_scan;
-
 static void stack_ready(void *context) {
     CFArrayRef list = context;
     scanning = false;
+    arm_check();
     if (!list) return;
     if (discard_scan) {
         CFRelease(list);
@@ -263,10 +288,10 @@ static void query_stack(void *unused) {
     dispatch_async_f(dispatch_get_main_queue(), (void *)list, stack_ready);
 }
 
-static void refresh_stack(CFRunLoopTimerRef timer, void *unused) {
-    (void)timer;
+static void refresh_stack(void *unused) {
     (void)unused;
-    if (!rings || scanning) return;
+    if (!checks || scanning) return;
+    checks--;
     scanning = true;
     discard_scan = false;
     dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), NULL, query_stack);
@@ -314,10 +339,6 @@ void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uin
         os_unfair_lock_lock(&lock);
         if (!r->dirty) schedule(r, CGRectMake(info.x, info.y, info.w, info.h));
         os_unfair_lock_unlock(&lock);
-        if (!stack_timer) {
-            stack_timer = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent(), 1.0 / 30, 0, 0, refresh_stack, NULL);
-            CFRunLoopAddTimer(CFRunLoopGetMain(), stack_timer, kCFRunLoopCommonModes);
-        }
     }
 }
 
@@ -334,11 +355,10 @@ void hm_border_detach(uint32_t wid) {
         [r->panel release];
         free(r);
     }
-    if (!rings && stack_timer) {
+    if (!rings) {
         discard_scan = true;
-        CFRunLoopTimerInvalidate(stack_timer);
-        CFRelease(stack_timer);
-        stack_timer = NULL;
+        checks = 0;
+        dispatch_source_set_timer(stack_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
     }
 }
 
@@ -370,6 +390,9 @@ int32_t hm_border_start(void) {
         CFRunLoopSourceContext context = {.perform = apply_pending};
         updates = CFRunLoopSourceCreate(NULL, 0, &context);
         if (!updates) return -1;
+        stack_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler_f(stack_timer, refresh_stack);
+        dispatch_resume(stack_timer);
         CFRunLoopAddSource(CFRunLoopGetMain(), updates, kCFRunLoopCommonModes);
         screens_changed();
         screen_observer = [NSNotificationCenter.defaultCenter
@@ -395,6 +418,9 @@ void hm_border_set(double x, double y, double w, double h, double width, double 
 void hm_border_stop(void) {
     if (!updates) return;
     hm_border_clear();
+    dispatch_source_cancel(stack_timer);
+    dispatch_release(stack_timer);
+    stack_timer = NULL;
     CFRunLoopSourceInvalidate(updates);
     CFRelease(updates);
     updates = NULL;
