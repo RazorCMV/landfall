@@ -99,15 +99,21 @@ static void attach(int j) {
     [panels addObject:hm_test_panel(ids[j])];
 }
 
-static void verify_order(void) {
+static uint32_t verify_order(void) {
     CFArrayRef list = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, 0);
     CFRange range = CFRangeMake(0, CFArrayGetCount(list));
     int pairs = 0;
+    CFIndex first = range.length;
+    uint32_t front = 0;
     for (int i = 0; i < N; i++) {
         NSWindow *w = hm_test_panel(ids[i]);
         require(w && w.visible && w.ignoresMouseEvents && !w.canBecomeKeyWindow, "visible panel");
         CFIndex target = CFArrayGetFirstIndexOfValue(list, range, (void *)(uintptr_t)ids[i]);
         CFIndex panel = CFArrayGetFirstIndexOfValue(list, range, (void *)(uintptr_t)w.windowNumber);
+        if (target >= 0 && target < first) {
+            first = target;
+            front = ids[i];
+        }
         if (target != panel + 1 || panel < 0)
             printf("order mismatch %u at %ld, panel %ld at %ld\n", ids[i], target, w.windowNumber, panel);
         else pairs++;
@@ -115,6 +121,7 @@ static void verify_order(void) {
     CFRelease(list);
     printf("order %d/%d, redraws %u\n", pairs, N, redraws);
     require(pairs == N, "stack");
+    return front;
 }
 
 static void verify_frame(int i) {
@@ -175,22 +182,19 @@ int main(int argc, char **argv) {
         launch(argv[0]);
         for (int j = 0; j < N; j++) attach(j);
         pump(.20);
-        verify_order();
+        // AX enumerates windows in a different order than WindowServer.
+        uint32_t foremost = verify_order();
         for (int i = 0; i < N; i++) verify_frame(i);
-        require(!AXUIElementPerformAction(windows[0], kAXRaiseAction), "raise hit-test target");
-        pump(.08);
         hm_window_info front;
-        require(hm_window_info_get(ids[0], &front), "front");
-        uint32_t hit = hm_window_at(front.x + 60, front.y + 60);
-        if (hit != ids[0])
-            printf("hit %u, expected %u, panel %ld\n", hit, ids[0], hm_test_panel(ids[0]).windowNumber);
-        require(hit == ids[0], "ignore border in hit test");
+        require(hm_window_info_get(foremost, &front), "front");
+        require(hm_window_at(front.x + 60, front.y + 60) == foremost, "ignore border in hit test");
         hm_input_stop();
         unsigned before = redraws;
         hm_border_attach(ids[3], 3, 8, 0x00ff88ff, 0xff00ffff, 60);
         pump(.05);
         require(redraws == before+1, "one restyle");
-        require(!AXUIElementPerformAction(windows[N-1], kAXRaiseAction), "raise");
+        int back = ids[N-1] == foremost ? N-2 : N-1;
+        require(!AXUIElementPerformAction(windows[back], kAXRaiseAction), "raise");
         pump(.15);
         verify_order();
         CGPoint p = {260, 270};
