@@ -21,7 +21,7 @@ static bool dragging[2], following;
 static CGPoint drag_point[2];
 static CFRunLoopTimerRef follow_timer;
 static hm_event last_move;
-static uint64_t move_interval, next_move;
+static uint64_t move_interval, next_move, last_warp;
 
 typedef struct {
     uint32_t id;
@@ -42,8 +42,13 @@ static uint64_t now(void) {
 }
 
 void hm_warp_cursor(double x, double y) {
-    if (CGWarpMouseCursorPosition(CGPointMake(x, y)) == kCGErrorSuccess)
-        CGAssociateMouseAndMouseCursorPosition(true);
+    if (CGWarpMouseCursorPosition(CGPointMake(x, y)) != kCGErrorSuccess) return;
+    // Neither the throttle timer nor queued tap events may undo keyboard focus.
+    last_warp = now();
+    last_move.kind = 0;
+    pointer_window = 0;
+    next_move = 0;
+    CGAssociateMouseAndMouseCursorPosition(true);
 }
 
 static void refresh_windows(snapshot *map) {
@@ -226,11 +231,12 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     }
 
     if (type == kCGEventMouseMoved) {
+        uint64_t timestamp = CGEventGetTimestamp(event);
+        if (timestamp < last_warp) return event;
         CGPoint p = CGEventGetLocation(event);
         pointer_window = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
         bool scheduled = last_move.kind != 0;
-        last_move = (hm_event){.kind = HM_EV_MOUSE_MOVED, .x = p.x, .y = p.y,
-                               .t_ns = CGEventGetTimestamp(event)};
+        last_move = (hm_event){.kind = HM_EV_MOUSE_MOVED, .x = p.x, .y = p.y, .t_ns = timestamp};
         uint64_t t = now();
         if (t >= next_move) post_move(NULL, NULL);
         else if (!scheduled)
@@ -263,6 +269,10 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 }
 
 #ifdef HM_MOUSE_TEST
+void hm_test_move(CGEventRef event) {
+    on_input(NULL, kCGEventMouseMoved, event, &follow_tap);
+}
+
 void hm_test_tap_timeout(void) {
     CGEventTapEnable(input_tap, false);
     on_input(NULL, kCGEventTapDisabledByTimeout, NULL, &input_tap);

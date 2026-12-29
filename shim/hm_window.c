@@ -416,6 +416,8 @@ static uint32_t discover(App *a, AXUIElementRef ax) {
     w->next = a->windows;
     a->windows = w;
     if (!a->stopped) {
+        // The core must know at creation that the window is not visible, before APP_HIDDEN arrives.
+        if (a->hidden) w->info.flags |= HM_WIN_HIDDEN;
         emit(w, HM_EV_WINDOW_CREATED, 0);
         if (a->hidden)
             hm_post(&(hm_event){.kind = HM_EV_APP_HIDDEN, .pid = a->pid, .t_ns = hm_now_ns()});
