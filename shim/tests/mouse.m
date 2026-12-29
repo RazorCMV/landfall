@@ -6,6 +6,7 @@
 
 enum { MARK = 0x484d4d53 };
 extern void hm_test_tap_timeout(void);
+extern void hm_test_move(CGEventRef event);
 static unsigned moves, leaked, events[2][3], passed, native_ups;
 static CGPoint release_point;
 static uint32_t target[2];
@@ -77,22 +78,40 @@ static CGPoint cursor(void) {
 static void warp_and_move(CGPoint point) {
     CGPoint original = cursor();
     CGPoint next = CGPointMake(point.x + 5, point.y);
-    CGEventRef e = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, next, kCGMouseButtonLeft);
-    CGEventSetFlags(e, 0);
+    CGEventRef old = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, next, kCGMouseButtonLeft);
+    CGEventSetTimestamp(old, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+    // Deliver the burst synchronously so the second move waits on the timer.
+    unsigned before = moves;
+    hm_test_move(old);
+    hm_test_move(old);
+    unsigned burst = moves;
+    hm_warp_cursor(point.x, point.y);
+    pump(.04);
+    unsigned after_timer = moves;
+    hm_test_move(old); // A pre-warp event still queued at the tap.
+    CFRelease(old);
+    pump(.04);
+    unsigned after_late = moves;
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     hm_warp_cursor(point.x, point.y);
+    CGEventRef e = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, next, kCGMouseButtonLeft);
+    CGEventSetFlags(e, 0);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
     CGPoint last;
     do {
         pump(.001);
         last = cursor();
-    } while (!CGPointEqualToPoint(last, next) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start < 100000000);
+    } while ((!CGPointEqualToPoint(last, next) || moves == after_late) &&
+             clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start < 100000000);
     double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e6;
     if (CGPointEqualToPoint(last, next) || CGPointEqualToPoint(last, point))
         hm_warp_cursor(original.x, original.y);
     fprintf(stderr, "Warp to synthetic movement %.2f ms\n", ms);
-    assert(CGPointEqualToPoint(last, next) && ms < 100);
+    fprintf(stderr, "Moves before burst %u, burst %u, timer %u, late %u\n",
+            before, burst, after_timer, after_late);
+    assert(burst == before + 1 && after_timer == burst && after_late == burst);
+    assert(moves > after_late && CGPointEqualToPoint(last, next) && ms < 100);
 }
 
 int main(void) {
