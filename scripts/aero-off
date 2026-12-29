@@ -1,0 +1,29 @@
+#!/bin/sh
+# Runs a command with AeroSpace tiling paused, then turns AeroSpace back on.
+# Usage: scripts/aero-off <command> [args...]
+# Reference-counted, so parallel live tests do not re-enable it under each other.
+dir="${TMPDIR:-/tmp}/hyprmac-aero-off"
+mkdir -p "$dir"
+lock="$dir/lock"
+take() { n=0; while ! mkdir "$lock" 2>/dev/null; do n=$((n + 1)); [ "$n" -gt 100 ] && rmdir "$lock" 2>/dev/null; sleep 0.05; done; }
+give() { rmdir "$lock" 2>/dev/null; }
+holders() {
+    for f in "$dir"/pid.*; do
+        [ -e "$f" ] || continue
+        if kill -0 "${f##*.}" 2>/dev/null; then echo "$f"; else rm -f "$f"; fi
+    done
+}
+me="$dir/pid.$$"
+cleanup() {
+    take
+    rm -f "$me"
+    [ -z "$(holders)" ] && command -v aerospace >/dev/null && aerospace enable on >/dev/null 2>&1
+    give
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+take
+: > "$me"
+command -v aerospace >/dev/null && aerospace enable off >/dev/null 2>&1
+give
+"$@"

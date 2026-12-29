@@ -50,7 +50,7 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 ## Live testing on this Mac
 
 - This is the user's working machine. Only move, resize, focus or close windows that you opened yourself for the test. Close them when done.
-- AeroSpace has been disabled for this session (`aerospace enable off`). Leave it off. Do not re-enable or quit it.
+- AeroSpace (the user's current tiling manager) is running and must stay on, except during a live test. Wrap every live test in `scripts/aero-off <command>`: it pauses AeroSpace for the duration of the command and turns it back on after. Never call `aerospace enable` yourself and never quit AeroSpace.
 - The terminal that runs you already has Accessibility permission. Child processes inherit it.
 - Kill every test process you start. Do not leave event taps, overlay windows or sockets behind.
 
