@@ -510,11 +510,18 @@ def tiling():
 def focus():
     with Session(4) as s:
         rects = s.real()
-        moved = {}
+        moved, edges, bad_edges = {}, 0, []
         # In the dwindle spiral this walk makes at least one real move each way.
         for d in "lllrdrluludrdrr":
             before = s.active()
-            allowed = beside(rects, before, d) or [before]
+            allowed = beside(rects, before, d)
+            at_edge = not allowed
+            if at_edge:
+                # Hyprland then wraps to the opposite edge. Staying put is just as predictable.
+                axis = 0 if d in "lr" else 1
+                far_side = lambda r: r[axis] + r[axis + 2] if d in "lu" else -r[axis]
+                limit = max(far_side(r) for r in rects.values())
+                allowed = [before] + [w for w, r in rects.items() if far_side(r) >= limit - TOL]
             try:
                 s.do("movefocus", d)
                 after = s.active()
@@ -525,6 +532,11 @@ def focus():
                     good, text = False, f"active is {after} but the keyboard is in {key}"
             except Exception as e:
                 good, after, text = False, before, str(e)
+            if at_edge:
+                edges += 1
+                if not good:
+                    bad_edges.append(f"{d} {text}")
+                continue
             m = moved.setdefault(d, {"moves": 0, "bad": []})
             m["moves"] += after != before
             if not good:
@@ -534,6 +546,9 @@ def focus():
                 need(not m["bad"], "; ".join(m["bad"]))
                 need(m["moves"], "focus never moved")
                 c.note = f"{m['moves']} moves"
+        with case("focus: at an edge, focus stays or wraps to the opposite edge") as c:
+            need(not bad_edges, "; ".join(bad_edges))
+            c.note = f"{edges} presses"
         with case("focus: moving focus does not move windows"):
             need_same(s.real(), rects, "bounds")
         with case("focus: cyclenext visits every window"):
