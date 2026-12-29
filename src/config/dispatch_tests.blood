@@ -1,0 +1,99 @@
+namespace hm.config
+
+priv fn run(name: str, args: str) -> Dispatch {
+    let d = parse_dispatch(name, args)
+    assert d.is_some()
+    d.unwrap_or(.Exit)
+}
+
+test "exec keeps the raw command" {
+    if run("Exec", "  open -a Safari https://x.y/?a=B ") is .Exec(c) {
+        assert c == "open -a Safari https://x.y/?a=B"
+    } else {
+        assert false
+    }
+}
+
+test "dispatchers without arguments, any case" {
+    assert run("killactive", "") is .KillActive
+    assert run("KillActive", "") is .KillActive
+    assert run("togglefloating", "") is .ToggleFloating
+    assert run("togglesplit", "") is .ToggleSplit
+    assert run("pseudo", "") is .Pseudo
+    assert run("centerwindow", "") is .CenterWindow
+    assert run("reload", "") is .Reload
+    assert run("exit", "") is .Exit
+}
+
+test "directions" {
+    assert run("movefocus", "l") is .MoveFocus(.Left)
+    assert run("movefocus", "right") is .MoveFocus(.Right)
+    assert run("movefocus", "U") is .MoveFocus(.Up)
+    assert run("movefocus", "down") is .MoveFocus(.Down)
+    assert run("movewindow", "r") is .MoveWindow(.Right)
+    assert run("movewindow", "mon:l") is .MoveWindowToMonitor(.Left)
+    assert run("swapwindow", "d") is .SwapWindow(.Down)
+    assert run("focusmonitor", "u") is .FocusMonitor(.Up)
+}
+
+test "workspace targets" {
+    assert run("workspace", "3") is .Workspace(.Id(3))
+    assert run("workspace", "+1") is .Workspace(.Next)
+    assert run("workspace", "e+1") is .Workspace(.Next)
+    assert run("workspace", "-1") is .Workspace(.Prev)
+    assert run("workspace", "e-1") is .Workspace(.Prev)
+    assert run("workspace", "previous") is .Workspace(.Previous)
+    assert run("movetoworkspace", "10") is .MoveToWorkspace(.Id(10))
+    assert run("movetoworkspacesilent", "2") is .MoveToWorkspaceSilent(.Id(2))
+}
+
+test "fullscreen modes" {
+    assert run("fullscreen", "") is .Fullscreen(0)
+    assert run("fullscreen", "0") is .Fullscreen(0)
+    assert run("fullscreen", "1") is .Fullscreen(1)
+}
+
+test "resize and move deltas" {
+    if run("resizeactive", "40 -20.5") is .ResizeActive { dx, dy } {
+        assert dx == 40.0
+        assert dy == -20.5
+    } else {
+        assert false
+    }
+    if run("moveactive", "-10   0") is .MoveActive { dx, dy } {
+        assert dx == -10.0
+        assert dy == 0.0
+    } else {
+        assert false
+    }
+}
+
+test "cyclenext, layoutmsg and setlayout" {
+    assert run("cyclenext", "") is .CycleNext { prev: false }
+    assert run("cyclenext", "prev") is .CycleNext { prev: true }
+    if run("layoutmsg", "mfact 0.6") is .LayoutMsg(m) {
+        assert m == "mfact 0.6"
+    } else {
+        assert false
+    }
+    if run("setlayout", "Master") is .SetLayout(l) {
+        assert l == "master"
+    } else {
+        assert false
+    }
+}
+
+test "unknown names and bad arguments give none" {
+    assert parse_dispatch("togglespecialworkspace", "magic").is_none()
+    assert parse_dispatch("exec", "").is_none()
+    assert parse_dispatch("movefocus", "").is_none()
+    assert parse_dispatch("movewindow", "mon:DP-1").is_none()
+    assert parse_dispatch("workspace", "0").is_none()
+    assert parse_dispatch("workspace", "+2").is_none()
+    assert parse_dispatch("movetoworkspace", "special:magic").is_none()
+    assert parse_dispatch("fullscreen", "2").is_none()
+    assert parse_dispatch("resizeactive", "40").is_none()
+    assert parse_dispatch("resizeactive", "exact 40 40").is_none()
+    assert parse_dispatch("layoutmsg", "").is_none()
+    assert parse_dispatch("setlayout", "spiral").is_none()
+}

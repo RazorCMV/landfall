@@ -1,0 +1,290 @@
+namespace hm.config
+
+priv fn only_bind(text: str) -> Bind {
+    let p = parse(text)
+    assert p.errors.len() == 0
+    assert p.config.binds.len() == 1
+    p.config.binds[0].clone()
+}
+
+priv fn expect_errors(text: str, expected: [str]) {
+    let p = parse(text)
+    assert p.errors.len() == expected.len()
+    for i in 0..expected.len() {
+        assert (p.errors.get_cloned(i) ?? "") == expected[i]
+    }
+}
+
+test "empty text gives the model defaults" {
+    let p = parse("")
+    assert p.errors.len() == 0
+    assert p.config.general.gaps_out == 20.0
+    assert p.config.binds.len() == 0
+    assert p.config.workspaces == 10
+}
+
+test "comments, blank lines and CRLF" {
+    let p = parse("# top\r\n\r\n   \r\ngeneral { # open\r\n  gaps_in = 7 # seven\r\n} # close\r\n")
+    assert p.errors.len() == 0
+    assert p.config.general.gaps_in == 7.0
+}
+
+test "nested and flat section forms" {
+    let p = parse("general {\n gaps_in = 1\n gaps_out = 2\n border_size = 3\n layout = master\n resize_on_border = yes\n}\ndecoration:rounding = 4\ngeneral:gaps_in = 9")
+    assert p.errors.len() == 0
+    assert p.config.general.gaps_in == 9.0
+    assert p.config.general.gaps_out == 2.0
+    assert p.config.general.border_size == 3.0
+    assert p.config.general.layout == "master"
+    assert p.config.general.resize_on_border
+    assert p.config.decoration.rounding == 4.0
+}
+
+test "dwindle, master, input and animations settings" {
+    let p = parse("dwindle {\n preserve_split = off\n force_split = 2\n default_split_ratio = 1.2\n pseudotile = 0\n}\nmaster {\n mfact = 0.6\n new_status = master\n orientation = center\n}\ninput {\n follow_mouse = 0\n}\nanimations {\n enabled = false\n}")
+    assert p.errors.len() == 0
+    assert !p.config.dwindle.preserve_split
+    assert p.config.dwindle.force_split == 2
+    assert p.config.dwindle.default_split_ratio == 1.2
+    assert !p.config.dwindle.pseudotile
+    assert p.config.master.mfact == 0.6
+    assert p.config.master.new_status == "master"
+    assert p.config.master.orientation == "center"
+    assert p.config.input.follow_mouse == 0
+    assert !p.config.animations.enabled
+}
+
+test "every boolean spelling" {
+    for on in ["true", "yes", "on", "1", "TRUE", "yes, please :)"] {
+        let p = parse("general:resize_on_border = $on")
+        assert p.errors.len() == 0
+        assert p.config.general.resize_on_border
+    }
+    for off in ["false", "no", "off", "0"] {
+        let p = parse("animations:enabled = $off")
+        assert p.errors.len() == 0
+        assert !p.config.animations.enabled
+    }
+}
+
+test "css style gaps keep the first value" {
+    let p = parse("general:gaps_out = 5 10 15 20\ngeneral:gaps_in = 3, 4")
+    assert p.errors.len() == 0
+    assert p.config.general.gaps_out == 5.0
+    assert p.config.general.gaps_in == 3.0
+}
+
+test "gradient and color forms" {
+    let p = parse("general:col.active_border = rgba(11223344) rgba(55667788) 90deg\ngeneral:col.inactive_border = rgb(aabbcc)")
+    assert p.errors.len() == 0
+    assert p.config.general.col_active_a == 0x11223344
+    assert p.config.general.col_active_b == 0x55667788
+    assert p.config.general.col_active_angle == 90.0
+    assert p.config.general.col_inactive == 0xaabbccff
+}
+
+test "a single color fills both gradient ends" {
+    let p = parse("general:col.active_border = 0x80112233")
+    assert p.errors.len() == 0
+    assert p.config.general.col_active_a == 0x11223380
+    assert p.config.general.col_active_b == 0x11223380
+    assert p.config.general.col_active_angle == 0.0
+}
+
+test "decimal rgb and rgba" {
+    let p = parse("general:col.active_border = rgba(255, 0, 16, 0.5) rgb(1,2,3)\ngeneral:col.inactive_border = rgba( 33CCFFEE )")
+    assert p.errors.len() == 0
+    assert p.config.general.col_active_a == 0xff001080
+    assert p.config.general.col_active_b == 0x010203ff
+    assert p.config.general.col_inactive == 0x33ccffee
+}
+
+test "variables in later values, longest name first" {
+    let p = parse("$$mod = SUPER\n$$modShift = $$mod SHIFT\n$$term = open -na Terminal\nbind = $$modShift, Return, exec, $$term $$HOME\nexec-once = echo $$mod$$term")
+    assert p.errors.len() == 0
+    assert p.config.binds[0].mods == (hm.MOD_SUPER | hm.MOD_SHIFT)
+    if p.config.binds[0].dispatch is .Exec(cmd) {
+        assert cmd == "open -na Terminal $$HOME"
+    } else {
+        assert false
+    }
+    assert p.config.exec_once[0] == "echo SUPERopen -na Terminal"
+}
+
+test "a redefined variable takes the new value" {
+    let b = only_bind("$$m = SUPER\n$$m = ALT\nbind = $$m, a, killactive")
+    assert b.mods == hm.MOD_ALT
+}
+
+test "modifier spellings and separators" {
+    for s in ["SUPER", "win", "Logo", "MOD4", "cmd", "COMMAND"] {
+        assert only_bind("bind = $s, a, killactive").mods == hm.MOD_SUPER
+    }
+    for s in ["ALT", "mod1", "opt", "Option"] {
+        assert only_bind("bind = $s, a, killactive").mods == hm.MOD_ALT
+    }
+    assert only_bind("bind = CTRL+control_shift, a, killactive").mods == (hm.MOD_CTRL | hm.MOD_SHIFT)
+    assert only_bind("bind = , a, killactive").mods == 0
+}
+
+test "a bind keeps key name, keycode and repeat flag" {
+    let b = only_bind("bind = SUPER, Return, killactive")
+    assert b.key == "return"
+    assert b.keycode == 36
+    assert !b.repeat
+    assert only_bind("binde = , Q, killactive").repeat
+    assert only_bind("bindel = , Q, killactive").repeat
+    assert only_bind("bindle = , Q, killactive").repeat
+    assert !only_bind("bindl = , Q, killactive").repeat
+    assert !only_bind("bindr = , Q, killactive").repeat
+}
+
+test "exec keeps its commas and bindd drops the description" {
+    let b = only_bind("bindd = SUPER, E, Open files, exec, open -a Finder --args a,b , c")
+    if b.dispatch is .Exec(cmd) {
+        assert cmd == "open -a Finder --args a,b , c"
+    } else {
+        assert false
+    }
+}
+
+test "mouse binds" {
+    let p = parse("$$m = ALT\nbindm = $$m, mouse:272, movewindow\nbindm = $$m SHIFT, mouse:273, resizewindow\nbindm = $$m, mouse:274, movewindow")
+    assert p.errors.len() == 0
+    assert p.config.mouse_binds.len() == 2
+    assert p.config.mouse_binds[0] == MouseBind { mods: hm.MOD_ALT, button: 0, resize: false }
+    assert p.config.mouse_binds[1] == MouseBind { mods: hm.MOD_ALT | hm.MOD_SHIFT, button: 1, resize: true }
+}
+
+test "linux only keys are skipped without errors" {
+    let p = parse("bind = , XF86AudioPlay, exec, x\nbindel = ,XF86AudioRaiseVolume, exec, x\nbind = SUPER, mouse_down, workspace, e+1\nbindl = , switch:Lid Switch, exec, x")
+    assert p.errors.len() == 0
+    assert p.config.binds.len() == 0
+}
+
+test "binds inside a submap are skipped" {
+    let p = parse("submap = resize\nbinde = , right, resizeactive, 10 0\nsubmap = reset\nbind = ALT, a, killactive")
+    assert p.errors.len() == 0
+    assert p.config.binds.len() == 1
+}
+
+test "bezier and animation" {
+    let p = parse("animations {\n bezier = my, 0.05, 0.9, 0.1, 1.05\n bezier = my, 0, 1, 0, 1\n animation = windows, 1, 7, my\n animation = windowsOut, 1, 5.5, default, popin 80%\n animation = fade, 0\n animation = windows, 1, 3, default\n}\nbezier = other, -0.5, 1.5, 0.5, +1")
+    assert p.errors.len() == 0
+    let a = p.config.animations.clone()
+    assert a.beziers.len() == 2
+    assert a.beziers[0].y2 == 1.0
+    assert a.beziers[0].x1 == 0.0
+    assert a.beziers[1].x1 == -0.5
+    assert a.beziers[1].y2 == 1.0
+    assert a.rules.len() == 3
+    assert a.rules[0].name == "windows"
+    assert a.rules[0].speed == 3.0
+    assert a.rules[0].curve == "default"
+    assert a.rules[1].style == "popin 80%"
+    assert a.rules[1].speed == 5.5
+    assert !a.rules[2].enabled
+}
+
+test "window rules in every form" {
+    let p = parse("windowrule = float, ^(kitty)$$\nwindowrule = workspace 3, class:^(firefox)$$\nwindowrule = tile, title:^(a{1,3}, b)$$\nwindowrulev2 = size 800 600, class:^(x)$$, title:^(y)$$\nwindowrulev2 = float, initialClass:z")
+    assert p.errors.len() == 0
+    let r = p.config.rules.clone()
+    assert r.len() == 5
+    assert r[0].action == "float"
+    assert r[0].class == "^(kitty)$$"
+    assert r[0].title == ""
+    assert r[1].action == "workspace 3"
+    assert r[1].class == "^(firefox)$$"
+    assert r[2].title == "^(a{1,3}, b)$$"
+    assert r[3].action == "size 800 600"
+    assert r[3].class == "^(x)$$"
+    assert r[3].title == "^(y)$$"
+    assert r[4].class == "z"
+}
+
+test "a rule that needs an unsupported matcher is skipped" {
+    let p = parse("windowrulev2 = float, class:^(x)$$, floating:1\nwindowrule = match:xwayland true, float on")
+    assert p.errors.len() == 0
+    assert p.config.rules.len() == 0
+}
+
+test "the newer match syntax" {
+    let p = parse("windowrule = float on, center on, match:class kitty, match:title ^(a)$$\nwindowrule {\n  name = x\n  match:class = .*\n  suppress_event = maximize\n}")
+    assert p.errors.len() == 0
+    assert p.config.rules.len() == 2
+    assert p.config.rules[0].action == "float"
+    assert p.config.rules[1].action == "center"
+    assert p.config.rules[0].class == "kitty"
+    assert p.config.rules[0].title == "^(a)$$"
+}
+
+test "exec and exec-once fill exec_once" {
+    let p = parse("exec-once = a, b\nexec = c")
+    assert p.errors.len() == 0
+    assert p.config.exec_once.len() == 2
+    assert p.config.exec_once[0] == "a, b"
+    assert p.config.exec_once[1] == "c"
+}
+
+test "unsupported keys and sections load without errors" {
+    let p = parse("monitor = ,preferred,auto,1\nenv = XCURSOR_SIZE,24\nsource = ~/x.conf\nunbind = SUPER, Q\ndecoration {\n  blur {\n    enabled = true\n    size = 3\n  }\n  shadow:range = 4\n  active_opacity = 1.0\n}\nmisc {\n force_default_wallpaper = -1\n}\ngestures:workspace_swipe = false\nxwayland { \n force_zero_scaling = true\n}\ncursor:no_warps = true\ndevice {\n name = x\n bind = broken\n }\ngeneral:allow_tearing = false\ninput {\n kb_layout = us\n kb_variant =\n touchpad {\n natural_scroll = no\n }\n}")
+    assert p.errors.len() == 0
+    assert p.config.binds.len() == 0
+}
+
+test "errors carry the line number and the other lines still load" {
+    let text = "general {\n  gaps_in = x\n  gaps_out = 8\n}\nbind = SUPER, nokey, killactive\nbind = HYPER, a, killactive\nbind = SUPER, a, fly\nbind = SUPER, a\nnonsense\n}\nbezier = a, 1\ngeneral:col.active_border = blue"
+    expect_errors(text, [
+        "line 2: expected a number, got 'x'"
+        "line 5: unknown key 'nokey'"
+        "line 6: unknown modifier 'hyper'"
+        "line 7: unknown dispatcher 'fly'"
+        "line 8: bind needs modifiers, a key and a dispatcher"
+        "line 9: expected key = value"
+        "line 10: there is no section to close"
+        "line 11: bezier needs a name and four numbers"
+        "line 12: bad color 'blue', use rgba(33ccffee)"
+    ])
+    assert parse(text).config.general.gaps_out == 8.0
+}
+
+test "bad values of supported keys" {
+    for line in [
+        "general:gaps_in = -1"
+        "general:gaps_in ="
+        "general:border_size = nan"
+        "general:layout = spiral"
+        "general:resize_on_border = maybe"
+        "general:col.active_border = rgba(33ccff)"
+        "general:col.active_border = 45deg"
+        "general:col.inactive_border = rgb(300,0,0)"
+        "dwindle:force_split = 3"
+        "dwindle:default_split_ratio = 5"
+        "master:mfact = 2"
+        "master:orientation = up"
+        "input:follow_mouse = yes"
+        "bezier = a, 1, 2, 3, x"
+        "animation = windows"
+        "animation = windows, 1"
+        "animation = windows, 1, 0, default"
+        "windowrule = float"
+        "windowrule = , x"
+        "windowrule = float, class:"
+        "bind = SUPER, a, exec"
+        "bind = SUPER, a, movefocus, x"
+        "bindm = SUPER, mouse:272, killactive"
+        "bindm = SUPER, a, movewindow"
+        "exec-once ="
+        "$$bad name = 1"
+        "= 1"
+    ] {
+        let p = parse("\n$line")
+        assert p.errors.len() == 1
+        assert (p.errors.get_cloned(0) ?? "").starts_with("line 2: ")
+    }
+}
+
+test "an unclosed section names its line" {
+    expect_errors("\ngeneral {\n gaps_in = 1", ["line 2: section is not closed"])
+}

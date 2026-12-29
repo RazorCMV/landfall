@@ -1,0 +1,183 @@
+/// Keyword lines: `bind`, `bezier`, `animation` and `windowrule`.
+namespace hm.config
+
+/// `MODS, key, dispatcher[, args]`. Flag `m` is a mouse bind, `e` repeats, `d` adds a description.
+priv fn bind(mut c: Config, flags: str, value: str) fails { Bad } {
+    let f = fields(value)
+    let mouse = flags.contains("m")
+    let at: u64 = if flags.contains("d") && !mouse { 3 } else { 2 }
+    if f.len() <= at { fail Bad { why: "bind needs modifiers, a key and a dispatcher" } }
+    let key = std.text.ascii_lower_str(f[1])
+    if mouse {
+        mouse_bind(mut c, f[0], key, f[at])?
+        return
+    }
+    if is_foreign_key(key) { return }
+    let mods = modifiers(f[0])?
+    let .Some(code) = keycode(key) else { fail Bad { why: "unknown key '${f[1]}'" } }
+    let dispatch = dispatcher(f[at], rest(value, at + 1))?
+    c.binds.push(Bind {
+        mods
+        key: key.clone()
+        keycode: code
+        dispatch
+        repeat: flags.contains("e")
+    })
+}
+
+priv fn mouse_bind(mut c: Config, mods: str, key: str, action: str) fails { Bad } {
+    if !key.starts_with("mouse:") { fail Bad { why: "bindm needs mouse:272 or mouse:273" } }
+    let button: u32 = match key {
+        "mouse:272" => 0
+        "mouse:273" => 1
+        // Other buttons are not supported.
+        _ => { return }
+    }
+    let w = words(std.text.ascii_lower_str(action))
+    let name: str = if w.len() > 0 { w[0].clone() } else { "" }
+    let resize: bool = match name {
+        "movewindow" => false
+        "resizewindow" => true
+        _ => { fail Bad { why: "bindm supports movewindow and resizewindow" } }
+    }
+    c.mouse_binds.push(MouseBind { mods: modifiers(mods)?, button, resize })
+}
+
+/// `name, x1, y1, x2, y2`. A later definition replaces an earlier one.
+priv fn bezier(mut c: Config, value: str) fails { Bad } {
+    let f = fields(value)
+    if f.len() != 5 || f[0].is_empty() { fail Bad { why: "bezier needs a name and four numbers" } }
+    let curve = Bezier {
+        name: f[0].clone()
+        x1: number(f[1])?
+        y1: number(f[2])?
+        x2: number(f[3])?
+        y2: number(f[4])?
+    }
+    for b in mut c.animations.beziers {
+        if b.name == curve.name {
+            b.x1 = curve.x1
+            b.y1 = curve.y1
+            b.x2 = curve.x2
+            b.y2 = curve.y2
+            return
+        }
+    }
+    c.animations.beziers.push(curve)
+}
+
+/// `name, onoff[, speed, curve[, style]]`. Speed and curve are optional when off.
+priv fn animation(mut c: Config, value: str) fails { Bad } {
+    let f = fields(value)
+    if f.len() < 2 || f[0].is_empty() { fail Bad { why: "animation needs a name and 0 or 1" } }
+    let enabled = boolean(f[1])?
+    if enabled && (f.len() < 4 || f[3].is_empty()) {
+        fail Bad { why: "animation needs a speed and a curve" }
+    }
+    let rule = AnimRule { name: f[0].clone(), enabled }
+    if f.len() > 2 && (enabled || !f[2].is_empty()) {
+        rule.speed = number(f[2])?
+        if rule.speed <= 0.0 { fail Bad { why: "animation speed must be above 0" } }
+    }
+    if f.len() > 3 && !f[3].is_empty() { rule.curve = f[3].clone() }
+    rule.style = rest(value, 4)
+    for r in mut c.animations.rules {
+        if r.name == rule.name {
+            r.enabled = rule.enabled
+            r.speed = rule.speed
+            r.curve = rule.curve.clone()
+            r.style = rule.style.clone()
+            return
+        }
+    }
+    c.animations.rules.push(rule)
+}
+
+/// The matcher names Hyprland knows. Only class and title can be honoured.
+priv fn is_matcher(name: str) -> bool {
+    match name {
+        "class" | "title" | "initialclass" | "initialtitle" | "xwayland" | "floating" => true
+        "fullscreen" | "pinned" | "workspace" | "onworkspace" | "focus" | "tag" => true
+        "fullscreenstate" | "group" | "xdgtag" | "content" => true
+        _ => false
+    }
+}
+
+/// A regex may contain commas, so a field without a known prefix belongs to the previous one.
+priv fn matchers(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = value.split(",")
+    for i in 1..parts.len() {
+        let part = parts[i].trim()
+        let starts = i == 1 || part.starts_with("match:")
+        if (try part.find(":")).ok() is .Some(colon) {
+            let head: str = part[0..colon].clone()
+            if is_matcher(std.text.ascii_lower_str(head)) { starts = true }
+        }
+        if starts {
+            out.push(part.clone())
+        } else {
+            let n = out.len() - 1
+            out[n].push(",")
+            out[n].push(parts[i])
+        }
+    }
+    out
+}
+
+/// `action, class:regex, title:regex`, the old `action, regex`, and the newer
+/// `match:class regex, float on`. A rule with a matcher hyprmac cannot check is skipped.
+priv fn window_rule(mut c: Config, value: str) fails { Bad } {
+    if value.contains("match:") {
+        match_rule(mut c, value)?
+        return
+    }
+    let action = fields(value)[0].clone()
+    let m = matchers(value)
+    if action.is_empty() || m.len() == 0 { fail Bad { why: "windowrule needs an action and a match" } }
+    let rule = WindowRule { action: action.clone() }
+    for item in m {
+        let name: str = "class"
+        let regex: str = item.clone()
+        if (try item.find(":")).ok() is .Some(colon) {
+            let prefix: str = item[0..colon].clone()
+            let head = std.text.ascii_lower_str(prefix)
+            if is_matcher(head) {
+                name = head.clone()
+                regex = item[colon + 1..].trim()
+            }
+        }
+        if regex.is_empty() { fail Bad { why: "windowrule match is empty" } }
+        match name {
+            "class" | "initialclass" => { rule.class = regex.clone() }
+            "title" | "initialtitle" => { rule.title = regex.clone() }
+            _ => { return }
+        }
+    }
+    c.rules.push(rule)
+}
+
+priv fn match_rule(mut c: Config, value: str) fails { Bad } {
+    let actions: Vec<str> = []
+    let class: str = ""
+    let title: str = ""
+    for part in fields(value) {
+        if part.starts_with("match:class ") {
+            class = part[12..].trim()
+        } else if part.starts_with("match:title ") {
+            title = part[12..].trim()
+        } else if part.starts_with("match:") {
+            return
+        } else if part.ends_with(" on") {
+            actions.push(part[0..part.len() - 3].trim())
+        } else if !part.is_empty() {
+            actions.push(part.clone())
+        }
+    }
+    if actions.len() == 0 || (class.is_empty() && title.is_empty()) {
+        fail Bad { why: "windowrule needs an action and a match" }
+    }
+    for action in actions {
+        c.rules.push(WindowRule { action: action.clone(), class: class.clone(), title: title.clone() })
+    }
+}

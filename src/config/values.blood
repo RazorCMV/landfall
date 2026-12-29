@@ -1,0 +1,159 @@
+/// Parsers for the value types: booleans, numbers, colors and gradients.
+namespace hm.config
+
+/// Splits on spaces and tabs. Text inside parentheses stays in one piece.
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let depth: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '(' { depth += 1 }
+        if c == ')' && depth > 0 { depth -= 1 }
+        if (c == ' ' || c == '\t') && depth == 0 {
+            if i > start { out.push(s[start..i].clone()) }
+            start = i + 1
+        }
+    }
+    if s.len() > start { out.push(s[start..].clone()) }
+    out
+}
+
+/// Splits on `,` and trims every field.
+priv fn fields(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in s.split(",") {
+        out.push(f.trim())
+    }
+    out
+}
+
+/// Joins the fields from `from` on, restoring the commas inside the last argument.
+priv fn rest(value: str, from: u64) -> str {
+    let at: u64 = 0
+    for i in 0..from {
+        try {
+            at = value.find_from(",", at)? + 1
+        } catch {
+            NotFound => { return "" }
+        }
+    }
+    value[at..].trim()
+}
+
+/// Hyprland accepts `yes, please :)`, so only the first word counts.
+priv fn boolean(s: str) -> bool fails { Bad } {
+    let w = words(s.replace(",", " "))
+    if w.len() > 0 {
+        match std.text.ascii_lower_str(w[0]) {
+            "true" | "yes" | "on" | "1" => { return true }
+            "false" | "no" | "off" | "0" => { return false }
+            _ => {}
+        }
+    }
+    fail Bad { why: "expected true or false, got '$s'" }
+}
+
+priv fn number(s: str) -> f64 fails { Bad } {
+    let ok = !s.is_empty()
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(std.text.is_ascii_digit(c) || c == '.' || c == '-' || c == '+') { ok = false }
+    }
+    if ok {
+        if (try std.num.parse_f64(s)).ok() is .Some(n) { return n }
+    }
+    fail Bad { why: "expected a number, got '$s'" }
+}
+
+priv fn size(s: str) -> f64 fails { Bad } {
+    let n = number(s)?
+    if n < 0.0 { fail Bad { why: "value cannot be negative" } }
+    n
+}
+
+/// CSS-style `gaps_out = 5 10 5 10` keeps the first value.
+priv fn gap(s: str) -> f64 fails { Bad } {
+    let w = words(s.replace(",", " "))
+    if w.len() == 0 || w.len() > 4 { fail Bad { why: "expected a number, got '$s'" } }
+    let first = size(w[0])?
+    for x in w {
+        size(x)?
+    }
+    first
+}
+
+priv fn whole(s: str, max: u32) -> u32 fails { Bad } {
+    let ok = !s.is_empty()
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { ok = false }
+    }
+    if ok {
+        if (try std.num.parse_u32(s)).ok() is .Some(n) && n <= max { return n }
+    }
+    fail Bad { why: "expected a whole number from 0 to $max, got '$s'" }
+}
+
+priv fn hex(s: str, digits: u64) -> u32 fails { Bad } {
+    let ok = s.len() == digits
+    for i in 0..s.len() {
+        if !std.text.is_ascii_hexdigit(s.byte(i)) { ok = false }
+    }
+    if ok {
+        if (try std.num.parse_u64_radix(s, 16)).ok() is .Some(n) { return n.to_u32() }
+    }
+    fail Bad { why: "bad color value '$s'" }
+}
+
+/// The inside of `rgb(...)` or `rgba(...)`: hex digits or decimal channels.
+priv fn channels(inside: str, alpha: bool) -> u32 fails { Bad } {
+    if !inside.contains(",") {
+        if alpha { return hex(inside, 8)? }
+        return (hex(inside, 6)? << 8) | 255
+    }
+    let f = fields(inside)
+    let want: u64 = if alpha { 4 } else { 3 }
+    if f.len() != want { fail Bad { why: "bad color value '$inside'" } }
+    let rgb = (whole(f[0], 255)? << 24) | (whole(f[1], 255)? << 16) | (whole(f[2], 255)? << 8)
+    if !alpha { return rgb | 255 }
+    let a = number(f[3])?
+    if a < 0.0 || a > 1.0 { fail Bad { why: "alpha must be from 0 to 1" } }
+    rgb | (a * 255.0 + 0.5).to_u32()
+}
+
+/// `rgba(RRGGBBAA)`, `rgb(RRGGBB)` or legacy `0xAARRGGBB`, as 0xRRGGBBAA.
+priv fn color(s: str) -> u32 fails { Bad } {
+    let t = std.text.ascii_lower_str(s)
+    if t.starts_with("rgba(") && t.ends_with(")") { return channels(t[5..t.len() - 1].trim(), true)? }
+    if t.starts_with("rgb(") && t.ends_with(")") { return channels(t[4..t.len() - 1].trim(), false)? }
+    if t.starts_with("0x") {
+        let argb = hex(t[2..], 8)?
+        return std.u32.rotate_left(argb, 8)
+    }
+    fail Bad { why: "bad color '$s', use rgba(33ccffee)" }
+}
+
+@derive(Copy)
+priv struct Gradient {
+    first: u32
+    last: u32
+    angle: f64
+}
+
+/// `color [color ...] [Ndeg]`. A single color fills both ends.
+priv fn gradient(s: str) -> Gradient fails { Bad } {
+    let w = words(s)
+    let n = w.len()
+    let angle: f64 = 0.0
+    if n > 0 && w[n - 1].ends_with("deg") {
+        angle = number(w[n - 1][0..w[n - 1].len() - 3])?
+        n -= 1
+    }
+    if n == 0 { fail Bad { why: "expected a color" } }
+    let first = color(w[0])?
+    let last = first
+    for i in 1..n {
+        last = color(w[i])?
+    }
+    Gradient { first, last, angle }
+}

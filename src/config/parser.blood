@@ -1,0 +1,176 @@
+/// Parser for Hyprland's config language. Pure: the shell reads the file and passes the text.
+namespace hm.config
+
+/// What `parse` produced. Each error is `line N: message`.
+pub struct Parsed {
+    config: Config
+    errors: Vec<str>
+}
+
+/// A rejected line. The message is shown to the user.
+priv struct Bad {
+    why: str
+}
+
+/// A `$name = value` definition. `name` has no `$`.
+priv struct Var {
+    name: str
+    value: str
+}
+
+priv struct Section {
+    name: str
+    line: u64
+}
+
+priv struct Parser {
+    config: Config
+    errors: Vec<str>
+    vars: Vec<Var>
+    sections: Vec<Section>
+    /// Binds inside a submap would turn global, so they are skipped.
+    submap: bool
+}
+
+/// Never fails. A bad line is reported and skipped.
+pub fn parse(text: str) -> Parsed {
+    let p = Parser { config: Config {}, errors: [], vars: [], sections: [], submap: false }
+    let number: u64 = 0
+    for raw in text.lines() {
+        number += 1
+        parse_line(mut p, raw, number) catch {
+            Bad { why } => p.errors.push("line $number: $why")
+        }
+    }
+    for s in p.sections {
+        p.errors.push("line ${s.line}: section is not closed")
+    }
+    Parsed { config: p.config.clone(), errors: p.errors.clone() }
+}
+
+priv fn parse_line(mut p: Parser, raw: str, number: u64) fails { Bad } {
+    let line = strip_comment(raw).trim()
+    if line.is_empty() { return }
+    if line == "}" {
+        if p.sections.len() == 0 { fail Bad { why: "there is no section to close" } }
+        p.sections.truncate(p.sections.len() - 1)
+        return
+    }
+    let .Some(eq) = (try line.find("=")).ok() else {
+        if line.ends_with("{") {
+            let name = std.text.ascii_lower_str(line[0..line.len() - 1].trim())
+            p.sections.push(Section { name: name.clone(), line: number })
+        } else if in_known_section(p) {
+            fail Bad { why: "expected key = value" }
+        }
+        return
+    }
+    let key = line[0..eq].trim()
+    let value = expand(line[eq + 1..].trim(), p.vars)
+    if key.starts_with("$") {
+        define(mut p.vars, key[1..].clone(), value)?
+        return
+    }
+    if key.is_empty() { fail Bad { why: "expected a name before =" } }
+    if in_known_section(p) && !key.contains(":") && keyword(mut p, key, value)? { return }
+    let path: str = ""
+    for s in p.sections {
+        path.push(s.name)
+        path.push(":")
+    }
+    path.push(key)
+    setting(mut p.config, path, value)?
+}
+
+/// Sections that may hold keywords such as `bind` and `animation`.
+priv fn in_known_section(p: Parser) -> bool {
+    if p.sections.len() == 0 { return true }
+    if p.sections.len() > 1 { return false }
+    match p.sections[0].name {
+        "general" | "decoration" | "dwindle" | "master" | "input" | "animations" => true
+        _ => false
+    }
+}
+
+/// Returns false when `key` is not a keyword.
+priv fn keyword(mut p: Parser, key: str, value: str) -> bool fails { Bad } {
+    if bind_flags(key) is .Some(flags) {
+        if !p.submap { bind(mut p.config, flags, value)? }
+        return true
+    }
+    match key {
+        "exec" | "exec-once" => {
+            if value.is_empty() { fail Bad { why: "exec needs a command" } }
+            p.config.exec_once.push(value.clone())
+        }
+        "submap" => { p.submap = value != "reset" }
+        "bezier" => bezier(mut p.config, value)?
+        "animation" => animation(mut p.config, value)?
+        "windowrule" | "windowrulev2" => window_rule(mut p.config, value)?
+        _ => { return false }
+    }
+    true
+}
+
+/// `bind`, `binde`, `bindm`, ... The result is the flag letters.
+priv fn bind_flags(key: str) -> Option<str> {
+    if !key.starts_with("bind") { return .None }
+    let flags: str = key[4..]
+    for i in 0..flags.len() {
+        if !"lrcgoenmtisdpu".contains(flags[i..i + 1]) { return .None }
+    }
+    .Some(flags.clone())
+}
+
+/// Hyprland starts a comment at any `#`.
+priv fn strip_comment(line: str) -> str {
+    let at = line.find("#") ?? line.len()
+    line[0..at]
+}
+
+priv fn is_name_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_'
+}
+
+priv fn define(mut vars: Vec<Var>, name: str, value: str) fails { Bad } {
+    let ok = !name.is_empty()
+    for i in 0..name.len() {
+        if !is_name_byte(name.byte(i)) { ok = false }
+    }
+    if !ok { fail Bad { why: "bad variable name" } }
+    for v in mut vars {
+        if v.name == name {
+            v.value = value.clone()
+            return
+        }
+    }
+    vars.push(Var { name: name.clone(), value: value.clone() })
+}
+
+/// Replaces `$name` with its value. The longest defined name wins, as in Hyprland.
+/// Unknown names stay, so shell variables in `exec` lines survive.
+priv fn expand(s: str, vars: Vec<Var>) -> str {
+    if !s.contains("$") { return s.clone() }
+    let out: str = ""
+    let done: u64 = 0
+    for i in 0..s.len() {
+        if i < done || s.byte(i) != '$' { continue }
+        let end = i + 1
+        while end < s.len() && is_name_byte(s.byte(end)) { end += 1 }
+        let best: u64 = 0
+        let found: u64 = 0
+        for k in 0..vars.len() {
+            let n = vars[k].name.len()
+            if n > best && i + 1 + n <= end && s[i + 1..i + 1 + n] == vars[k].name {
+                best = n
+                found = k
+            }
+        }
+        if best == 0 { continue }
+        out.push(s[done..i])
+        out.push(vars[found].value)
+        done = i + 1 + best
+    }
+    out.push(s[done..])
+    out
+}
