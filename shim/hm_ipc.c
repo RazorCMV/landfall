@@ -90,6 +90,12 @@ static int configure(int fd) {
     return fd;
 }
 
+static bool same_user(int fd) {
+    uid_t uid;
+    gid_t gid;
+    return !getpeereid(fd, &uid, &gid) && uid == geteuid();
+}
+
 static uint64_t now_ms(void) {
     return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000000;
 }
@@ -119,7 +125,7 @@ static bool send_all(int fd, const uint8_t *bytes, size_t len, uint64_t deadline
 int64_t hm_ipc_request(const uint8_t *path, size_t path_len, const uint8_t *req, size_t req_len,
                        uint8_t *out, size_t cap) {
     struct sockaddr_un addr;
-    if (!address(&addr, path, path_len)) return -1;
+    if (req_len > REQUEST_LIMIT || !address(&addr, path, path_len)) return -1;
     uint64_t deadline = now_ms() + TIMEOUT_MS;
     int fd = configure(socket(AF_UNIX, SOCK_STREAM, 0));
     if (fd < 0) return -1;
@@ -130,7 +136,7 @@ int64_t hm_ipc_request(const uint8_t *path, size_t path_len, const uint8_t *req,
         socklen_t len = sizeof(err);
         if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) || err) goto done;
     }
-    if (!send_all(fd, req, req_len, deadline) ||
+    if (!same_user(fd) || !send_all(fd, req, req_len, deadline) ||
         !send_all(fd, (const uint8_t *)"\n", 1, deadline)) goto done;
     size_t used = 0;
     while (ready(fd, POLLIN, deadline)) {
@@ -245,9 +251,7 @@ static void on_accept(CFFileDescriptorRef source, CFOptionFlags types, void *inf
     int fd = configure(accept(CFFileDescriptorGetNativeDescriptor(source), NULL, NULL));
     CFFileDescriptorEnableCallBacks(source, kCFFileDescriptorReadCallBack);
     if (fd < 0) return;
-    uid_t uid;
-    gid_t gid;
-    if (getpeereid(fd, &uid, &gid) || uid != geteuid()) {
+    if (!same_user(fd)) {
         close(fd);
         return;
     }
@@ -288,9 +292,12 @@ void hm_ipc_reply(uint32_t id, const uint8_t *buf, size_t len) {
     if (!c) return;
     c->pending = false;
     c->replying = true;
-    free(c->bytes);
-    c->bytes = len ? malloc(len) : NULL;
-    if (!c->bytes) {
+    // Retain the unsent bytes across write callbacks after Blood returns.
+    if (len > REQUEST_LIMIT) {
+        free(c->bytes);
+        c->bytes = malloc(len);
+    }
+    if (!len || !c->bytes) {
         disconnect(c);
         return;
     }
@@ -324,7 +331,11 @@ int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
         close(fd);
         return -1;
     }
-    if (chmod(bound.sun_path, 0600) || listen(fd, CLIENTS)) {
+    if (!S_ISSOCK(identity.st_mode) || identity.st_uid != geteuid()) {
+        close(fd);
+        return -1;
+    }
+    if (fchmodat(AT_FDCWD, bound.sun_path, 0600, AT_SYMLINK_NOFOLLOW) || listen(fd, CLIENTS)) {
         close(fd);
         unlink_same(bound.sun_path, &identity);
         return -1;
