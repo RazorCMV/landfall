@@ -245,12 +245,8 @@ static bool matches_frame(hm_window_info i, hm_frame f) {
     return i.x == f.x && i.y == f.y && i.w == f.w && i.h == f.h;
 }
 
-static void refresh(Window *w, bool written) {
-    hm_window_info old = w->info, now = old;
-    if (!read_info(w, &now)) {
-        w->applied.wid = 0;
-        return;
-    }
+static void publish_info(Window *w, hm_window_info now, bool written) {
+    hm_window_info old = w->info;
     bool moved = now.x != old.x || now.y != old.y;
     bool resized = now.w != old.w || now.h != old.h;
     bool self = written || hm_now_ns() < w->suppress_until;
@@ -285,12 +281,27 @@ static AXError set_value(Window *w, CFStringRef attr, AXValueType type, const vo
     return result;
 }
 
+static bool same_frame(hm_frame a, hm_frame b) {
+    return a.wid == b.wid && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
 static bool changed(Window *w, hm_frame f) {
-    hm_window_info i = w->info;
-    hm_frame last = w->applied;
     // Repeating a clamped request cannot improve its result.
-    if (last.wid && last.x == f.x && last.y == f.y && last.w == f.w && last.h == f.h) return false;
-    return !matches_frame(i, f);
+    return !same_frame(w->applied, f) && !matches_frame(w->info, f);
+}
+
+static bool still_current(Window *w, hm_frame f) {
+    os_unfair_lock_lock(&lock);
+    bool current = !w->app->stopped && same_frame(w->frame, f);
+    os_unfair_lock_unlock(&lock);
+    return current;
+}
+
+static bool center_visible(double x, double y, CGSize size) {
+    CGPoint center = {x + size.width / 2, y + size.height / 2};
+    CGDirectDisplayID display;
+    uint32_t count = 0;
+    return !CGGetDisplaysWithPoint(center, 1, &display, &count) && count;
 }
 
 static void apply(Window *w, hm_frame f) {
@@ -299,23 +310,43 @@ static void apply(Window *w, hm_frame f) {
     bool size = i.w != f.w || i.h != f.h;
     CGPoint p = {f.x, f.y};
     CGSize s = {f.w, f.h};
-    // Shrink before moving toward an edge. Grow after moving into available space.
+    // AppKit can silently refuse to shrink a parked window. Only shrink
+    // before moving if the smaller frame would still be on a display.
     AXError resize = 0, position = 0;
+    bool size_last = size;
     if (size && move && (f.w < i.w || f.h < i.h)) {
         CGSize smaller = {fmin(i.w, f.w), fmin(i.h, f.h)};
-        resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &smaller);
-        size = !CGSizeEqualToSize(smaller, s);
+        if (center_visible(i.x, i.y, smaller)) {
+            resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &smaller);
+            size_last = !CGSizeEqualToSize(smaller, s);
+        }
     }
     if (move) position = set_value(w, kAXPositionAttribute, kAXValueCGPointType, &p);
-    if (size) resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
+    if (size_last) resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
+
+    hm_window_info now = i;
+    bool valid = read_info(w, &now);
+    if (valid && size && !matches_frame(now, f) && center_visible(now.x, now.y, s)) {
+        // Retry a refused size once at the new position. Resizing can also
+        // shift the origin. Publish only the final, possibly clamped frame.
+        if ((now.w != f.w || now.h != f.h) && still_current(w, f)) {
+            resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
+            valid = read_info(w, &now);
+            size_last = true;
+        }
+        if (valid && size_last && (now.x != f.x || now.y != f.y) && still_current(w, f)) {
+            position = set_value(w, kAXPositionAttribute, kAXValueCGPointType, &p);
+            valid = read_info(w, &now);
+        }
+    }
     // AX notifications are asynchronous and carry no origin. Record the actual
     // result, including app size constraints, before processing notifications.
     w->applied = f;
-    if (position || resize) w->applied.wid = 0;
+    if (!valid || position || resize) w->applied.wid = 0;
     // Some clients acknowledge AX before moving, or resize in several steps.
     // Stop filtering at the requested frame or after two AX timeout intervals.
     w->suppress_until = hm_now_ns() + 80 * NSEC_PER_MSEC;
-    refresh(w, true);
+    if (valid) publish_info(w, now, true);
     // AX can time out after accepting a write. Recheck before retrying, and
     // always use the newest target if the caller replaced it in the meantime.
     if ((position == kAXErrorCannotComplete || resize == kAXErrorCannotComplete) && w->retries < 4) {
@@ -653,7 +684,11 @@ static void drain(void *ctx) {
         bool stop = a->stopped;
         os_unfair_lock_unlock(&lock);
         if (stop) break;
-        if (flags & GEOMETRY) refresh(w, false);
+        if (flags & GEOMETRY) {
+            hm_window_info now = w->info;
+            if (read_info(w, &now)) publish_info(w, now, false);
+            else w->applied.wid = 0;
+        }
         if (flags & TITLE) update_title(w);
         if ((flags & FRAME) && changed(w, f)) {
             if (!checked) {
