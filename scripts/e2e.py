@@ -1500,20 +1500,29 @@ def main():
     finally:
         for p in children:
             stop(p)
-    failed = [name for ok, name in results if not ok]
+    with open(WORK / "summary.jsonl", "a") as f:
+        f.write(json.dumps([results, numbers, took, clicked, overlapped]) + "\n")
+    return 1 if not results or any(not ok for ok, _ in results) else 0
+
+
+def summary():
+    """Prints the end of the report for all turns of this run."""
+    path = WORK / "summary.jsonl"
+    turns = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    done, figures, times, clicked_in, shared = (sum((t[i] for t in turns), []) for i in range(5))
+    failed = [name for ok, name in done if not ok]
     print("\nNumbers")
-    for name, text in numbers:
+    for name, text in figures:
         print(f"  {name}: {text}")
-    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    print(f"\n{len(done) - len(failed)} passed, {len(failed)} failed")
     for name in failed:
         print(f"  FAIL  {name}")
-    print(f"  Seconds: {', '.join(took)}")
-    if clicked:
-        print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked)}")
-    if overlapped:
-        print(f"  Overlapped with another live test, so less certain: {', '.join(overlapped)}")
-    return 1 if failed or not results else 0
+    print(f"  Seconds: {', '.join(times)}")
+    if clicked_in:
+        print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked_in)}")
+    if shared:
+        print(f"  Overlapped with another live test, so less certain: {', '.join(shared)}")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(summary() if sys.argv[2:] == ["--summary"] else main())
