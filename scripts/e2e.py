@@ -38,7 +38,7 @@ MAX_LATENCY_FRAMES = 2.0            # median, dispatch to first real change
 MAX_WORST_LATENCY_MS = 100.0
 MAX_IPC_MS = 5.0
 MIN_RATE = 0.8                      # share of refreshes that show a new position
-MAX_GAP_FRAMES = 3.0
+MAX_GAP_FRAMES = 3                  # positions change once per refresh, so gaps are whole frames
 
 CONFIG = """
 general {{
@@ -485,9 +485,10 @@ def report_motion(label, moves):
     with case(f"{label}: at least {MIN_RATE * SCREEN['hz']:.0f} positions/s") as c:
         c.note = f"median {med('rate'):.0f}, lowest {slowest:.0f}"
         need(med("rate") >= MIN_RATE * SCREEN["hz"], c.note)
-    with case(f"{label}: no gap over {MAX_GAP_FRAMES * FRAME_MS:.0f} ms") as c:
-        c.note = f"largest {worst('gap'):.0f} ms"
-        need(worst("gap") <= MAX_GAP_FRAMES * FRAME_MS, c.note)
+    with case(f"{label}: no gap over {MAX_GAP_FRAMES} frames") as c:
+        frames = round(worst("gap") / FRAME_MS)
+        c.note = f"largest {worst('gap'):.0f} ms, {frames} frames"
+        need(frames <= MAX_GAP_FRAMES, c.note)
     with case(f"{label}: never jumps back") as c:
         c.note = f"largest step back {worst('back'):g} pt"
         need(worst("back") <= 1.0, c.note)
@@ -778,7 +779,7 @@ def latency():
                     s.send("swapwindow", d)
                     d = "r" if d == "l" else "l"
                     # A random phase against the display refresh.
-                    time.sleep(0.25 + random.random() * 0.02)
+                    time.sleep(0.15 + random.random() * 0.02)
             first, last, missed = [], [], 0
             for i, t in enumerate(sent):
                 end = sent[i + 1] if i + 1 < len(sent) else t + 10**9
@@ -804,7 +805,7 @@ def run_motion(s, label, steps, subjects):
         for d in steps:
             marks.append(now_ns())
             s.send(*d)
-            time.sleep(ANIM_MS / 1000 + 0.25)
+            time.sleep(ANIM_MS / 1000 + 0.2)
         marks.append(now_ns())
     moves = {}
     with case(f"{label}: every window animates") as c:
