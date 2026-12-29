@@ -2,6 +2,13 @@
 # Runs a command with AeroSpace tiling paused, then turns AeroSpace back on.
 # Usage: scripts/aero-off <command> [args...]
 # Reference-counted, so parallel live tests do not re-enable it under each other.
+# Agent shells often miss Homebrew in PATH, which is where the aerospace CLI lives.
+PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+export PATH
+if pgrep -xq AeroSpace && ! command -v aerospace >/dev/null; then
+    echo "aero-off: AeroSpace is running but its CLI was not found. Not running the test." >&2
+    exit 1
+fi
 dir="${TMPDIR:-/tmp}/hyprmac-aero-off"
 mkdir -p "$dir"
 lock="$dir/lock"
