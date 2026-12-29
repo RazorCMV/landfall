@@ -14,7 +14,8 @@
 //
 // drag, double and key refuse to start (exit 3) unless PID owns the thing under the cursor or has
 // the keyboard. Input meant for a test never reaches an app of the user.
-// Stdout: "down T", "held T", "up T" in CLOCK_UPTIME_RAW nanoseconds.
+// Stdout: "down T", "held T", "up T" in CLOCK_UPTIME_RAW nanoseconds. For key, "down T" is when the
+// key entered the system. Posting it takes about 10 ms before that, which a real keyboard does not.
 #import <AppKit/AppKit.h>
 
 static volatile sig_atomic_t stop;
@@ -73,6 +74,11 @@ static CGPoint cursor(void) {
     return p;
 }
 
+static CGEventRef on_key(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *arrived) {
+    if (type == kCGEventKeyDown && !*(uint64_t *)arrived) *(uint64_t *)arrived = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return e;
+}
+
 static pid_t owner_of(AXUIElementRef e) {
     pid_t pid = 0;
     if (e) {
@@ -111,12 +117,22 @@ int main(int argc, char **argv) {
         } else if (!strcmp(what, "key") && argc >= 4) {
             CGKeyCode code = (CGKeyCode)atoi(argv[3]);
             require(atoi(argv[2]), NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier, "The keyboard");
+            // Head of the HID tap: nothing in the session sees the key earlier.
+            uint64_t arrived = 0;
+            CFMachPortRef tap = CGEventTapCreate(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly,
+                                                 CGEventMaskBit(kCGEventKeyDown), on_key, &arrived);
+            if (!tap) {
+                fputs("Cannot watch the keyboard. Nothing was sent.\n", stderr);
+                return 1;
+            }
+            CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(NULL, tap, 0), kCFRunLoopDefaultMode);
             hold_mods(mods, true);
             // The four modifier events take about 20 ms to pass through the system. A person also
             // holds the modifiers well before the key.
             usleep(80000);
-            mark("down");
             key(code, true, false);
+            for (int i = 0; i < 20 && !arrived; i++) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+            if (arrived) printf("down %llu\n", arrived);
             int repeats = (int)option(argc, argv, "--repeat", 0);
             for (int i = 0; i < repeats && !stop; i++) {
                 usleep(30000);

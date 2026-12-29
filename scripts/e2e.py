@@ -1209,7 +1209,7 @@ F13, F16, F17, F18, F19 = 105, 106, 64, 79, 80
 
 
 def press(s, code, repeat=0, mods=RARE_BITS):
-    """Presses a key while a test window has the keyboard. Returns when it was pressed."""
+    """Presses a key while a test window has the keyboard. Returns when it entered the system."""
     need(s.key(), "no test window has the keyboard, so no key was sent")
     return hminput("key", owner(s, s.key()), code, "--mods", mods, "--repeat", repeat)["down"]
 
@@ -1402,22 +1402,27 @@ def races():
             need_same({w: after[w] for w in home}, home, "the other windows")
             need(s.active() == before == s.key(), f"active {s.active()}, keyboard in {s.key()}, expected {before}")
     with Session(2) as s:
-        with case("hidden: a window opened by a hidden app is not tiled"):
-            s.open(slow=1)
-            app = s.apps[-1]
+        s.open(slow=1)
+        app, mine = s.apps[-1], s.apps[0].wids()
+        shown = lambda: {w["wid"] for w in s.raw() if w["onscreen"]}
+        with case("hidden: the windows of a hidden app give up their tiles"):
             app.proc.send_signal(signal.SIGHUP)
-            time.sleep(0.4)
-            mine = s.apps[0].wids()
-            need_tiled({w: r for w, r in s.settle().items() if w in mine})
+            time.sleep(0.5)
+            rects = s.settle()
+            need(shown() == set(mine), f"on screen are {shown()}, expected {mine}")
+            need_tiled({w: rects[w] for w in mine})
+        with case("hidden: a window opened by a hidden app takes no tile"):
             app.proc.send_signal(signal.SIGUSR1)
-            time.sleep(0.6)
+            time.sleep(0.8)
+            rects = s.settle()
             need(len(app.wids()) == 2, "the hidden app did not open a window")
-            need_tiled({w: r for w, r in s.settle().items() if w in mine})
-        with case("hidden: showing the app again tiles its windows"):
+            need(shown() == set(mine), f"on screen are {shown()}, expected {mine}")
+            need_tiled({w: rects[w] for w in mine})
+        with case("hidden: showing the app again tiles all its windows"):
             app.proc.send_signal(signal.SIGHUP)
-            time.sleep(0.4)
+            time.sleep(0.5)
             after = s.settle()
-            need(len(after) == 4, f"{len(after)} windows")
+            need(shown() == set(after) and len(after) == 4, f"on screen are {shown()} of {sorted(after)}")
             need_tiled(after)
     with Session(1) as s:
         with case("many: 21 windows on one workspace all have a size") as c:

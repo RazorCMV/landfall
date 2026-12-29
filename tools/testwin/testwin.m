@@ -67,9 +67,10 @@ static void open_window(void) {
     w.contentView = v;
     w.delegate = delegate;
     [windows addObject:w];
-    // Ordering a window front would show a hidden app again.
-    if (NSApp.hidden) [w orderWindow:NSWindowBelow relativeTo:0];
-    else [w makeKeyAndOrderFront:nil];
+    // macOS shows a hidden app again as soon as it orders a window front, so hide it once more.
+    BOOL hidden = NSApp.hidden;
+    [w makeKeyAndOrderFront:nil];
+    if (hidden) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp hide:nil]; });
     printf("open %ld %s\n", (long)w.windowNumber, w.title.UTF8String);
 }
 
