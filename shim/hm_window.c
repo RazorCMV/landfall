@@ -204,12 +204,16 @@ static void emit(Window *w, int kind, unsigned arg) {
     hm_event event = {.kind = kind, .wid = i.wid, .pid = i.pid, .a = arg, .t_ns = hm_now_ns(),
                       .x = i.x, .y = i.y, .w = i.w, .h = i.h};
     if (kind == HM_EV_WINDOW_MOVED || kind == HM_EV_WINDOW_RESIZED) hm_post_coalesced(&event);
-    else hm_post(&event);
+    else {
+        if (kind != HM_EV_TITLE_CHANGED) hm_border_stack_dirty();
+        hm_post(&event);
+    }
 }
 
 static void focus_changed(uint32_t wid) {
     if (focused == wid) return;
     focused = wid;
+    hm_border_stack_dirty();
     hm_post(&(hm_event){.kind = HM_EV_WINDOW_FOCUSED, .wid = wid, .t_ns = hm_now_ns()});
 }
 
@@ -401,6 +405,7 @@ static void observe(AXObserverRef observer, AXUIElementRef ax, CFStringRef name,
         dispatch_async_f(a->queue, event, window_notice);
     } else if (CFEqual(name, kAXFocusedWindowChangedNotification) ||
                CFEqual(name, kAXMainWindowChangedNotification)) {
+        hm_border_stack_dirty();
         dispatch_source_merge_data(a->work, SCAN);
     } else {
         os_unfair_lock_lock(&lock);
@@ -633,6 +638,7 @@ static void actions(Window *w, unsigned flags) {
     }
     if (flags & MAKE_KEY) focus_window(w);
     else if (flags & RAISE) raise_only(w);
+    if (flags & (MAKE_KEY | RAISE)) hm_border_stack_dirty();
 }
 
 static void drain(void *ctx) {
@@ -797,6 +803,7 @@ extern id NSApplicationDidChangeScreenParametersNotification;
 static void notification(id self, SEL cmd, id note) {
     (void)self; (void)cmd;
     id name = get(id, note, "name");
+    hm_border_stack_dirty();
     if (CFEqual(name, NSWorkspaceActiveSpaceDidChangeNotification)) {
         for (App *a = apps; a; a = a->next) dispatch_source_merge_data(a->work, SCAN);
         return;

@@ -11,6 +11,8 @@ void hm_post_coalesced(const hm_event *ev);
 
 // Thread-safe. Reports the actual frame after an AX write or external change.
 void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h);
+// Thread-safe. Coalesces changes to window order and visibility.
+void hm_border_stack_dirty(void);
 
 // Module hooks called by hm_init / hm_shutdown on the main thread. Each returns 0 on success.
 int32_t hm_window_start(void);
