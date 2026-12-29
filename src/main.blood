@@ -7,6 +7,8 @@ priv const VERSION: str = "hyprmac 0.1.0"
 priv const IPC_CAP: u64 = 1_048_576
 /// Longer than any animation.
 priv const EXIT_SETTLE_NS: u64 = 60_000_000_000
+/// Two reports of the same frame closer than this are one change.
+priv const ADJUST_REPEAT_NS: u64 = 100_000_000
 /// Same limit as the shim keeps per request.
 priv const IPC_REQUEST_CAP: u64 = 65_536
 
@@ -38,6 +40,11 @@ priv struct Shell {
     lead_ns: u64 = 0
     /// The frame clock just stopped. The statistics are told after the last frame is recorded.
     went_idle: bool = false
+    /// The last self-made frame change passed to the core. macOS reports one change as a
+    /// move and a resize with the same rect, and the second report must not be acted on.
+    adj_wid: u32 = 0
+    adj_rect: Rect = Rect {}
+    adj_ns: u64 = 0
     held: hm.platform.RawEvent = hm.platform.RawEvent {}
 }
 
@@ -401,10 +408,16 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         } else if k == hm.platform.EV_WINDOW_MOVED || k == hm.platform.EV_WINDOW_RESIZED {
             // No button is down, so this is not a drag: the window changed its own frame.
             let r = Rect { x: raw.x, y: raw.y, w: raw.w, h: raw.h }
-            // A parked window is clamped by macOS on its way to the corner. Adopting that
-            // report would cancel its slide and leave it on screen.
-            if hm.wm.rect(sh.st, raw.wid) is .Some(_) { sh.eng.sync(raw.wid, r) }
-            dispatch(mut sh, .WindowAdjusted { wid: raw.wid, rect: r }, now)
+            let repeat = raw.wid == sh.adj_wid && r == sh.adj_rect && now - sh.adj_ns < ADJUST_REPEAT_NS
+            if !repeat {
+                sh.adj_wid = raw.wid
+                sh.adj_rect = r
+                sh.adj_ns = now
+                // A parked window is clamped by macOS on its way to the corner. Adopting that
+                // report would cancel its slide and leave it on screen.
+                if hm.wm.rect(sh.st, raw.wid) is .Some(_) { sh.eng.sync(raw.wid, r) }
+                dispatch(mut sh, .WindowAdjusted { wid: raw.wid, rect: r }, now)
+            }
         } else {
             if k == hm.platform.EV_WINDOW_DESTROYED {
                 sh.eng.forget(raw.wid)
