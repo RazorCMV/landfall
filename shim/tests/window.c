@@ -3,6 +3,9 @@
 #include "hm_internal.h"
 #include <ApplicationServices/ApplicationServices.h>
 #include <objc/message.h>
+#include <dispatch/dispatch.h>
+#include <pthread.h>
+#include <string.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,7 +17,7 @@
 
 extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *);
 static uint32_t ids[4];
-static int created, echoes;
+static int events[HM_EV_NATIVE_FULLSCREEN + 1];
 
 static pid_t child;
 static AXUIElementRef app, windows[4];
@@ -23,6 +26,13 @@ static void cleanup(void) {
     if (child > 0) {
         kill(child, SIGKILL);
         waitpid(child, NULL, 0);
+        child = 0;
+        for (int i = 0; i < 4; i++) {
+            if (windows[i]) CFRelease(windows[i]);
+            windows[i] = NULL;
+        }
+        if (app) CFRelease(app);
+        app = NULL;
     }
 }
 
@@ -33,7 +43,23 @@ static void require(int ok, const char *what) {
     }
 }
 
+static void rename_window(void *window) {
+    send1(void, window, "setTitle:", CFStringRef, CFSTR("hyprmac updated"));
+}
+
+static void parent_gone(void *unused) {
+    (void)unused;
+    _exit(0);
+}
+
 static void fixture(void) {
+    dispatch_source_t parent = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, getppid(),
+                                                       DISPATCH_PROC_EXIT, dispatch_get_main_queue());
+    dispatch_source_set_event_handler_f(parent, parent_gone);
+    dispatch_resume(parent);
+    signal(SIGUSR1, SIG_IGN);
+    dispatch_source_t rename = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0,
+                                                      dispatch_get_main_queue());
     send0(id, objc_getClass("NSAutoreleasePool"), "new");
     id nsapp = send0(id, objc_getClass("NSApplication"), "sharedApplication");
     send1(BOOL, nsapp, "setActivationPolicy:", long, 0);
@@ -44,6 +70,11 @@ static void fixture(void) {
             CGRectMake(60 + i * 170, 110, 160, 100), 15, 2, NO);
         send1(void, w, "setTitle:", CFStringRef, CFSTR("hyprmac test"));
         send1(void, w, "orderFront:", id, nil);
+        if (i == 0) {
+            dispatch_set_context(rename, w);
+            dispatch_source_set_event_handler_f(rename, rename_window);
+            dispatch_resume(rename);
+        }
     }
     send0(void, nsapp, "run");
 }
@@ -52,7 +83,7 @@ static void launch(char *path) {
     char *args[] = {path, "fixture", NULL};
     extern char **environ;
     require(posix_spawn(&child, path, NULL, NULL, args, environ) == 0, "spawn");
-    atexit(cleanup);
+
     app = AXUIElementCreateApplication(child);
     AXUIElementSetMessagingTimeout(app, .1);
     for (int i = 0; i < 100; i++) {
@@ -62,6 +93,7 @@ static void launch(char *path) {
             for (int j = 0; j < 4; j++)
                 windows[j] = CFRetain(CFArrayGetValueAtIndex(list, j));
             CFRelease(list);
+            for (int j = 0; j < 4; j++) require(!_AXUIElementGetWindow(windows[j], &ids[j]), "window id");
             return;
         }
         if (list) CFRelease(list);
@@ -99,40 +131,199 @@ static void offscreen(void) {
     }
 }
 
+static void record(hm_event e) {
+    if (e.kind == HM_EV_FRAME || e.kind == HM_EV_QUIT) events[e.kind]++;
+    for (int i = 0; i < 4; i++)
+        if (e.wid == ids[i]) events[e.kind]++;
+}
+
 static void pump(int ms) {
     uint64_t until = hm_now_ns() + ms * 1000000ull;
     hm_event e;
-    while (hm_now_ns() < until) {
-        if (!hm_next_event(&e, 1)) continue;
+    do {
+        if (hm_next_event(&e, ms ? 1 : 0)) record(e);
+    } while (hm_now_ns() < until);
+}
+
+static void await_count(int kind, int count, const char *what) {
+    uint64_t until = hm_now_ns() + 2500000000ull;
+    while (events[kind] < count && hm_now_ns() < until) pump(5);
+    require(events[kind] == count, what);
+}
+
+static int compare(const void *x, const void *y) {
+    uint64_t a = *(const uint64_t *)x, b = *(const uint64_t *)y;
+    return (a > b) - (a < b);
+}
+
+enum { SAMPLES = 100 };
+static void stats(const char *name, uint64_t *samples) {
+    qsort(samples, SAMPLES, sizeof *samples, compare);
+    printf("%s p50 %.1f us p95 %.1f us max %.1f us\n", name,
+           samples[50] / 1e3, samples[95] / 1e3, samples[99] / 1e3);
+}
+
+static void *producer(void *unused) {
+    (void)unused;
+    for (int i = 0; i < SAMPLES; i++) {
+        usleep(3000);
+        hm_post(&(hm_event){.kind = HM_EV_HOTKEY, .a = i, .t_ns = hm_now_ns()});
+    }
+    return NULL;
+}
+
+static void queue_test(void) {
+    hm_event e;
+    for (unsigned i = 0; i < 1024; i++) {
+        hm_post_coalesced(&(hm_event){.kind = HM_EV_MOUSE_DRAG, .wid = i % 2, .a = i});
+        hm_post(&(hm_event){.kind = HM_EV_HOTKEY, .a = i});
+    }
+    for (unsigned i = 0; i < 1024; i++) {
+        if (i < 2) require(hm_next_event(&e, 0) && e.wid == i && e.a == i + 1022, "coalescing");
+        require(hm_next_event(&e, 0) && e.kind == HM_EV_HOTKEY && e.a == i, "FIFO");
+    }
+    require(!hm_next_event(&e, 1), "queue empty");
+    pthread_t thread;
+    uint64_t latency[SAMPLES];
+    require(!pthread_create(&thread, NULL, producer, NULL), "producer");
+    for (int i = 0; i < SAMPLES; i++) {
+        int ok = hm_next_event(&e, 500);
+        latency[i] = hm_now_ns() - e.t_ns;
+        require(ok && e.kind == HM_EV_HOTKEY && e.a == (unsigned)i, "wake");
+    }
+    pthread_join(thread, NULL);
+    stats("post -> next_event", latency);
+}
+
+static void latency_test(hm_frame f) {
+    uint64_t latency[SAMPLES];
+    for (int i = 0; i < SAMPLES; i++) {
+        f.x = 110 + i;
+        uint64_t start = hm_now_ns();
+        hm_set_frames(&f, 1);
+        while (position(windows[0]).x != f.x)
+            require(hm_now_ns() - start < 500000000, "AX move timeout");
+        latency[i] = hm_now_ns() - start;
+        pump(1);
+    }
+    stats("set_frames -> AXPosition", latency);
+}
+
+// Count only full four-window batches read back through AX, including size.
+static bool matches(int i, hm_frame f) {
+    if (position(windows[i]).x != f.x) return false;
+    AXValueRef value = NULL;
+    CGSize s;
+    require(!AXUIElementCopyAttributeValue(windows[i], kAXSizeAttribute, (CFTypeRef *)&value), "AXSize");
+    require(AXValueGetValue(value, kAXValueCGSizeType, &s), "CGSize");
+    CFRelease(value);
+    return s.width == f.w && s.height == f.h && position(windows[i]).y == f.y;
+}
+
+static void animation_test(void) {
+    hm_frame frames[4];
+    int applied = 0;
+    uint64_t start = hm_now_ns(), last = start, worst = 0;
+    for (int frame = 0; frame < 180; frame++) {
+        uint64_t deadline = start + (frame + 1) * 1000000000ull / 60;
+        int d = frame % 60;
+        if (d > 30) d = 60 - d;
         for (int i = 0; i < 4; i++) {
-            if (e.wid != ids[i]) continue;
-            if (e.kind == HM_EV_WINDOW_CREATED) created++;
-            if (e.kind == HM_EV_WINDOW_MOVED || e.kind == HM_EV_WINDOW_RESIZED) echoes++;
-            printf("event %d window %u %.0f %.0f %.0f %.0f\n", e.kind, e.wid, e.x, e.y, e.w, e.h);
+            frames[i] = (hm_frame){.wid = ids[i], .x = 80 + i*230 + d, .y = 180 + d,
+                                   .w = 180 + d, .h = 150 + d};
+        }
+        hm_set_frames(frames, 4);
+        int verified = 0;
+        while (hm_now_ns() < deadline) {
+            pump(0);
+            if (verified < 4 && matches(verified, frames[verified]) && ++verified == 4) {
+                uint64_t now = hm_now_ns();
+                if (now - last > worst) worst = now - last;
+                last = now;
+                applied++;
+            }
+            if (verified == 4) {
+                uint64_t now = hm_now_ns();
+                if (deadline > now + 1000000) usleep((deadline - now - 500000) / 1000);
+            }
         }
     }
+    printf("4 windows @ 60 Hz: %d/180 batches, %.2f fps, worst gap %.3f ms\n",
+           applied, applied * 1e9 / (hm_now_ns() - start), worst / 1e6);
+    require(applied > 0, "animation");
 }
 
 int main(int argc, char **argv) {
     if (argc > 1) { fixture(); return 0; }
+    setbuf(stdout, NULL);
     require(AXIsProcessTrusted(), "Accessibility permission");
+    queue_test();
+    atexit(cleanup);
     launch(argv[0]);
     offscreen();
-    for (int i = 0; i < 4; i++) require(!_AXUIElementGetWindow(windows[i], &ids[i]), "window id");
     require(!hm_init(), "init");
-    pump(1000);
-    require(created == 4, "initial discovery");
+    await_count(HM_EV_WINDOW_CREATED, 4, "initial discovery");
+    hm_monitor displays[16];
+    require(hm_monitors(displays, 16) > 0, "monitors");
+    hm_monitor m = displays[0];
+    printf("visible %.0f %.0f %.0f %.0f scale %.1f %.0f Hz\n", m.vx, m.vy, m.vw, m.vh, m.scale, m.hz);
+    hm_frame_clock(1);
+    pump(500);
+    hm_frame_clock(0);
+    int ticks = events[HM_EV_FRAME];
+    printf("display ticks in 500 ms: %d\n", ticks);
+    pump(50);
+    require(ticks && ticks == events[HM_EV_FRAME], "display clock on/off");
     hm_window_info info;
     require(hm_window_info_get(ids[0], &info), "cache");
+    uint8_t title[64];
+    require(hm_window_title(ids[0], title, sizeof title) == strlen("hyprmac test") &&
+            !memcmp(title, "hyprmac test", strlen("hyprmac test")), "title");
     hm_frame f = {.wid = ids[0], .x = 100, .y = 150, .w = info.w + 40, .h = info.h + 30};
     hm_set_frames(&f, 1);
+    pump(100);
+    require(matches(0, f), "move and resize");
+    latency_test(f);
+    animation_test();
+    pump(150);
+    printf("echoes: %d moved, %d resized\n", events[HM_EV_WINDOW_MOVED], events[HM_EV_WINDOW_RESIZED]);
+    require(!events[HM_EV_WINDOW_MOVED] && !events[HM_EV_WINDOW_RESIZED], "move or resize echoed");
+    CGPoint p = {140, 150};
+    AXValueRef v = AXValueCreate(kAXValueCGPointType, &p);
+    require(!AXUIElementSetAttributeValue(windows[0], kAXPositionAttribute, v), "external move");
+    CFRelease(v);
+    pump(150);
+    require(events[HM_EV_WINDOW_MOVED] == 1, "external move event");
+    hm_focus_window(ids[1]);
     pump(200);
-    CGPoint after = position(windows[0]);
-    require(after.x == f.x && after.y == f.y, "move");
-    require(!echoes, "move echoed");
+    AXUIElementRef focused = NULL;
+    require(!AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&focused), "focus");
+    require(CFEqual(focused, windows[1]), "focused window");
+    CFRelease(focused);
+    hm_minimize_window(ids[1], 1);
+    await_count(HM_EV_WINDOW_MINIMIZED, 1, "minimize");
+    hm_minimize_window(ids[1], 0);
+    await_count(HM_EV_WINDOW_DEMINIMIZED, 1, "restore");
+    hm_close_window(ids[1]);
+    await_count(HM_EV_WINDOW_DESTROYED, 1, "close");
+    kill(child, SIGUSR1);
+    await_count(HM_EV_TITLE_CHANGED, 1, "title changed");
+    kill(getpid(), SIGTERM);
+    pump(30);
+    require(events[HM_EV_QUIT], "quit");
     f.x += 50;
     hm_set_frames(&f, 1);
     hm_shutdown();
-    require(position(windows[0]).x == f.x, "shutdown flush");
+    require(matches(0, f), "shutdown flush");
+    cleanup();
+    memset(events, 0, sizeof events);
+    require(!hm_init(), "reinit");
+    pump(100);
+    launch(argv[0]);
+    await_count(HM_EV_WINDOW_CREATED, 4, "launch discovery");
+    cleanup();
+    await_count(HM_EV_WINDOW_DESTROYED, 4, "termination");
+    hm_shutdown();
+    puts("PASS");
     return 0;
 }

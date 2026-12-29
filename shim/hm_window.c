@@ -1,6 +1,8 @@
 #include "hm_internal.h"
 #include <ApplicationServices/ApplicationServices.h>
 #include <dispatch/dispatch.h>
+#include <dlfcn.h>
+#include <string.h>
 #include <objc/message.h>
 #include <os/lock.h>
 #include <stdlib.h>
@@ -111,6 +113,20 @@ void hm_set_frames(const hm_frame *frames, size_t n) {
     }
     os_unfair_lock_unlock(&lock);
 }
+
+static void command(uint32_t wid, unsigned action) {
+    os_unfair_lock_lock(&lock);
+    Window *w = lookup(wid);
+    if (w) {
+        if (action & (MINIMIZE | RESTORE)) w->pending &= ~(MINIMIZE | RESTORE);
+        request(w, action);
+    }
+    os_unfair_lock_unlock(&lock);
+}
+
+void hm_focus_window(uint32_t wid) { command(wid, RAISE); }
+void hm_close_window(uint32_t wid) { command(wid, CLOSE); }
+void hm_minimize_window(uint32_t wid, int32_t on) { command(wid, on ? MINIMIZE : RESTORE); }
 
 static CFTypeRef copy_attr(AXUIElementRef ax, CFStringRef name) {
     CFTypeRef value = NULL;
@@ -283,6 +299,8 @@ static uint32_t discover(App *a, AXUIElementRef ax) {
     if (settable(ax, kAXPositionAttribute)) w->info.flags |= HM_WIN_MOVABLE;
     w->title = copy_attr(ax, kAXTitleAttribute);
     watch(a, ax, kAXTitleChangedNotification);
+    watch(a, ax, kAXWindowMiniaturizedNotification);
+    watch(a, ax, kAXWindowDeminiaturizedNotification);
     os_unfair_lock_lock(&lock);
     w->next = a->windows;
     a->windows = w;
@@ -343,6 +361,53 @@ static void retry_scan(void *ctx) {
     dispatch_source_merge_data(a->work, SCAN);
 }
 
+static OSStatus (*front_process)(ProcessSerialNumber *, uint32_t, uint32_t);
+static OSStatus (*post_record)(ProcessSerialNumber *, const void *);
+
+static void raise_window(Window *w) {
+    ProcessSerialNumber psn;
+    uint32_t wid = w->info.wid;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    bool single = front_process && post_record && !GetProcessForPID(w->info.pid, &psn)
+                  && !front_process(&psn, wid, 0x200);
+#pragma clang diagnostic pop
+    if (single) {
+        // SkyLight's targeted key-window event pair keeps sibling windows behind.
+        // Use off-screen coordinates so an event tap cannot mistake it for a click.
+        uint8_t record[248] = {[4] = 248, [58] = 16};
+        double outside = -1000000;
+        for (int i = 0; i < 4; i++) memcpy(record + 16 + 8*i, &outside, sizeof outside);
+        memcpy(record + 60, &wid, sizeof wid);
+        for (int type = 1; type <= 2; type++) {
+            record[8] = type;
+            if (post_record(&psn, record)) single = false;
+        }
+    }
+    if (!single)
+        AXUIElementSetAttributeValue(w->app->ax, kAXFrontmostAttribute, kCFBooleanTrue);
+    AXUIElementSetAttributeValue(w->ax, kAXMainAttribute, kCFBooleanTrue);
+    AXUIElementPerformAction(w->ax, kAXRaiseAction);
+}
+
+static void actions(Window *w, unsigned flags) {
+    if (flags & CLOSE) {
+        AXUIElementRef button = copy_attr(w->ax, kAXCloseButtonAttribute);
+        if (button) {
+            AXUIElementPerformAction(button, kAXPressAction);
+            CFRelease(button);
+        }
+        return;
+    }
+    if (flags & (MINIMIZE | RESTORE)) {
+        bool minimize = flags & MINIMIZE;
+        if (minimize != !!(w->info.flags & HM_WIN_MINIMIZED))
+            AXUIElementSetAttributeValue(w->ax, kAXMinimizedAttribute,
+                                         minimize ? kCFBooleanTrue : kCFBooleanFalse);
+    }
+    if (flags & RAISE) raise_window(w);
+}
+
 static void drain(void *ctx) {
     App *a = ctx;
     bool checked = false, enhanced = false;
@@ -371,6 +436,7 @@ static void drain(void *ctx) {
             }
             apply(w, f);
         }
+        if (flags & (CLOSE | RAISE | MINIMIZE | RESTORE)) actions(w, flags);
     }
     if (enhanced) AXUIElementSetAttributeValue(a->ax, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
 }
@@ -512,6 +578,8 @@ static void subscribe(id center, id name) {
 }
 
 int32_t hm_window_start(void) {
+    front_process = dlsym(RTLD_DEFAULT, "_SLPSSetFrontProcessWithOptions");
+    post_record = dlsym(RTLD_DEFAULT, "SLPSPostEventRecordTo");
     AXUIElementRef system = AXUIElementCreateSystemWide();
     AXUIElementSetMessagingTimeout(system, .04f);
     CFRelease(system);
@@ -553,4 +621,41 @@ void hm_window_stop(void) {
     while (apps) untrack(apps, false);
     focused = active = 0;
     objc_autoreleasePoolPop(pool);
+}
+
+static CGRect screen_rect(id screen, const char *name) {
+#ifdef __x86_64__
+    CGRect r;
+    ((void (*)(CGRect *, id, SEL))objc_msgSend_stret)(&r, screen, sel_registerName(name));
+    return r;
+#else
+    return get(CGRect, screen, name);
+#endif
+}
+
+uint64_t hm_monitors(hm_monitor *out, size_t cap) {
+    void *pool = objc_autoreleasePoolPush();
+    CFArrayRef screens = get(CFArrayRef, objc_getClass("NSScreen"), "screens");
+    size_t n = CFArrayGetCount(screens);
+    if (n > cap) n = cap;
+    CGDirectDisplayID main = CGMainDisplayID();
+    for (size_t i = 0; i < n; ++i) {
+        id screen = (id)CFArrayGetValueAtIndex(screens, i);
+        id desc = get(id, screen, "deviceDescription");
+        id number = call(id, desc, "objectForKey:", CFStringRef, CFSTR("NSScreenNumber"));
+        uint32_t display = get(uint32_t, number, "unsignedIntValue");
+        CGRect bounds = CGDisplayBounds(display);
+        CGRect full = screen_rect(screen, "frame"), visible = screen_rect(screen, "visibleFrame");
+        double hz = get(long, screen, "maximumFramesPerSecond");
+        out[i] = (hm_monitor){
+            .id = display, .is_main = display == main,
+            .x = bounds.origin.x, .y = bounds.origin.y, .w = bounds.size.width, .h = bounds.size.height,
+            .vx = bounds.origin.x + CGRectGetMinX(visible) - CGRectGetMinX(full),
+            .vy = bounds.origin.y + CGRectGetMaxY(full) - CGRectGetMaxY(visible),
+            .vw = visible.size.width, .vh = visible.size.height,
+            .scale = get(double, screen, "backingScaleFactor"), .hz = hz > 0 ? hz : 60
+        };
+    }
+    objc_autoreleasePoolPop(pool);
+    return n;
 }
