@@ -2,7 +2,11 @@
 
 hyprmac is a Hyprland-style dynamic tiling window manager for macOS. It is written in Blood with a thin C shim.
 
-In use, new windows tile themselves in a dwindle or master layout. You move focus, windows and workspaces with the keyboard or the mouse. A gradient border marks the focused window.
+In use, new windows tile themselves in a dwindle or master layout. You move focus, windows and workspaces with the keyboard or the mouse. Every visible window has a border. The focused one has a gradient.
+
+## Speed
+
+<!-- measured numbers go here -->
 
 ## Requirements
 
@@ -21,9 +25,15 @@ hyprmac           # runs in the foreground
 
 The link points into this checkout, so keep the checkout in place.
 
-Stop hyprmac with `hyprmac kill` from another terminal, Ctrl-C, or Option+Shift+E. Windows parked on hidden workspaces come back on exit.
+Only one hyprmac can run. A second one exits with an error.
 
-To try it on a few apps only, set `HYPRMAC_ONLY` to a comma-separated list of app names or bundle ids. Other windows are left alone.
+Stop it with `hyprmac kill`, the `exit` dispatcher (Option+Shift+E), Ctrl+C, or by closing its terminal. Windows parked on hidden workspaces come back first.
+
+## Try it safely
+
+`HYPRMAC_DRY=1` watches and decides but never touches a window, a key or the mouse. Run `hyprmac clients` in another terminal to see what it would manage.
+
+`HYPRMAC_ONLY` limits hyprmac to some apps. It takes a comma-separated list of app names, bundle ids or `pid:N`. Other windows are left alone.
 
 ```sh
 HYPRMAC_ONLY=Terminal,com.apple.TextEdit hyprmac
@@ -50,14 +60,24 @@ The main modifier is Option. Command is left for app shortcuts. A bound key no l
 | Option+Shift+1 to 0 | Move window to workspace 1 to 10 |
 | Option+left drag | Move window |
 | Option+right drag | Resize window |
+| Option+S | Show or hide the `magic` scratchpad |
+| Option+Shift+S | Move window to the `magic` scratchpad |
 | Option+Shift+R | Reload the config |
 | Option+Shift+E | Exit hyprmac |
 
 System Settings and Calculator float by default.
 
+## Windows and the mouse
+
+- Dragging a tiled window by its title bar onto another tile swaps the two on release.
+- Dragging the edge of a tiled window resizes the split on release.
+- A tiled window that resizes itself, for example with the zoom button, is put back on its tile. If the app insists on its size, hyprmac leaves it.
+- A special workspace is a scratchpad that opens on top of the current workspace.
+- On an empty workspace no window has the keyboard.
+
 ## Configuration
 
-The file is `~/.config/hyprmac/hyprmac.conf`. The first run writes the default config there. Set `HYPRMAC_CONFIG` to use another path.
+The file is `~/.config/hyprmac/hyprmac.conf`. The first run writes the default config there.
 
 The syntax is that of `hyprland.conf`.
 
@@ -69,6 +89,7 @@ general {
     gaps_out = 10
     border_size = 2
     col.active_border = rgba(33ccffee) rgba(00ff99ee) 45deg
+    col.inactive_border = rgba(595959aa)
     layout = dwindle        # or master
 }
 
@@ -94,12 +115,14 @@ exec-once = open -a TextEdit
 - `class` matches the bundle id or the app name. Window rules can match `class` and `title` only.
 - The rule action `unmanaged` is a hyprmac addition. It leaves a window alone.
 - `live_resize = false` gives a window its new size at once. Only its position is animated.
-- The `dwindle`, `master` and `decoration` sections are read too. `rounding` shapes the focus border only.
-- Settings that hyprmac does not support are ignored without an error. This includes `monitor`, `env`, `source`, `resize_on_border` and `col.inactive_border`.
+- The `dwindle`, `master` and `decoration` sections are read too. `rounding` shapes the border ring only.
+- Settings that hyprmac does not support are ignored without an error. This includes `monitor`, `env`, `source` and `resize_on_border`.
 - Binds for media keys, the scroll wheel and switches are skipped. So are binds inside a `submap`.
 - Lines that cannot be parsed are reported with their line number and skipped.
 
 Apply changes with `hyprmac reload`.
+
+`HYPRMAC_CONFIG` sets another config path. `HYPRMAC_SOCKET` sets another socket path for both the daemon and the commands. Keep it short, because macOS limits it to about 100 bytes.
 
 ## Command line
 
@@ -110,24 +133,32 @@ Apply changes with `hyprmac reload`.
 | `dispatch <name> [args]` | Run a dispatcher |
 | `clients`, `workspaces`, `monitors` | List them |
 | `activewindow`, `activeworkspace` | Show the current one |
+| `binds` | List key and mouse binds |
+| `getoption <name>` | Show a config value |
+| `keyword <name> <value>` | Change a value until the next reload |
 | `reload` | Read the config again |
 | `kill` | Stop hyprmac |
 | `stats`, `stats reset` | Show or clear timing statistics |
 | `version` | Show the version |
+| `--batch "a ; b"` | Run several requests |
 
 Add `-j` for JSON output from queries and `stats`.
 
 ```sh
 hyprmac dispatch workspace 3
-hyprmac dispatch movefocus l
-hyprmac -j clients
-hyprmac dispatch setlayout master
+hyprmac dispatch movetoworkspace special:notes
+hyprmac dispatch focuswindow class:TextEdit
+hyprmac keyword general:gaps_in 8
+hyprmac --batch "dispatch workspace 2 ; dispatch togglefloating"
 ```
+
+`focuswindow` takes `class:REGEX`, `title:REGEX` or `address:0xHEX`.
 
 ## Differences from Hyprland on Linux
 
 - hyprmac is not a compositor. It moves other apps' windows through the Accessibility API.
 - Hidden workspaces are parked in a bottom corner of the screen. A small sliver stays visible because macOS does not allow a window fully off-screen.
+- Borders are separate overlay windows drawn around each app window.
 - App windows get no blur, opacity, shadows or rounding from hyprmac.
 - Native macOS Spaces are not used.
 - An animation that resizes a slow app on every frame can stutter. Set `live_resize = false` for that.
@@ -140,6 +171,6 @@ blood check      # type check
 scripts/e2e.sh   # live test on this Mac
 ```
 
-`e2e.sh` opens its own test windows and needs Python 3. It pauses AeroSpace while it runs.
+`e2e.sh` runs the live suite with its own test windows and needs Python 3. It pauses AeroSpace through `scripts/aero-off` while it runs. `tools/` holds its helpers, such as `testwin` and `winpos`.
 
 The pure core is in `src/wm`, `src/layout`, `src/anim`, `src/config` and `src/ipc`. The shell is `src/main.blood`, `src/platform` and `shim/`. See [AGENTS.md](AGENTS.md) for the rest.
