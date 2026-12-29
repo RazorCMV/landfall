@@ -75,7 +75,11 @@ static Window *lookup(uint32_t wid) {
 int32_t hm_window_info_get(uint32_t wid, hm_window_info *out) {
     os_unfair_lock_lock(&lock);
     Window *w = lookup(wid);
-    if (w) *out = w->info;
+    if (w) {
+        *out = w->info;
+        // The app can hide between queuing CREATED and the core reading it.
+        if (w->app->hidden) out->flags |= HM_WIN_HIDDEN;
+    }
     os_unfair_lock_unlock(&lock);
     return w != NULL;
 }
@@ -1057,8 +1061,11 @@ int32_t hm_window_start(void) {
     CGDisplayRegisterReconfigurationCallback(reconfigured, NULL);
     activate(get(id, ws, "frontmostApplication"));
     CFArrayRef running = get(CFArrayRef, ws, "runningApplications");
-    for (CFIndex i = 0; i < CFArrayGetCount(running); ++i)
-        track((id)CFArrayGetValueAtIndex(running, i));
+    for (CFIndex i = 0; i < CFArrayGetCount(running); ++i) {
+        App *a = track((id)CFArrayGetValueAtIndex(running, i));
+        if (a && a->hidden)
+            hm_post(&(hm_event){.kind = HM_EV_APP_HIDDEN, .pid = a->pid, .t_ns = hm_now_ns()});
+    }
     return 0;
 }
 

@@ -717,12 +717,14 @@ int main(int argc, char **argv) {
     await_count(HM_EV_WINDOW_DESTROYED, 1, "close");
     require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanTrue), "hide");
     await_count(HM_EV_APP_HIDDEN, 1, "hide event");
+    require(hm_window_info_get(ids[0], &info) && (info.flags & HM_WIN_HIDDEN), "cached window hidden");
     require(!kill(child, SIGURG), "open while hidden");
     pump(300);
     // AppKit may unhide the app automatically when ordering the new window.
     if (!events[HM_EV_APP_SHOWN])
         require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanFalse), "unhide");
     await_count(HM_EV_APP_SHOWN, 1, "unhide event");
+    require(hm_window_info_get(ids[0], &info) && !(info.flags & HM_WIN_HIDDEN), "cached window shown");
     await_count(HM_EV_WINDOW_CREATED, 5, "discover after unhide");
     pump(150);
     require(events[HM_EV_WINDOW_CREATED] == 5 && hm_window_info_get(extra_id, &info) &&
@@ -737,6 +739,15 @@ int main(int argc, char **argv) {
     hm_shutdown();
     require(matches(0, f), "shutdown flush");
     require(matches(0, border_frame()), "border receives final frame");
+    require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanTrue), "hide before startup");
+    pump(150);
+    memset(events, 0, sizeof events);
+    require(!hm_init(), "start with hidden app");
+    await_count(HM_EV_APP_HIDDEN, 1, "initial hidden state");
+    pump(150);
+    require(!events[HM_EV_WINDOW_CREATED] && !hm_window_info_get(ids[0], &info),
+            "hidden app waits for unhide before discovery");
+    hm_shutdown();
     cleanup();
     memset(events, 0, sizeof events);
     require(!hm_init(), "reinit");
