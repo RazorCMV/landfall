@@ -45,6 +45,9 @@ priv struct Shell {
     adj_wid: u32 = 0
     adj_rect: Rect = Rect {}
     adj_ns: u64 = 0
+    /// `HYPRMAC_DRY=1`: watch and decide, but never touch a window, the keyboard or the mouse.
+    /// For checking what hyprmac would manage on a desktop before letting it.
+    dry: bool = false
     held: hm.platform.RawEvent = hm.platform.RawEvent {}
 }
 
@@ -116,6 +119,7 @@ priv fn apply_input(cfg: hm.config.Config) needs { hm.platform.Shim, std.sys.Std
 /// keeps each ring on its window, so this only runs when the set or the focus may have changed,
 /// and it calls the shim only for rings that really change.
 priv fn sync_borders(mut sh: Shell) needs { hm.platform.Shim } {
+    if sh.dry { return }
     let want = std.mem.take(mut sh.ring_want)
     if sh.cfg.general.border_size > 0.0 {
         hm.wm.bordered(sh.st, mut want)
@@ -152,7 +156,7 @@ priv fn pump(mut sh: Shell, now: u64) needs { hm.platform.Shim } {
         sh.frames.push(hm.platform.RawFrame { wid: p.wid, x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h })
     }
     sh.out = out
-    if sh.frames.len() > 0 {
+    if sh.frames.len() > 0 && !sh.dry {
         hm.platform.Shim.set_frames(sh.frames)
     }
     let active = sh.eng.active()
@@ -184,7 +188,7 @@ priv fn reload(mut sh: Shell, now: u64) -> bool needs { hm.platform.Shim, std.sy
 
 /// Makes `cfg` the live config: input, animations, border style and the core all switch to it.
 priv fn adopt_config(mut sh: Shell, cfg: hm.config.Config, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
-    apply_input(cfg)
+    if !sh.dry { apply_input(cfg) }
     sh.eng.configure(cfg.animations)
     sh.cfg = cfg.clone()
     sh.ring_dirty = true
@@ -193,6 +197,10 @@ priv fn adopt_config(mut sh: Shell, cfg: hm.config.Config, now: u64) needs { hm.
 
 priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     for eff in move effects {
+        if sh.dry && !(eff is .Place { .. } | .Quit | .ReloadConfig) {
+            if eff is .Focus(wid) && wid == 0 { dispatch(mut sh, .WindowFocused(0), now) }
+            continue
+        }
         match eff {
             .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, if now > sh.lead_ns { now - sh.lead_ns } else { now })
             .Focus(wid) => {
@@ -377,10 +385,15 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         conf_path
         only: std.os.env("HYPRMAC_ONLY") ?? ""
         stats: hm.perf.Stats.new()
+        dry: (std.os.env("HYPRMAC_DRY") ?? "") == "1"
     }
-    apply_input(cfg)
-    for cmd in cfg.exec_once {
-        hm.platform.Shim.exec(cmd)
+    if sh.dry {
+        std.sys.Stdio.eprintln("hyprmac: dry run. Windows, keys and the mouse are left alone.")
+    } else {
+        apply_input(cfg)
+        for cmd in cfg.exec_once {
+            hm.platform.Shim.exec(cmd)
+        }
     }
     let raw = hm.platform.RawEvent {}
     while sh.running {
