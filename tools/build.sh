@@ -13,3 +13,4 @@ build() { # name, extra flags...
 # The embedded Info.plist gives the bare binary a bundle id, like a real app.
 build hmtestwin -Wl,-sectcreate,__TEXT,__info_plist,tools/testwin/Info.plist
 build winpos
+build hmdrag
