@@ -33,7 +33,7 @@ while ! mkdir "$lock" 2>/dev/null; do
 done
 echo $$ > "$lock/pid"
 # Live tests of other agents hold a file here while they run. They share the screen, the
-# cursor and the keyboard with this one, so take turns. Give up waiting after three minutes.
+# cursor and the keyboard with this one, and both would report failures that are not there.
 others() {
     for f in "${TMPDIR:-/tmp}"/hyprmac-aero-off/pid.*; do
         [ -e "$f" ] && kill -0 "${f##*.}" 2>/dev/null && return 0
@@ -41,8 +41,13 @@ others() {
     return 1
 }
 waited=0
-while others && [ "$waited" -lt 180 ]; do
+while others; do
     [ "$waited" = 0 ] && echo "Waiting for another live test to finish."
+    if [ "$waited" -ge 600 ]; then
+        echo "The other live test did not finish. Nothing was tested." >&2
+        rm -rf "$lock"
+        exit 1
+    fi
     sleep 1
     waited=$((waited + 1))
 done
