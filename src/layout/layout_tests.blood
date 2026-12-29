@@ -1,0 +1,455 @@
+namespace hm.layout
+
+const AREA: hm.Rect = hm.Rect { x: 0.0, y: 0.0, w: 1200.0, h: 800.0 }
+
+priv fn rect(x: f64, y: f64, w: f64, h: f64) -> hm.Rect { hm.Rect { x, y, w, h } }
+
+/// No gaps and no border, so placements equal cells.
+priv fn flat() -> hm.config.Config {
+    hm.config.Config { general: hm.config.General { gaps_in: 0.0, gaps_out: 0.0, border_size: 0.0 } }
+}
+
+/// Windows `1..=n`, each inserted next to the one before.
+priv fn chain(kind: str, n: u32, cfg: hm.config.Config) -> Tree {
+    let t = Tree.new(kind)
+    for i in 1..=n { t.insert(i, i - 1, AREA, cfg) }
+    t
+}
+
+priv fn rect_of(t: Tree, wid: u32, cfg: hm.config.Config) -> hm.Rect {
+    for p in t.arrange(AREA, cfg) {
+        if p.wid == wid { return p.rect }
+    }
+    hm.Rect { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+}
+
+/// Every window once, whole points, inside `area`, no overlaps. Without gaps the
+/// placements also add up to the whole area.
+priv fn check_tiling(t: Tree, area: hm.Rect, cfg: hm.config.Config, exact: bool) {
+    let out = t.arrange(area, cfg)
+    let wids = t.windows()
+    assert out.len() == wids.len() && t.len() == wids.len()
+    let covered = 0.0
+    for i in 0..out.len() {
+        let r = out[i].rect
+        assert out[i].wid == wids[i] && t.contains(wids[i])
+        assert r.x == r.x.round() && r.y == r.y.round() && r.w == r.w.round() && r.h == r.h.round()
+        assert r.w >= 0.0 && r.h >= 0.0
+        assert r.x >= area.x && r.y >= area.y && r.right() <= area.right() && r.bottom() <= area.bottom()
+        covered += r.w * r.h
+        for j in 0..i {
+            assert out[j].wid != out[i].wid && !out[j].rect.intersects(r)
+        }
+    }
+    if exact && !out.is_empty() { assert covered == area.w * area.h }
+}
+
+// Dwindle
+
+test "dwindle: one, two, three and five windows" {
+    let cfg = flat()
+    assert rect_of(chain("dwindle", 1, cfg), 1, cfg) == AREA
+    let two = chain("dwindle", 2, cfg)
+    assert rect_of(two, 1, cfg) == rect(0.0, 0.0, 600.0, 800.0)
+    assert rect_of(two, 2, cfg) == rect(600.0, 0.0, 600.0, 800.0)
+    let three = chain("dwindle", 3, cfg)
+    assert rect_of(three, 2, cfg) == rect(600.0, 0.0, 600.0, 400.0)
+    assert rect_of(three, 3, cfg) == rect(600.0, 400.0, 600.0, 400.0)
+    let five = chain("dwindle", 5, cfg)
+    assert rect_of(five, 3, cfg) == rect(600.0, 400.0, 300.0, 400.0)
+    assert rect_of(five, 4, cfg) == rect(900.0, 400.0, 300.0, 200.0)
+    assert rect_of(five, 5, cfg) == rect(900.0, 600.0, 300.0, 200.0)
+    assert five.windows() == [1, 2, 3, 4, 5]
+}
+
+test "dwindle: insert splits near, or the last leaf when near is unknown" {
+    let cfg = flat()
+    let t = chain("dwindle", 2, cfg)
+    t.insert(3, 1, AREA, cfg)
+    assert t.windows() == [1, 3, 2]
+    assert rect_of(t, 3, cfg) == rect(0.0, 400.0, 600.0, 400.0)
+    t.insert(4, 99, AREA, cfg)
+    t.insert(5, 0, AREA, cfg)
+    assert t.windows() == [1, 3, 2, 4, 5]
+}
+
+test "dwindle: force_split and default_split_ratio" {
+    let cfg = flat()
+    cfg.dwindle.force_split = 1
+    assert chain("dwindle", 2, cfg).windows() == [2, 1]
+    cfg.dwindle.force_split = 2
+    cfg.dwindle.default_split_ratio = 1.5
+    let t = chain("dwindle", 2, cfg)
+    assert rect_of(t, 1, cfg) == rect(0.0, 0.0, 900.0, 800.0)
+    cfg.dwindle.default_split_ratio = 9.0
+    assert rect_of(chain("dwindle", 2, cfg), 1, cfg).w == 1140.0
+}
+
+test "dwindle: preserve_split decides whether a split follows its box" {
+    let cfg = flat()
+    let t = chain("dwindle", 2, cfg)
+    let tall = rect(0.0, 0.0, 800.0, 1200.0)
+    assert t.arrange(tall, cfg)[1].rect == rect(400.0, 0.0, 400.0, 1200.0)
+    cfg.dwindle.preserve_split = false
+    assert t.arrange(tall, cfg)[1].rect == rect(0.0, 600.0, 800.0, 600.0)
+}
+
+test "dwindle: removing a leaf promotes its sibling" {
+    let cfg = flat()
+    let first = chain("dwindle", 4, cfg)
+    first.remove(1)
+    assert first.windows() == [2, 3, 4]
+    assert rect_of(first, 2, cfg) == rect(0.0, 0.0, 1200.0, 400.0)
+    check_tiling(first, AREA, cfg, true)
+    let middle = chain("dwindle", 4, cfg)
+    middle.remove(2)
+    assert middle.windows() == [1, 3, 4]
+    assert rect_of(middle, 3, cfg) == rect(600.0, 0.0, 300.0, 800.0)
+    let last = chain("dwindle", 4, cfg)
+    last.remove(4)
+    assert rect_of(last, 3, cfg) == rect(600.0, 400.0, 600.0, 400.0)
+}
+
+test "dwindle: toggle_split flips the parent split" {
+    let cfg = flat()
+    let t = chain("dwindle", 3, cfg)
+    t.toggle_split(3)
+    assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 300.0, 800.0)
+    t.message(3, "togglesplit")
+    assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 600.0, 400.0)
+    t.toggle_split(99)
+    let one = chain("dwindle", 1, cfg)
+    one.toggle_split(1)
+    assert rect_of(one, 1, cfg) == AREA
+}
+
+test "dwindle: resize grows the window on either side of its split" {
+    let cfg = flat()
+    let t = chain("dwindle", 3, cfg)
+    t.resize(1, 60.0, 0.0, AREA, cfg)
+    assert rect_of(t, 1, cfg).w == 660.0
+    t.resize(3, 100.0, 40.0, AREA, cfg)
+    assert rect_of(t, 3, cfg) == rect(560.0, 360.0, 640.0, 440.0)
+    t.resize(1, 0.0, 50.0, AREA, cfg)
+    assert rect_of(t, 1, cfg) == rect(0.0, 0.0, 560.0, 800.0)
+    t.resize(1, 9000.0, 0.0, AREA, cfg)
+    assert rect_of(t, 1, cfg).w == 1140.0
+    t.resize(1, -9000.0, 0.0, AREA, cfg)
+    assert rect_of(t, 1, cfg).w == 60.0
+    t.resize(1, std.f64.NAN, 0.0, AREA, cfg)
+    check_tiling(t, AREA, cfg, true)
+}
+
+// Master
+
+test "master: one, two, three and five windows" {
+    let cfg = flat()
+    assert rect_of(chain("master", 1, cfg), 1, cfg) == AREA
+    let two = chain("master", 2, cfg)
+    assert rect_of(two, 1, cfg) == rect(0.0, 0.0, 660.0, 800.0)
+    assert rect_of(two, 2, cfg) == rect(660.0, 0.0, 540.0, 800.0)
+    let three = chain("master", 3, cfg)
+    assert rect_of(three, 2, cfg) == rect(660.0, 0.0, 540.0, 400.0)
+    assert rect_of(three, 3, cfg) == rect(660.0, 400.0, 540.0, 400.0)
+    let five = chain("master", 5, cfg)
+    assert rect_of(five, 5, cfg) == rect(660.0, 600.0, 540.0, 200.0)
+    assert five.windows() == [1, 2, 3, 4, 5]
+}
+
+test "master: every orientation" {
+    let cfg = flat()
+    cfg.master.mfact = 0.5
+    cfg.master.orientation = "right"
+    assert rect_of(chain("master", 3, cfg), 1, cfg) == rect(600.0, 0.0, 600.0, 800.0)
+    assert rect_of(chain("master", 3, cfg), 3, cfg) == rect(0.0, 400.0, 600.0, 400.0)
+    cfg.master.orientation = "top"
+    assert rect_of(chain("master", 3, cfg), 1, cfg) == rect(0.0, 0.0, 1200.0, 400.0)
+    assert rect_of(chain("master", 3, cfg), 3, cfg) == rect(600.0, 400.0, 600.0, 400.0)
+    cfg.master.orientation = "bottom"
+    assert rect_of(chain("master", 3, cfg), 1, cfg) == rect(0.0, 400.0, 1200.0, 400.0)
+    cfg.master.orientation = "center"
+    let t = chain("master", 4, cfg)
+    assert rect_of(t, 1, cfg) == rect(300.0, 0.0, 600.0, 800.0)
+    assert rect_of(t, 2, cfg) == rect(900.0, 0.0, 300.0, 400.0)
+    assert rect_of(t, 3, cfg) == rect(0.0, 0.0, 300.0, 800.0)
+    assert rect_of(t, 4, cfg) == rect(900.0, 400.0, 300.0, 400.0)
+    assert rect_of(chain("master", 2, cfg), 1, cfg) == rect(0.0, 0.0, 600.0, 800.0)
+}
+
+test "master: new_status master takes the master place" {
+    let cfg = flat()
+    cfg.master.new_status = "master"
+    assert chain("master", 3, cfg).windows() == [3, 2, 1]
+}
+
+test "master: orientation messages" {
+    let cfg = flat()
+    let t = chain("master", 2, cfg)
+    t.message(1, "orientationnext")
+    assert rect_of(t, 1, cfg) == rect(0.0, 0.0, 1200.0, 440.0)
+    t.message(1, "orientationnext")
+    assert rect_of(t, 1, cfg) == rect(540.0, 0.0, 660.0, 800.0)
+    t.message(1, "orientationprev")
+    assert rect_of(t, 1, cfg).w == 1200.0
+    t.message(1, "orientationbottom")
+    assert rect_of(t, 1, cfg) == rect(0.0, 360.0, 1200.0, 440.0)
+    t.message(1, "orientationsideways")
+    assert rect_of(t, 1, cfg) == rect(0.0, 360.0, 1200.0, 440.0)
+}
+
+test "master: mfact messages" {
+    let cfg = flat()
+    let t = chain("master", 2, cfg)
+    t.message(1, "mfact +0.05")
+    assert rect_of(t, 1, cfg).w == 720.0
+    t.message(1, "mfact 0.7")
+    assert rect_of(t, 1, cfg).w == 840.0
+    t.message(1, "mfact -0.2")
+    assert rect_of(t, 1, cfg).w == 600.0
+    t.message(1, "mfact exact 0.25")
+    assert rect_of(t, 1, cfg).w == 300.0
+    t.message(1, "mfact wide")
+    t.message(1, "mfact")
+    assert rect_of(t, 1, cfg).w == 300.0
+    t.message(1, "mfact 5")
+    assert rect_of(t, 1, cfg).w == 1140.0
+}
+
+test "master: addmaster, removemaster and swapwithmaster" {
+    let cfg = flat()
+    let t = chain("master", 4, cfg)
+    t.message(4, "swapwithmaster")
+    assert t.windows() == [4, 2, 3, 1]
+    t.message(4, "swapwithmaster")
+    assert t.windows() == [2, 4, 3, 1]
+    t.message(1, "addmaster")
+    assert t.windows() == [2, 1, 4, 3]
+    assert rect_of(t, 1, cfg) == rect(0.0, 400.0, 660.0, 400.0)
+    t.message(2, "addmaster")
+    t.message(2, "addmaster")
+    assert rect_of(t, 3, cfg) == rect(660.0, 0.0, 540.0, 800.0)
+    t.message(2, "removemaster")
+    assert t.windows() == [1, 4, 2, 3]
+    t.message(3, "removemaster")
+    t.message(3, "removemaster")
+    assert rect_of(t, 1, cfg) == rect(0.0, 0.0, 660.0, 800.0)
+}
+
+test "master: removing masters promotes the stack and never leaves a hole" {
+    let cfg = flat()
+    let t = chain("master", 4, cfg)
+    t.remove(1)
+    assert t.windows() == [2, 3, 4]
+    assert rect_of(t, 2, cfg) == rect(0.0, 0.0, 660.0, 800.0)
+    t.message(2, "addmaster")
+    t.remove(4)
+    assert rect_of(t, 3, cfg) == rect(660.0, 0.0, 540.0, 800.0)
+    check_tiling(t, AREA, cfg, true)
+}
+
+test "master: resize moves mfact and the shares inside a section" {
+    let cfg = flat()
+    let t = chain("master", 3, cfg)
+    t.resize(1, 60.0, 0.0, AREA, cfg)
+    assert rect_of(t, 1, cfg).w == 720.0
+    t.resize(3, 120.0, 100.0, AREA, cfg)
+    assert rect_of(t, 3, cfg) == rect(600.0, 300.0, 600.0, 500.0)
+    t.resize(2, 0.0, 50.0, AREA, cfg)
+    assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 600.0, 350.0)
+    t.resize(2, 0.0, 9000.0, AREA, cfg)
+    assert rect_of(t, 3, cfg).h == 40.0
+    let one = chain("master", 1, cfg)
+    one.resize(1, 50.0, 50.0, AREA, cfg)
+    assert rect_of(one, 1, cfg) == AREA
+}
+
+test "master: resize with a centered master" {
+    let cfg = flat()
+    cfg.master.orientation = "center"
+    cfg.master.mfact = 0.5
+    let t = chain("master", 4, cfg)
+    t.resize(3, 30.0, 0.0, AREA, cfg)
+    assert rect_of(t, 3, cfg) == rect(0.0, 0.0, 330.0, 800.0)
+    assert rect_of(t, 1, cfg).w == 540.0
+    t.resize(4, 0.0, 100.0, AREA, cfg)
+    assert rect_of(t, 4, cfg).h == 500.0 && rect_of(t, 3, cfg).h == 800.0
+}
+
+// Both layouts
+
+test "gaps and border: outer edges get gaps_out, inner edges gaps_in" {
+    let cfg = hm.config.Config {}
+    assert rect_of(chain("dwindle", 1, cfg), 1, cfg) == rect(22.0, 22.0, 1156.0, 756.0)
+    for kind in ["dwindle", "master"] {
+        cfg.master.mfact = 0.5
+        let t = chain(kind, 3, cfg)
+        assert rect_of(t, 1, cfg) == rect(22.0, 22.0, 571.0, 756.0)
+        assert rect_of(t, 2, cfg) == rect(607.0, 22.0, 571.0, 371.0)
+        assert rect_of(t, 3, cfg) == rect(607.0, 407.0, 571.0, 371.0)
+    }
+}
+
+test "a cell smaller than its gaps keeps a point inside the cell" {
+    let cfg = hm.config.Config {}
+    let t = chain("dwindle", 6, cfg)
+    check_tiling(t, rect(-50.0, 10.0, 40.0, 20.0), cfg, false)
+    check_tiling(t, rect(0.0, 0.0, 0.0, 0.0), cfg, false)
+}
+
+test "neighbor in all four directions" {
+    let cfg = hm.config.Config {}
+    // 1 on the left. On the right 2 above, 3 and 4 side by side below.
+    let t = chain("dwindle", 4, cfg)
+    assert t.neighbor(1, .Right, AREA, cfg) == 2
+    assert t.neighbor(1, .Left, AREA, cfg) == 0 && t.neighbor(1, .Up, AREA, cfg) == 0
+    assert t.neighbor(2, .Left, AREA, cfg) == 1 && t.neighbor(4, .Left, AREA, cfg) == 3
+    assert t.neighbor(4, .Up, AREA, cfg) == 2 && t.neighbor(2, .Down, AREA, cfg) == 3
+    assert t.neighbor(4, .Down, AREA, cfg) == 0 && t.neighbor(99, .Left, AREA, cfg) == 0
+    // The longest shared edge wins over the first match.
+    t.resize(2, 0.0, -100.0, AREA, cfg)
+    assert t.neighbor(1, .Right, AREA, cfg) == 3
+    let m = chain("master", 4, cfg)
+    assert m.neighbor(1, .Right, AREA, cfg) == 3
+    assert m.neighbor(3, .Up, AREA, cfg) == 2 && m.neighbor(3, .Down, AREA, cfg) == 4
+}
+
+test "swap and move_window keep the geometry" {
+    let cfg = flat()
+    for kind in ["dwindle", "master"] {
+        let t = chain(kind, 3, cfg)
+        let before = t.arrange(AREA, cfg)
+        t.swap(1, 3)
+        t.swap(1, 99)
+        t.swap(2, 2)
+        assert t.windows() == [3, 2, 1]
+        t.move_window(1, .Up, AREA, cfg)
+        assert t.windows() == [3, 1, 2]
+        t.move_window(1, .Up, AREA, cfg)
+        t.move_window(1, .Left, AREA, cfg)
+        assert t.windows() == [1, 3, 2]
+        let after = t.arrange(AREA, cfg)
+        for i in 0..3 { assert after[i].rect == before[i].rect }
+    }
+}
+
+test "cycle wraps both ways" {
+    let cfg = flat()
+    for kind in ["dwindle", "master"] {
+        let t = chain(kind, 3, cfg)
+        assert t.cycle(1, false) == 2 && t.cycle(3, false) == 1
+        assert t.cycle(1, true) == 3 && t.cycle(3, true) == 2
+        assert t.cycle(99, false) == 1 && t.cycle(99, true) == 3
+        assert Tree.new(kind).cycle(1, false) == 0
+    }
+}
+
+test "set_kind keeps the windows and their order" {
+    let cfg = flat()
+    let t = chain("dwindle", 2, cfg)
+    t.insert(3, 1, AREA, cfg)
+    t.set_kind("master")
+    assert t.kind() == "master" && t.windows() == [1, 3, 2]
+    check_tiling(t, AREA, cfg, true)
+    t.message(2, "addmaster")
+    t.set_kind("dwindle")
+    assert t.kind() == "dwindle" && t.windows() == [1, 2, 3]
+    assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 600.0, 400.0)
+    // The first change after a switch fixes the split directions.
+    t.toggle_split(3)
+    assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 300.0, 800.0)
+    t.resize(1, -300.0, 0.0, AREA, cfg)
+    assert rect_of(t, 2, cfg) == rect(300.0, 0.0, 450.0, 800.0)
+}
+
+test "unknown, duplicate and zero windows are ignored" {
+    let cfg = flat()
+    for kind in ["dwindle", "master"] {
+        let t = Tree.new(kind)
+        t.remove(1)
+        t.resize(1, 5.0, 5.0, AREA, cfg)
+        t.toggle_split(1)
+        t.message(1, "swapwithmaster")
+        t.message(0, "addmaster")
+        t.message(0, "removemaster")
+        t.move_window(1, .Left, AREA, cfg)
+        t.insert(0, 0, AREA, cfg)
+        assert t.len() == 0 && t.arrange(AREA, cfg).is_empty() && !t.contains(0)
+        t.insert(1, 0, AREA, cfg)
+        t.insert(2, 1, AREA, cfg)
+        t.insert(1, 2, AREA, cfg)
+        assert t.len() == 2 && !t.contains(0) && !t.contains(3)
+        t.remove(1)
+        t.remove(2)
+        assert t.len() == 0 && t.windows().is_empty()
+        t.insert(3, 2, AREA, cfg)
+        assert rect_of(t, 3, cfg) == AREA
+    }
+}
+
+/// One allocation each: the output of `arrange`, the scratch cells of `neighbor`.
+@budget(max_heap_allocs: 2)
+priv fn arrange_and_neighbor(t: Tree, cfg: hm.config.Config) -> u64 {
+    t.arrange(AREA, cfg).len() + t.neighbor(1, .Right, AREA, cfg).to_u64()
+}
+
+/// A drag step moves ratios in place.
+@budget(max_heap_allocs: 0)
+priv fn drag_step(mut t: Tree, cfg: hm.config.Config) {
+    t.resize(5, 3.0, -2.0, AREA, cfg)
+}
+
+test "arrange, neighbor and resize stay inside their allocation budget" {
+    let cfg = hm.config.Config {}
+    for kind in ["dwindle", "master"] {
+        let t = chain(kind, 20, cfg)
+        assert arrange_and_neighbor(t, cfg) > 20
+        drag_step(mut t, cfg)
+        check_tiling(t, AREA, cfg, false)
+    }
+}
+
+/// Runs random calls and checks the tiling and the window set after each one.
+priv fn check_random_calls(mut tape: std.Tape, steps: u64) {
+    let gaps = hm.config.Config {}
+    let cfg = flat()
+    let sides = ["left", "right", "top", "bottom", "center"]
+    cfg.dwindle.preserve_split = tape.bool()
+    cfg.dwindle.force_split = tape.pick(3).to_u32()
+    cfg.master.orientation = sides[tape.pick(5)].clone()
+    cfg.master.new_status = if tape.bool() { "master" } else { "slave" }
+    gaps.dwindle = cfg.dwindle
+    gaps.master = cfg.master.clone()
+    let area = rect(-1511.0, 37.0, 1511.0, 907.0)
+    let t = Tree.new(if tape.bool() { "master" } else { "dwindle" })
+    let model: Vec<u32> = []
+    for step in 0..steps {
+        let wid = tape.pick(14).to_u32() + 1
+        let near = tape.pick(15).to_u32()
+        let dx = tape.pick(400).to_f64() - 200.0
+        let dy = tape.pick(400).to_f64() - 200.0
+        match tape.pick(12) {
+            0 | 1 | 2 | 3 => {
+                t.insert(wid, near, area, cfg)
+                if !model.contains(wid) { model.push(wid) }
+            }
+            4 | 5 => {
+                t.remove(wid)
+                model.retain { w => w != wid }
+            }
+            6 => t.swap(wid, near)
+            7 => t.move_window(wid, if dx < 0.0 { .Left } else { .Down }, area, cfg)
+            8 => t.resize(wid, dx, dy, area, cfg)
+            9 => t.toggle_split(wid)
+            10 => t.message(wid, if dx < -60.0 { "addmaster" } else if dx < 60.0 { "removemaster" } else { "orientationnext" })
+            _ => t.set_kind(if dx < 0.0 { "master" } else { "dwindle" })
+        }
+        assert t.len() == model.len()
+        for w in model { assert t.contains(w) }
+        check_tiling(t, area, cfg, true)
+        check_tiling(t, area, gaps, false)
+    }
+}
+
+test "random calls always tile the area with exactly the tiled windows" (seed: u64, mut tape: std.Tape) {
+    check_random_calls(mut tape, 60)
+}

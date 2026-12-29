@@ -1,0 +1,233 @@
+/// Dwindle: a binary tree of splits in an index arena.
+///
+/// Node 0 is the root whenever the tree is not empty. Every node is a leaf (one window)
+/// or a split with two children, so `n` windows take `2n - 1` nodes.
+namespace hm.layout
+
+/// No node. Used for missing links and failed lookups.
+priv const NIL: u64 = std.u64.MAX
+
+/// Hyprland's split ratio range. 1.0 is an even split.
+priv const RATIO_MIN: f64 = 0.1
+priv const RATIO_MAX: f64 = 1.9
+
+@derive(Copy, Eq)
+priv enum Split {
+    SideBySide
+    Stacked
+    /// Not decided yet: follows the box. Trees built by a layout switch start here,
+    /// because the switch does not know the area.
+    Auto
+    /// `Auto` after a `togglesplit`.
+    AutoFlipped
+}
+
+@derive(Copy)
+priv struct Node {
+    parent: u64 = NIL
+    /// Left or top child. `NIL` in a leaf.
+    first: u64 = NIL
+    second: u64 = NIL
+    /// The window of a leaf. 0 in a split.
+    wid: u32 = 0
+    split: Split = .Auto
+    /// Share of `first`, out of 2.
+    ratio: f64 = 1.0
+}
+
+priv fn is_side_by_side(n: Node, box: hm.Rect, preserve: bool) -> bool {
+    let wide = box.w > box.h
+    if !preserve { return wide }
+    match n.split {
+        .SideBySide => true
+        .Stacked => false
+        .Auto => wide
+        .AutoFlipped => !wide
+    }
+}
+
+/// Cuts `box` in two on a whole point.
+priv fn cut(box: hm.Rect, side_by_side: bool, first_share: f64) -> (hm.Rect, hm.Rect) {
+    if side_by_side {
+        let w = std.f64.clamp((box.w * first_share).round(), 0.0, box.w)
+        return (hm.Rect { w: w, ..box }, hm.Rect { x: box.x + w, w: box.w - w, ..box })
+    }
+    let h = std.f64.clamp((box.h * first_share).round(), 0.0, box.h)
+    (hm.Rect { h: h, ..box }, hm.Rect { y: box.y + h, h: box.h - h, ..box })
+}
+
+priv fn child_boxes(n: Node, box: hm.Rect, preserve: bool) -> (hm.Rect, hm.Rect) {
+    cut(box, is_side_by_side(n, box, preserve), n.ratio / 2.0)
+}
+
+priv fn find_leaf(nodes: Vec<Node>, wid: u32) -> u64 {
+    if wid == 0 { return NIL }
+    for i in 0..nodes.len() {
+        if nodes[i].wid == wid { return i }
+    }
+    NIL
+}
+
+priv fn last_leaf(nodes: Vec<Node>) -> u64 {
+    if nodes.is_empty() { return NIL }
+    let i: u64 = 0
+    while nodes[i].second != NIL { i = nodes[i].second }
+    i
+}
+
+priv fn box_of(nodes: Vec<Node>, i: u64, area: hm.Rect, preserve: bool) -> hm.Rect {
+    let up = nodes[i].parent
+    if up == NIL { return area }
+    let halves = child_boxes(nodes[up], box_of(nodes, up, area, preserve), preserve)
+    if nodes[up].first == i { halves.0 } else { halves.1 }
+}
+
+/// Appends the cell of every window below node `i`, in layout order.
+priv fn push_cells(nodes: Vec<Node>, i: u64, box: hm.Rect, preserve: bool, mut out: Vec<hm.Placement>) {
+    let n = nodes[i]
+    if n.first == NIL {
+        out.push(hm.Placement { wid: n.wid, rect: box })
+        return
+    }
+    let halves = child_boxes(n, box, preserve)
+    push_cells(nodes, n.first, halves.0, preserve, mut out)
+    push_cells(nodes, n.second, halves.1, preserve, mut out)
+}
+
+priv fn push_leaves(nodes: Vec<Node>, i: u64, mut out: Vec<u32>) {
+    let n = nodes[i]
+    if n.first == NIL {
+        out.push(n.wid)
+        return
+    }
+    push_leaves(nodes, n.first, mut out)
+    push_leaves(nodes, n.second, mut out)
+}
+
+/// Fixes the direction of undecided splits, so `preserve_split` holds from now on.
+priv fn settle(mut nodes: Vec<Node>, i: u64, box: hm.Rect) {
+    let n = nodes[i]
+    if n.first == NIL { return }
+    nodes[i].split = if is_side_by_side(n, box, true) { .SideBySide } else { .Stacked }
+    let halves = child_boxes(n, box, true)
+    settle(mut nodes, n.first, halves.0)
+    settle(mut nodes, n.second, halves.1)
+}
+
+priv fn dwindle_insert(mut nodes: Vec<Node>, wid: u32, near: u32, area: hm.Rect, cfg: hm.config.Dwindle) {
+    if nodes.is_empty() {
+        nodes.push(Node { wid: wid })
+        return
+    }
+    if cfg.preserve_split { settle(mut nodes, 0, area) }
+    let found = find_leaf(nodes, near)
+    let at = if found == NIL { last_leaf(nodes) } else { found }
+    let old = nodes[at]
+    let box = box_of(nodes, at, area, cfg.preserve_split)
+    let a = nodes.len()
+    let new_first = cfg.force_split == 1
+    nodes.push(Node { parent: at, wid: if new_first { wid } else { old.wid } })
+    nodes.push(Node { parent: at, wid: if new_first { old.wid } else { wid } })
+    nodes[at] = Node {
+        parent: old.parent
+        first: a
+        second: a + 1
+        split: if box.w > box.h { .SideBySide } else { .Stacked }
+        ratio: std.f64.clamp(cfg.default_split_ratio, RATIO_MIN, RATIO_MAX)
+    }
+}
+
+/// Points the children of node `i` back at it after it moved to a new slot.
+priv fn adopt_children(mut nodes: Vec<Node>, i: u64) {
+    let n = nodes[i]
+    if n.first == NIL { return }
+    nodes[n.first].parent = i
+    nodes[n.second].parent = i
+}
+
+/// Frees slot `i` by moving the last node into it. Nothing may link to `i` any more.
+priv fn free_slot(mut nodes: Vec<Node>, i: u64) {
+    let last = nodes.len() - 1
+    if i != last {
+        let moved = nodes[last]
+        nodes[i] = moved
+        if nodes[moved.parent].first == last {
+            nodes[moved.parent].first = i
+        } else {
+            nodes[moved.parent].second = i
+        }
+        adopt_children(mut nodes, i)
+    }
+    nodes.truncate(last)
+}
+
+priv fn dwindle_remove(mut nodes: Vec<Node>, wid: u32) {
+    let leaf = find_leaf(nodes, wid)
+    if leaf == NIL { return }
+    let up = nodes[leaf].parent
+    if up == NIL {
+        nodes.clear()
+        return
+    }
+    // The sibling takes the parent's slot, which keeps the root in slot 0.
+    let sibling = if nodes[up].first == leaf { nodes[up].second } else { nodes[up].first }
+    nodes[up] = Node { parent: nodes[up].parent, ..nodes[sibling] }
+    adopt_children(mut nodes, up)
+    free_slot(mut nodes, if leaf > sibling { leaf } else { sibling })
+    free_slot(mut nodes, if leaf > sibling { sibling } else { leaf })
+}
+
+priv fn dwindle_toggle(mut nodes: Vec<Node>, wid: u32) {
+    let leaf = find_leaf(nodes, wid)
+    if leaf == NIL || nodes[leaf].parent == NIL { return }
+    let up = nodes[leaf].parent
+    nodes[up].split = match nodes[up].split {
+        .SideBySide => .Stacked
+        .Stacked => .SideBySide
+        .Auto => .AutoFlipped
+        .AutoFlipped => .Auto
+    }
+}
+
+/// Moves the nearest split along one axis so that the side holding `leaf` grows by `d`.
+priv fn grow_axis(mut nodes: Vec<Node>, leaf: u64, d: f64, horizontal: bool, area: hm.Rect, preserve: bool) {
+    let child = leaf
+    let up = nodes[leaf].parent
+    while up != NIL {
+        let box = box_of(nodes, up, area, preserve)
+        if is_side_by_side(nodes[up], box, preserve) == horizontal {
+            let span = if horizontal { box.w } else { box.h }
+            if span < 1.0 { return }
+            let step = 2.0 * d / span
+            let ratio = if nodes[up].first == child { nodes[up].ratio + step } else { nodes[up].ratio - step }
+            nodes[up].ratio = std.f64.clamp(ratio, RATIO_MIN, RATIO_MAX)
+            return
+        }
+        child = up
+        up = nodes[up].parent
+    }
+}
+
+priv fn dwindle_resize(mut nodes: Vec<Node>, wid: u32, dx: f64, dy: f64, area: hm.Rect, preserve: bool) {
+    let leaf = find_leaf(nodes, wid)
+    if leaf == NIL { return }
+    if preserve { settle(mut nodes, 0, area) }
+    if dx != 0.0 { grow_axis(mut nodes, leaf, dx, true, area, preserve) }
+    if dy != 0.0 { grow_axis(mut nodes, leaf, dy, false, area, preserve) }
+}
+
+/// The tree that inserting `wids` one after the other would give.
+priv fn dwindle_from(wids: Vec<u32>) -> Vec<Node> {
+    let nodes: Vec<Node> = []
+    for i in 0..wids.len() {
+        if i == 0 {
+            nodes.push(Node { wid: wids[0] })
+        } else {
+            let at = nodes.len() - 1
+            nodes.push(Node { parent: at, wid: nodes[at].wid })
+            nodes.push(Node { parent: at, wid: wids[i] })
+            nodes[at] = Node { parent: nodes[at].parent, first: at + 1, second: at + 2 }
+        }
+    }
+    nodes
+}

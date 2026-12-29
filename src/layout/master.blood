@@ -1,0 +1,281 @@
+/// Master: an ordered list of windows. The first `masters` entries are masters,
+/// the rest is the stack.
+namespace hm.layout
+
+priv const MFACT_MIN: f64 = 0.05
+priv const MFACT_MAX: f64 = 0.95
+
+/// Where the masters sit. Listed in `orientationnext` order.
+@derive(Copy, Eq)
+priv enum Side {
+    Left
+    Top
+    Right
+    Bottom
+    Center
+}
+
+@derive(Copy)
+priv struct Slot {
+    wid: u32
+    /// Weight of this position inside its section.
+    share: f64 = 1.0
+}
+
+/// `layoutmsg` arrives without the config, so changes are kept relative to it.
+priv struct MasterState {
+    slots: Vec<Slot> = []
+    masters: u64 = 1
+    /// `.None` follows the config.
+    mfact: Option<f64> = .None
+    mfact_delta: f64 = 0.0
+    /// `.None` follows the config.
+    side: Option<Side> = .None
+    /// `orientationnext` steps on top of `side`.
+    turns: u64 = 0
+}
+
+/// A run of slots that shares one column or row: `start`, `start + stride`, ...
+@derive(Copy)
+priv struct Section {
+    rect: hm.Rect = hm.Rect {}
+    start: u64 = 0
+    stride: u64 = 1
+    count: u64 = 0
+    /// A column of windows. Otherwise a row.
+    column: bool = true
+}
+
+priv fn parse_side(s: str) -> Option<Side> {
+    if s == "left" { return .Some(.Left) }
+    if s == "top" { return .Some(.Top) }
+    if s == "right" { return .Some(.Right) }
+    if s == "bottom" { return .Some(.Bottom) }
+    if s == "center" { return .Some(.Center) }
+    .None
+}
+
+priv fn next_side(s: Side) -> Side {
+    match s {
+        .Left => .Top
+        .Top => .Right
+        .Right => .Bottom
+        .Bottom => .Center
+        .Center => .Left
+    }
+}
+
+priv fn side_of(m: MasterState, cfg: hm.config.Master) -> Side {
+    let side = m.side ?? parse_side(cfg.orientation) ?? Side.Left
+    for i in 0..m.turns { side = next_side(side) }
+    // Hyprland needs two stack windows to center the master.
+    if side == .Center && m.slots.len() < m.masters + 2 { .Left } else { side }
+}
+
+priv fn mfact_of(m: MasterState, cfg: hm.config.Master) -> f64 {
+    std.f64.clamp((m.mfact ?? cfg.mfact) + m.mfact_delta, MFACT_MIN, MFACT_MAX)
+}
+
+priv fn find_slot(m: MasterState, wid: u32) -> u64 {
+    for i in 0..m.slots.len() {
+        if m.slots[i].wid == wid { return i }
+    }
+    NIL
+}
+
+/// The master section, then the stack. Only a centered master has a third section.
+priv fn sections(m: MasterState, area: hm.Rect, cfg: hm.config.Master) -> [Section; 3] {
+    let n = m.slots.len()
+    let k = m.masters
+    if n <= k { return [Section { rect: area, count: n }, Section {}, Section {}] }
+    let side = side_of(m, cfg)
+    let mfact = mfact_of(m, cfg)
+    let column = side != .Top && side != .Bottom
+    let main = Section { count: k, column: column }
+    let stack = Section { start: k, count: n - k, column: column }
+    match side {
+        .Left | .Top => {
+            let halves = cut(area, column, mfact)
+            [Section { rect: halves.0, ..main }, Section { rect: halves.1, ..stack }, Section {}]
+        }
+        .Right | .Bottom => {
+            let halves = cut(area, column, 1.0 - mfact)
+            [Section { rect: halves.1, ..main }, Section { rect: halves.0, ..stack }, Section {}]
+        }
+        .Center => {
+            // The stack alternates: right, left, right...
+            let left = cut(area, true, (1.0 - mfact) / 2.0)
+            let rest = cut(left.1, true, mfact / (mfact + (1.0 - mfact) / 2.0))
+            [
+                Section { rect: rest.0, ..main }
+                Section { rect: rest.1, start: k, stride: 2, count: (n - k + 1) / 2 }
+                Section { rect: left.0, start: k + 1, stride: 2, count: (n - k) / 2 }
+            ]
+        }
+    }
+}
+
+priv fn share_sum(m: MasterState, s: Section) -> f64 {
+    let sum = 0.0
+    for j in 0..s.count { sum += m.slots[s.start + j * s.stride].share }
+    sum
+}
+
+/// The cell of every window, in layout order.
+priv fn master_cells(m: MasterState, area: hm.Rect, cfg: hm.config.Master) -> Vec<hm.Placement> {
+    let out = Vec.with_capacity<hm.Placement>(m.slots.len())
+    for slot in m.slots { out.push(hm.Placement { wid: slot.wid, rect: area }) }
+    let all = sections(m, area, cfg)
+    for s in all {
+        let sum = share_sum(m, s)
+        let span = if s.column { s.rect.h } else { s.rect.w }
+        let used = 0.0
+        let from = 0.0
+        for j in 0..s.count {
+            let i = s.start + j * s.stride
+            used += m.slots[i].share
+            // The last window ends on the section edge, whatever the float sum says.
+            let to = if j + 1 == s.count { span } else { std.f64.clamp((span * used / sum).round(), from, span) }
+            out[i].rect = if s.column {
+                hm.Rect { y: s.rect.y + from, h: to - from, ..s.rect }
+            } else {
+                hm.Rect { x: s.rect.x + from, w: to - from, ..s.rect }
+            }
+            from = to
+        }
+    }
+    out
+}
+
+/// Keeps at least one master, and at least one stack window once there are two windows.
+priv fn clamp_masters(mut m: MasterState) {
+    let n = m.slots.len()
+    if m.masters >= n { m.masters = if n > 1 { n - 1 } else { 1 } }
+}
+
+/// Moves the window at `from` to `to`, shifting the ones between. It gets a fresh share.
+priv fn move_slot(mut m: MasterState, from: u64, to: u64) {
+    let i = from
+    while i > to {
+        m.slots.swap(i, i - 1)
+        i -= 1
+    }
+    while i < to {
+        m.slots.swap(i, i + 1)
+        i += 1
+    }
+    m.slots[to].share = 1.0
+}
+
+priv fn master_insert(mut m: MasterState, wid: u32, cfg: hm.config.Master) {
+    m.slots.push(Slot { wid: wid })
+    // A new master pushes the last master to the top of the stack.
+    if cfg.new_status == "master" { move_slot(mut m, m.slots.len() - 1, 0) }
+}
+
+priv fn master_remove(mut m: MasterState, wid: u32) {
+    let at = find_slot(m, wid)
+    if at == NIL { return }
+    let last = m.slots.len() - 1
+    move_slot(mut m, at, last)
+    m.slots.truncate(last)
+    if at < m.masters && m.masters > 1 { m.masters -= 1 }
+    clamp_masters(mut m)
+}
+
+/// Trades share between slot `i` and its neighbor in the section so `i` grows by `d` points.
+priv fn grow_share(mut m: MasterState, s: Section, i: u64, d: f64) {
+    let span = if s.column { s.rect.h } else { s.rect.w }
+    if s.count < 2 || span < 1.0 { return }
+    let other = if i + s.stride < s.start + s.count * s.stride { i + s.stride } else { i - s.stride }
+    let sum = share_sum(m, s)
+    let pair = m.slots[i].share + m.slots[other].share
+    let least = std.f64.min(0.1 * sum / s.count.to_f64(), pair / 2.0)
+    let share = std.f64.clamp(m.slots[i].share + d / span * sum, least, pair - least)
+    m.slots[i].share = share
+    m.slots[other].share = pair - share
+}
+
+priv fn master_resize(mut m: MasterState, wid: u32, dx: f64, dy: f64, area: hm.Rect, cfg: hm.config.Master) {
+    let i = find_slot(m, wid)
+    if i == NIL || m.slots.len() < 2 { return }
+    let side = side_of(m, cfg)
+    let all = sections(m, area, cfg)
+    let column = all[0].column
+    let span = if column { area.w } else { area.h }
+    let across = if column { dx } else { dy }
+    let along = if column { dy } else { dx }
+    if across != 0.0 && span >= 1.0 {
+        // Each side of a centered master gets half of what the master gives up.
+        let sign: f64 = if i < m.masters { 1.0 } else if side == .Center { -2.0 } else { -1.0 }
+        let step = across / span * sign
+        m.mfact = .Some(std.f64.clamp(mfact_of(m, cfg) + step, MFACT_MIN, MFACT_MAX))
+        m.mfact_delta = 0.0
+    }
+    if along == 0.0 { return }
+    for s in all {
+        let inside = i >= s.start && i < s.start + s.count * s.stride && (i - s.start) % s.stride == 0
+        if inside { grow_share(mut m, s, i, along) }
+    }
+}
+
+priv fn swap_with_master(mut m: MasterState, wid: u32) {
+    let i = find_slot(m, wid)
+    if i == NIL || m.slots.len() < 2 { return }
+    let other = if i < m.masters { m.masters } else { 0 }
+    let mine = m.slots[i].wid
+    m.slots[i].wid = m.slots[other].wid
+    m.slots[other].wid = mine
+}
+
+/// Promotes `wid`, or the first stack window when `wid` is already a master.
+priv fn add_master(mut m: MasterState, wid: u32) {
+    if m.slots.len() < m.masters + 2 { return }
+    let i = find_slot(m, wid)
+    move_slot(mut m, if i == NIL || i < m.masters { m.masters } else { i }, m.masters)
+    m.masters += 1
+}
+
+/// Demotes `wid`, or the last master when `wid` is in the stack.
+priv fn remove_master(mut m: MasterState, wid: u32) {
+    if m.masters < 2 { return }
+    m.masters -= 1
+    let i = find_slot(m, wid)
+    move_slot(mut m, if i < m.masters { i } else { m.masters }, m.masters)
+}
+
+/// `0.6` and `exact 0.6` set the master share. `+0.05` and `-0.05` change it.
+priv fn set_mfact(mut m: MasterState, arg: str) {
+    let relative = arg.starts_with("+") || arg.starts_with("-")
+    let digits = if arg.starts_with("exact ") { arg[6..].trim() } else if arg.starts_with("+") { arg[1..].trim() } else { arg.clone() }
+    let v = std.num.parse_f64(digits) ?? std.f64.NAN
+    if !v.is_finite() { return }
+    if relative {
+        m.mfact_delta = std.f64.clamp(m.mfact_delta + v, -MFACT_MAX, MFACT_MAX)
+    } else {
+        m.mfact = .Some(std.f64.clamp(v, MFACT_MIN, MFACT_MAX))
+        m.mfact_delta = 0.0
+    }
+}
+
+priv fn master_message(mut m: MasterState, wid: u32, msg: str) {
+    if msg == "swapwithmaster" {
+        swap_with_master(mut m, wid)
+    } else if msg == "addmaster" {
+        add_master(mut m, wid)
+    } else if msg == "removemaster" {
+        remove_master(mut m, wid)
+    } else if msg == "orientationnext" {
+        m.turns = (m.turns + 1) % 5
+    } else if msg == "orientationprev" {
+        m.turns = (m.turns + 4) % 5
+    } else if msg.starts_with("orientation") {
+        let side = parse_side(msg[11..])
+        if side.is_some() {
+            m.side = side
+            m.turns = 0
+        }
+    } else if msg.starts_with("mfact ") {
+        set_mfact(mut m, msg[6..].trim())
+    }
+}
