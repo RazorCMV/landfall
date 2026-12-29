@@ -27,6 +27,14 @@ static CGRect on_screen(NSWindow *window) {
     return rect;
 }
 
+static CGRect ring_frame(NSWindow *panel) {
+    CGRect bounds = on_screen(panel);
+    CALayer *layer = panel.contentView.layer.sublayers.firstObject;
+    CGRect frame = layer.presentationLayer.frame;
+    return CGRectMake(bounds.origin.x + frame.origin.x, CGRectGetMaxY(bounds) - CGRectGetMaxY(frame),
+                      frame.size.width, frame.size.height);
+}
+
 static void pixels(CALayer *layer) {
     uint8_t bytes[208 * 108 * 4] = {0};
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -48,8 +56,8 @@ int main(void) {
         for (NSWindow *w in NSApp.windows)
             if ([w isKindOfClass:NSClassFromString(@"HMBorderPanel")]) panel = w;
         assert(panel && panel.visible && panel.ignoresMouseEvents && !panel.canBecomeKeyWindow);
-        assert(CGRectEqualToRect(on_screen(panel), CGRectMake(96, 96, 208, 108)));
-        pixels(panel.contentView.layer);
+        assert(CGRectEqualToRect(ring_frame(panel), CGRectMake(96, 96, 208, 108)));
+        pixels(panel.contentView.layer.sublayers.firstObject);
         uint64_t start = ns(), elapsed = 0;
         for (int i = 1; i <= 60; i++) {
             uint64_t now = ns();
@@ -59,12 +67,23 @@ int main(void) {
             if (wait > 0) pump(wait);
         }
         assert(redraws == 1);
-        assert(CGRectEqualToRect(on_screen(panel), CGRectMake(156, 156, 208, 108)));
+        assert(CGRectEqualToRect(ring_frame(panel), CGRectMake(156, 156, 208, 108)));
         printf("60 moves / %.3f s, mean %.2f us, redraws during moves %d\n",
             (ns() - start) / 1e9, elapsed / 60000., redraws - 1);
         hm_border_set(160, 160, 220, 130, 4, 12, 0xff0000ff, 0x0000ffff, 45);
         pump(.04);
-        assert(redraws == 2 && CGRectEqualToRect(on_screen(panel), CGRectMake(156, 156, 228, 138)));
+        assert(redraws == 2 && CGRectEqualToRect(ring_frame(panel), CGRectMake(156, 156, 228, 138)));
+        start = ns();
+        elapsed = 0;
+        for (int i = 1; i <= 120; i++) {
+            uint64_t now = ns();
+            hm_border_set(160, 160, 220 + i, 130 + i, 4, 12, 0xff0000ff, 0x0000ffff, 45);
+            elapsed += ns() - now;
+            double wait = i / 120. - (ns() - start) / 1e9;
+            if (wait > 0) pump(wait);
+        }
+        printf("120 resizes / %.3f s, mean %.2f us\n", (ns() - start) / 1e9, elapsed / 120000.);
+        assert(redraws == 122 && CGRectEqualToRect(ring_frame(panel), CGRectMake(156, 156, 348, 258)));
         hm_border_set(0, 0, 0, 0, 0, 0, 0, 0, 0);
         pump(.04);
         assert(!panel.visible && CGRectIsEmpty(on_screen(panel)));

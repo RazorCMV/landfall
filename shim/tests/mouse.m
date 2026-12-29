@@ -1,4 +1,4 @@
-// clang -O2 -Wall -Wextra -Werror shim/tests/mouse.m shim/hm_input.c -framework Cocoa -framework CoreGraphics -o build/mouse
+// clang -O2 -Wall -Wextra -Werror shim/tests/mouse.m shim/hm_input.c shim/hm_border.m -framework QuartzCore -framework Cocoa -framework CoreGraphics -o build/mouse
 #include "../hm_internal.h"
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
@@ -56,6 +56,9 @@ int main(void) {
         panel.level = NSNormalWindowLevel;
         panel.hidesOnDeactivate = NO;
         [panel orderFrontRegardless];
+        assert(!hm_border_start());
+        hm_border_set(100, CGDisplayBounds(CGMainDisplayID()).size.height - 220,
+                      160, 120, 3, 8, 0x00ff44ff, 0x3399ffff, 45);
         pump(.05);
         uint32_t wid = (uint32_t)panel.windowNumber;
         CGPoint point = CGPointMake(180, CGDisplayBounds(CGMainDisplayID()).size.height - 160);
@@ -91,6 +94,7 @@ int main(void) {
         CFRelease(source);
         CFRelease(tap);
         hm_input_stop();
+        hm_border_stop();
         [panel close];
         [panel release];
         fprintf(stderr, "Mouse moves %u, leaked %u, window %u, left %u, right %u\n",
