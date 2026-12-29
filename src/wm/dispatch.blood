@@ -1,0 +1,222 @@
+/// Hyprland dispatchers.
+namespace hm.wm
+
+priv fn dispatch(mut st: State, d: hm.config.Dispatch, mut out: Vec<hm.Effect>) {
+    match d {
+        .Exec(cmd) => out.push(hm.Effect.Exec(cmd.clone()))
+        .Workspace(t) => {
+            let ws = resolve(st, t)
+            switch_to(mut st, ws, mut out)
+        }
+        .FocusMonitor(dir) => {
+            if mon_toward(st, st.active_mon, dir) is .Some(m) { focus_monitor(mut st, m, mut out) }
+        }
+        .SetLayout(kind) => set_layout(mut st, kind, mut out)
+        .Reload => out.push(hm.Effect.ReloadConfig)
+        .Exit => {
+            unpark_all(st, mut out)
+            out.push(hm.Effect.Quit)
+        }
+        .MoveFocus(dir) => move_focus(mut st, dir, mut out)
+        .CycleNext { prev } => cycle(mut st, prev, mut out)
+        _ => {
+            if win_index(st, st.focused) is .Some(w) { dispatch_active(mut st, w, d, mut out) }
+        }
+    }
+}
+
+/// Dispatchers that act on the active window `w`.
+priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: Vec<hm.Effect>) {
+    let wid = st.wins[w].wid
+    let ws = st.wins[w].ws
+    let s = space_index(ws)
+    let floating = st.wins[w].floating
+    let area = st.mons[mon_of(st, ws)].info.usable
+    match d {
+        .KillActive => {
+            // The OS may focus another window before it reports this one gone.
+            expect_echo(mut st)
+            out.push(hm.Effect.Close(wid))
+        }
+        .MoveToWorkspace(t) => {
+            let to = resolve(st, t)
+            send_to(mut st, w, to, true, mut out)
+        }
+        .MoveToWorkspaceSilent(t) => {
+            let to = resolve(st, t)
+            send_to(mut st, w, to, false, mut out)
+        }
+        .MoveWindowToMonitor(dir) => { let _ = send_toward(mut st, w, dir, mut out) }
+        .MoveWindow(dir) => {
+            if floating {
+                push_to_edge(mut st, w, dir, mut out)
+                return
+            }
+            if st.spaces[s].tree.neighbor(wid, dir, area, st.cfg) == 0 {
+                if send_toward(mut st, w, dir, mut out) { return }
+            }
+            st.spaces[s].tree.move_window(wid, dir, area, st.cfg)
+            relayout(mut st, ws, .Move, mut out)
+        }
+        .SwapWindow(dir) => {
+            let other = st.spaces[s].tree.neighbor(wid, dir, area, st.cfg)
+            if other == 0 { return }
+            st.spaces[s].tree.swap(wid, other)
+            relayout(mut st, ws, .Move, mut out)
+        }
+        .ToggleFloating => {
+            if st.spaces[s].fs == wid { st.spaces[s].fs = 0 }
+            st.wins[w].floating = !floating
+            if floating {
+                tile(mut st, wid, ws)
+            } else {
+                st.spaces[s].tree.remove(wid)
+                st.wins[w].float_rect = sensible_float(st.wins[w].float_rect, area)
+            }
+            relayout(mut st, ws, .Move, mut out)
+        }
+        .Fullscreen(mode) => {
+            let on = st.spaces[s].fs != wid || st.spaces[s].fs_mode != mode
+            st.spaces[s].fs = if on { wid } else { 0 }
+            st.spaces[s].fs_mode = mode
+            relayout(mut st, ws, .Move, mut out)
+        }
+        .ToggleSplit => {
+            st.spaces[s].tree.toggle_split(wid)
+            relayout(mut st, ws, .Move, mut out)
+        }
+        .Pseudo => {
+            if floating || !st.cfg.dwindle.pseudotile { return }
+            st.wins[w].pseudo = !st.wins[w].pseudo
+            relayout(mut st, ws, .Move, mut out)
+        }
+        .LayoutMsg(msg) => {
+            st.spaces[s].tree.message(wid, msg)
+            relayout(mut st, ws, .Move, mut out)
+        }
+        .ResizeActive { dx, dy } => {
+            if st.spaces[s].fs == wid { return }
+            if floating {
+                let r = st.wins[w].float_rect
+                move_float(mut st, w, hm.Rect { x: r.x, y: r.y, w: max2(MIN_SIZE, r.w + dx), h: max2(MIN_SIZE, r.h + dy) }, mut out)
+                return
+            }
+            st.spaces[s].tree.resize(wid, dx, dy, area, st.cfg)
+            relayout(mut st, ws, .Move, mut out)
+        }
+        .MoveActive { dx, dy } => {
+            if !floating { return }
+            let r = st.wins[w].float_rect
+            move_float(mut st, w, r.translate(dx, dy), mut out)
+        }
+        .CenterWindow => {
+            if !floating { return }
+            let r = st.wins[w].float_rect
+            move_float(mut st, w, r.centered_in(area), mut out)
+        }
+        _ => {}
+    }
+}
+
+/// Gives a floating window a new rect. A fullscreen one keeps covering.
+priv fn move_float(mut st: State, w: u64, r: hm.Rect, mut out: Vec<hm.Effect>) {
+    let wid = st.wins[w].wid
+    if st.spaces[space_index(st.wins[w].ws)].fs == wid { return }
+    st.wins[w].float_rect = r
+    rehome_float(mut st, w)
+    place(mut st, w, r, .Move, mut out)
+}
+
+/// `movewindow` on a floating window: up against that side of the usable area.
+priv fn push_to_edge(mut st: State, w: u64, dir: hm.Dir, mut out: Vec<hm.Effect>) {
+    let r = st.wins[w].float_rect
+    let inner = st.mons[mon_of(st, st.wins[w].ws)].info.usable.inset(st.cfg.general.gaps_out)
+    match dir {
+        .Left => { r.x = inner.x }
+        .Right => { r.x = inner.right() - r.w }
+        .Up => { r.y = inner.y }
+        .Down => { r.y = inner.bottom() - r.h }
+    }
+    move_float(mut st, w, r, mut out)
+}
+
+/// Sends a window to the monitor in a direction. False if there is none.
+priv fn send_toward(mut st: State, w: u64, dir: hm.Dir, mut out: Vec<hm.Effect>) -> bool {
+    let .Some(m) = mon_toward(st, mon_of(st, st.wins[w].ws), dir) else { return false }
+    let ws = st.mons[m].ws
+    send_to(mut st, w, ws, true, mut out)
+    true
+}
+
+priv fn move_focus(mut st: State, dir: hm.Dir, mut out: Vec<hm.Effect>) {
+    let .Some(w) = win_index(st, st.focused) else {
+        // Nothing has focus: the first press picks a window here, or goes to the next monitor.
+        if top_window(st, active_space(st)) != 0 {
+            focus_top(mut st, mut out)
+            return
+        }
+        if mon_toward(st, st.active_mon, dir) is .Some(m) { focus_monitor(mut st, m, mut out) }
+        return
+    }
+    let ws = st.wins[w].ws
+    let m = mon_of(st, ws)
+    let next = if st.wins[w].floating {
+        nearest(st, w, dir)
+    } else {
+        st.spaces[space_index(ws)].tree.neighbor(st.focused, dir, st.mons[m].info.usable, st.cfg)
+    }
+    if next == 0 {
+        if mon_toward(st, m, dir) is .Some(other) {
+            focus_monitor(mut st, other, mut out)
+            return
+        }
+        next = nearest(st, w, dir)
+    }
+    if win_index(st, next) is .Some(n) { focus_and_warp(mut st, n, mut out) }
+}
+
+/// Nearest window of the same workspace in a direction, by geometry. 0 if none.
+priv fn nearest(st: State, w: u64, dir: hm.Dir) -> u32 {
+    let best: u32 = 0
+    let best_d = 0.0
+    for wid in st.spaces[space_index(st.wins[w].ws)].order {
+        if wid == st.wins[w].wid { continue }
+        let .Some(i) = win_index(st, wid) else { continue }
+        let d = distance(st.wins[w].target, st.wins[i].target, dir)
+        if d >= 0.0 && (best == 0 || d < best_d) {
+            best = wid
+            best_d = d
+        }
+    }
+    best
+}
+
+/// `cyclenext`: tiled windows in layout order, then floating ones in the order they opened.
+priv fn cycle(mut st: State, prev: bool, mut out: Vec<hm.Effect>) {
+    let ws = active_space(st)
+    let ring = st.spaces[space_index(ws)].tree.windows()
+    for w in st.wins {
+        if w.ws == ws && w.floating && present(w) { ring.push(w.wid) }
+    }
+    let n = ring.len()
+    if n == 0 { return }
+    let at = ring.index_of(st.focused) ?? (if prev { 0 } else { n - 1 })
+    let next = ring[if prev { (at + n - 1) % n } else { (at + 1) % n }]
+    if next == st.focused { return }
+    if win_index(st, next) is .Some(w) { focus_and_warp(mut st, w, mut out) }
+}
+
+priv fn set_layout(mut st: State, kind: str, mut out: Vec<hm.Effect>) {
+    if kind != "dwindle" && kind != "master" { return }
+    st.cfg.general.layout = kind.clone()
+    apply_layout(mut st)
+    relayout_all(mut st, .Move, mut out)
+}
+
+priv fn apply_layout(mut st: State) {
+    for i in 0..st.spaces.len() {
+        if st.spaces[i].tree.kind() != st.cfg.general.layout {
+            st.spaces[i].tree.set_kind(st.cfg.general.layout)
+        }
+    }
+}

@@ -9,7 +9,7 @@ Package {
                 "shim/hm_core.c"
                 "shim/hm_window.c"
                 "shim/hm_input.c"
-                "shim/hm_border.c"
+                "shim/hm_border.m"
                 "shim/hm_ipc.c"
             ]
             include_dirs: ["shim"]

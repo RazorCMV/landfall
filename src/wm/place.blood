@@ -1,0 +1,148 @@
+/// Geometry: where every window goes, and the `Place` effects that take it there.
+namespace hm.wm
+
+/// Parking spot for a window of a hidden workspace: a bottom corner of its monitor.
+/// macOS refuses to move a window fully off-screen and leaves a small sliver in the
+/// corner. `right` picks the preferred corner. A corner that would push the window onto
+/// a neighboring monitor is skipped.
+priv fn park(st: State, r: hm.Rect, mon: u64, right: bool) -> hm.Rect {
+    let first = corner(st.mons[mon].info.frame, r, right)
+    if !spills(st, first, mon) { return first }
+    let second = corner(st.mons[mon].info.frame, r, !right)
+    if !spills(st, second, mon) { return second }
+    for i in 0..st.mons.len() {
+        let a = corner(st.mons[i].info.frame, r, right)
+        if !spills(st, a, i) { return a }
+        let b = corner(st.mons[i].info.frame, r, !right)
+        if !spills(st, b, i) { return b }
+    }
+    first
+}
+
+priv fn corner(frame: hm.Rect, r: hm.Rect, right: bool) -> hm.Rect {
+    let x = if right { frame.right() - 1.0 } else { frame.x - r.w + 1.0 }
+    hm.Rect { x, y: frame.bottom() - 1.0, w: r.w, h: r.h }
+}
+
+priv fn spills(st: State, r: hm.Rect, mon: u64) -> bool {
+    for i in 0..st.mons.len() {
+        if i != mon && st.mons[i].info.frame.intersects(r) { return true }
+    }
+    false
+}
+
+/// On-screen rect of every window of a workspace, as if it were visible.
+priv fn home_rects(st: State, ws: u32) -> Vec<hm.Placement> {
+    let s = space_index(ws)
+    let mon = st.mons[mon_of(st, ws)].info
+    let out = st.spaces[s].tree.arrange(mon.usable, st.cfg)
+    for i in 0..out.len() {
+        let .Some(w) = win_index(st, out[i].wid) else { continue }
+        if st.wins[w].pseudo {
+            let tile = out[i].rect
+            let size = hm.Rect { w: min2(st.wins[w].float_rect.w, tile.w), h: min2(st.wins[w].float_rect.h, tile.h) }
+            out[i] = hm.Placement { wid: out[i].wid, rect: size.centered_in(tile) }
+        }
+    }
+    for wid in st.spaces[s].order {
+        let .Some(w) = win_index(st, wid) else { continue }
+        if st.wins[w].floating { out.push(hm.Placement { wid, rect: st.wins[w].float_rect }) }
+    }
+    if st.spaces[s].fs != 0 {
+        let full = if st.spaces[s].fs_mode == 0 { mon.frame } else { mon.usable.inset(st.cfg.general.gaps_out) }
+        for i in 0..out.len() {
+            if out[i].wid == st.spaces[s].fs { out[i] = hm.Placement { wid: out[i].wid, rect: full } }
+        }
+    }
+    out
+}
+
+/// Sends every window of a workspace to where it belongs.
+priv fn relayout(mut st: State, ws: u32, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
+    let homes = home_rects(st, ws)
+    for h in homes {
+        if win_index(st, h.wid) is .Some(w) { place(mut st, w, h.rect, anim, mut out) }
+    }
+}
+
+priv fn relayout_all(mut st: State, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
+    for i in 0..st.spaces.len() {
+        let id = st.spaces[i].id
+        relayout(mut st, id, anim, mut out)
+    }
+}
+
+/// Sends one window to `home`, or to its parking spot when its workspace is hidden.
+/// Emits nothing when the window is already there.
+priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
+    let ws = st.wins[w].ws
+    let mon = mon_of(st, ws)
+    let visible = st.mons[mon].ws == ws
+    let right = st.spaces[space_index(ws)].park_right
+    let goal = if visible { home } else { park(st, home, mon, right) }
+    let was_shown = st.wins[w].shown
+    let fresh = st.wins[w].fresh
+    let still = !fresh && !st.wins[w].dirty && goal.near(st.wins[w].target, 0.25)
+    st.wins[w].shown = visible
+    if still { return }
+    st.wins[w].target = goal
+    st.wins[w].fresh = false
+    st.wins[w].dirty = false
+    let from: Option<hm.Rect> = .None
+    if visible && !fresh && !was_shown { from = .Some(park(st, home, mon, right)) }
+    let kind = if visible {
+        if fresh { hm.AnimKind.Open } else { anim }
+    } else {
+        if was_shown { hm.AnimKind.Workspace } else { hm.AnimKind.None }
+    }
+    out.push(hm.Effect.Place { wid: st.wins[w].wid, rect: goal, from, anim: kind })
+}
+
+/// Brings every parked window back on screen. Used on exit, so that none stays stuck in
+/// a corner once nobody manages it.
+priv fn unpark_all(st: State, mut out: Vec<hm.Effect>) {
+    for s in st.spaces {
+        if is_visible(st, s.id) { continue }
+        let homes = home_rects(st, s.id)
+        for h in homes {
+            out.push(hm.Effect.Place { wid: h.wid, rect: h.rect, from: .None, anim: .None })
+        }
+    }
+    // A window that was minimized or hidden with its app while parked comes back there.
+    for w in st.wins {
+        if present(w) || w.shown || w.fresh { continue }
+        let usable = st.mons[mon_of(st, w.ws)].info.usable
+        let r = if w.floating { w.float_rect } else { sensible_float(w.float_rect, usable) }
+        out.push(hm.Effect.Place { wid: w.wid, rect: r, from: .None, anim: .None })
+    }
+}
+
+/// A centered floating rect that keeps the size of `r` when that size makes sense.
+priv fn sensible_float(r: hm.Rect, usable: hm.Rect) -> hm.Rect {
+    let w = if r.w < MIN_SIZE || r.w > usable.w * 0.9 { usable.w * 0.6 } else { r.w }
+    let h = if r.h < MIN_SIZE || r.h > usable.h * 0.9 { usable.h * 0.6 } else { r.h }
+    hm.Rect { w, h }.centered_in(usable)
+}
+
+/// Smallest side a dispatcher or a mouse drag gives to a floating window.
+const MIN_SIZE: f64 = 80.0
+
+priv fn min2(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+priv fn max2(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+/// Distance from `a` to `b` going in `dir`, by centers. Sideways distance counts double.
+/// Negative when `b` is not in that direction.
+priv fn distance(a: hm.Rect, b: hm.Rect, dir: hm.Dir) -> f64 {
+    let dx = b.center_x() - a.center_x()
+    let dy = b.center_y() - a.center_y()
+    let ahead = match dir {
+        .Left => 0.0 - dx
+        .Right => dx
+        .Up => 0.0 - dy
+        .Down => dy
+    }
+    if ahead <= 0.5 { return -1.0 }
+    let side = if dir is .Left | .Right { hm.absf(dy) } else { hm.absf(dx) }
+    ahead + 2.0 * side
+}

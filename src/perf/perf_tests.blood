@@ -1,0 +1,189 @@
+namespace hm.perf
+
+priv const FRAME: u64 = 16_666_667
+
+priv fn num(json: str, section: str, key: str) -> u64 fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    std.json.Cursor.new(bytes).field(section)?.field(key)?.as_u64()?
+}
+
+/// The percentile is the top of a bucket, so it sits at most one bucket (1/32) above the truth.
+priv fn assert_near(got: u64, want: u64) {
+    assert got >= want && got <= want + want / 32 + 1
+}
+
+/// Feeds frames separated by `gaps`, starting at `start`.
+priv fn run(mut s: Stats, start: u64, gaps: [u64]) {
+    let now = start
+    s.frame(now, 100_000, 2)
+    for g in gaps {
+        now += g
+        s.frame(now, 100_000, 2)
+    }
+}
+
+test "buckets are contiguous and cover every value" {
+    for i in 1..BUCKETS {
+        assert bucket_low(i) == bucket_high(i - 1) + 1
+        assert bucket_of(bucket_low(i)) == i
+        assert bucket_of(bucket_high(i - 1)) == i - 1
+    }
+    assert bucket_of(0) == 0 && bucket_of(std.u64.MAX) == BUCKETS - 1
+}
+
+test "count, min, max and mean are exact" {
+    let s = Stats.new()
+    let samples: [u64; 4] = [5_000, 1_000, 12_000, 2_000]
+    for ns in samples {
+        s.event(ns)
+    }
+    let j = s.report(true)
+    assert num(j, "events", "count")? == 4
+    assert num(j, "events", "min_ns")? == 1_000
+    assert num(j, "events", "max_ns")? == 12_000
+    assert num(j, "events", "mean_ns")? == 5_000
+    assert num(j, "input_latency", "count")? == 0
+    assert num(j, "frame_time", "count")? == 0
+}
+
+test "percentiles are within one bucket" {
+    let s = Stats.new()
+    for i in 1..=1000 {
+        // Descending order, so the result cannot depend on arrival order.
+        s.input((1001 - i) * 1_000)
+    }
+    let j = s.report(true)
+    assert_near(num(j, "input_latency", "p50_ns")?, 500_000)
+    assert_near(num(j, "input_latency", "p95_ns")?, 950_000)
+    assert_near(num(j, "input_latency", "p99_ns")?, 990_000)
+}
+
+test "percentiles stay inside min and max" {
+    let s = Stats.new()
+    for _ in 0..10 {
+        s.event(300)
+    }
+    let j = s.report(true)
+    assert num(j, "events", "p50_ns")? == 300 && num(j, "events", "p99_ns")? == 300
+    let slow = Stats.new()
+    slow.event(5_000_000_000)
+    assert num(slow.report(true), "events", "p99_ns")? == 5_000_000_000
+}
+
+test "a single outlier shows in max and not in p50" {
+    let s = Stats.new()
+    for _ in 0..99 {
+        s.event(20_000)
+    }
+    s.event(80_000_000)
+    let j = s.report(true)
+    assert_near(num(j, "events", "p50_ns")?, 20_000)
+    assert_near(num(j, "events", "p99_ns")?, 20_000)
+    assert num(j, "events", "max_ns")? == 80_000_000
+}
+
+test "frame pacing counts a long gap as dropped" {
+    let s = Stats.new()
+    let gaps = Vec.filled(59, FRAME)
+    gaps[30] = 50_000_000
+    run(mut s, 1_000, gaps)
+    let j = s.report(true)
+    assert num(j, "frame_pacing", "frames")? == 60
+    assert num(j, "frame_pacing", "intervals")? == 59
+    assert num(j, "frame_pacing", "worst_interval_ns")? == 50_000_000
+    assert num(j, "frame_pacing", "mean_interval_ns")? == (58 * FRAME + 50_000_000) / 59
+    assert_near(num(j, "frame_pacing", "median_interval_ns")?, FRAME)
+    assert num(j, "frame_pacing", "dropped_frames")? == 1
+    assert num(j, "frame_pacing", "window_frames")? == 120
+    assert num(j, "frame_time", "count")? == 60
+    assert s.report(false).contains("60 frames, 58.0 fps, dropped 1")
+}
+
+test "jitter is not dropped and a skipped refresh is" {
+    let s = Stats.new()
+    let base: u64 = 8_333_333
+    run(mut s, 0, [base, base * 12 / 10, base * 8 / 10, base, base * 14 / 10, base])
+    assert num(s.report(true), "frame_pacing", "dropped_frames")? == 0
+    let skipped = Stats.new()
+    run(mut skipped, 0, [base, base, base * 2, base, base * 16 / 10])
+    assert num(skipped.report(true), "frame_pacing", "dropped_frames")? == 2
+}
+
+test "the gap between animation runs is not an interval" {
+    let s = Stats.new()
+    run(mut s, 0, [FRAME, FRAME])
+    s.idle()
+    run(mut s, 5_000_000_000, [FRAME, FRAME])
+    let j = s.report(true)
+    assert num(j, "frame_pacing", "frames")? == 6
+    assert num(j, "frame_pacing", "intervals")? == 4
+    assert num(j, "frame_pacing", "worst_interval_ns")? == FRAME
+    assert num(j, "frame_pacing", "dropped_frames")? == 0
+    assert s.report(false).contains("60.0 fps")
+}
+
+test "reset clears everything" {
+    let s = Stats.new()
+    s.event(5_000)
+    s.input(6_000)
+    run(mut s, 0, [FRAME])
+    s.reset()
+    assert s.report(true) == Stats.new().report(true)
+    assert s.report(false) == Stats.new().report(false)
+    // The first frame after a reset starts a new run.
+    s.frame(9_000_000_000, 1, 1)
+    assert num(s.report(true), "frame_pacing", "intervals")? == 0
+}
+
+test "the JSON report is one valid document with stable keys" {
+    let s = Stats.new()
+    s.event(5_000)
+    run(mut s, 0, [FRAME])
+    let j = s.report(true)
+    let _pretty = std.json.format_pretty(j)?
+    for section in ["events", "input_latency", "frame_time"] {
+        for key in ["count", "min_ns", "max_ns", "mean_ns", "p50_ns", "p95_ns", "p99_ns"] {
+            let _value = num(j, section, key)?
+        }
+    }
+    for key in ["frames", "intervals", "mean_interval_ns", "median_interval_ns", "worst_interval_ns", "dropped_frames", "window_frames"] {
+        let _value = num(j, "frame_pacing", key)?
+    }
+    let bytes = std.bytes.of_str(j)
+    let fps = std.json.Cursor.new(bytes).field("frame_pacing")?.field("fps")?.as_f64()?
+    assert fps > 59.9 && fps < 60.1
+}
+
+test "the text report uses plain words and units" {
+    let empty = Stats.new().report(false)
+    assert empty.contains("events") && empty.contains("input latency")
+    assert empty.contains("frame time") && empty.contains("frame pacing")
+    assert empty.contains("no animation measured yet")
+    let s = Stats.new()
+    s.event(2_500)
+    s.input(3_240_000)
+    let text = s.report(false)
+    assert text.contains("2.5 us") && text.contains("3.2 ms")
+}
+
+@budget(max_heap_allocs: 0)
+priv fn record_many(mut s: Stats) {
+    for i in 0..2_000 {
+        s.event(i * 997)
+        s.input(i * 100_003)
+        s.frame(i * FRAME, i * 13, 4)
+        if i % 100 == 0 {
+            s.idle()
+        }
+    }
+    s.reset()
+    s.event(1)
+}
+
+test "recording never allocates" {
+    let s = Stats.new()
+    s.event(1)
+    record_many(mut s)
+    // The wrapper ends with a reset and one event.
+    assert num(s.report(true), "events", "count")? == 1
+}

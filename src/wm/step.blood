@@ -1,0 +1,74 @@
+/// The entry point: one platform fact in, the orders it causes out.
+namespace hm.wm
+
+pub fn step(mut st: State, ev: hm.Event, now_ns: u64) -> Vec<hm.Effect> {
+    st.now = now_ns
+    let out: Vec<hm.Effect> = []
+    match ev {
+        .MouseMoved { x, y } => mouse_moved(mut st, x, y, mut out)
+        .MouseDrag { x, y, button } => mouse_drag(mut st, x, y, button, mut out)
+        .MouseDown { x, y, button, mods, wid } => mouse_down(mut st, x, y, button, mods, wid, mut out)
+        .MouseUp { x, y, button } => mouse_up(mut st, x, y, button, mut out)
+        .WindowCreated(info) => created(mut st, info, mut out)
+        .WindowDestroyed(wid) => destroyed(mut st, wid, mut out)
+        .WindowFocused(wid) => os_focused(mut st, wid, mut out)
+        .WindowMoved { wid, rect: r } => user_changed(mut st, wid, r, false, mut out)
+        .WindowResized { wid, rect: r } => user_changed(mut st, wid, r, true, mut out)
+        .WindowMinimized(wid) => set_absent_id(mut st, wid, .Minimized, true, mut out)
+        .WindowDeminimized(wid) => set_absent_id(mut st, wid, .Minimized, false, mut out)
+        .NativeFullscreen { wid, on } => set_absent_id(mut st, wid, .NativeFs, on, mut out)
+        .AppHidden(pid) => app_hidden(mut st, pid, true, mut out)
+        .AppShown(pid) => app_hidden(mut st, pid, false, mut out)
+        .TitleChanged { wid, title } => {
+            if win_index(st, wid) is .Some(w) { st.wins[w].title = title.clone() }
+        }
+        .Hotkey { id, repeat } => {
+            if id.to_u64() >= st.cfg.binds.len() { return out }
+            if repeat && !st.cfg.binds[id.to_u64()].repeat { return out }
+            let d = st.cfg.binds[id.to_u64()].dispatch.clone()
+            dispatch(mut st, d, mut out)
+        }
+        .MonitorsChanged(mons) => monitors_changed(mut st, mons, mut out)
+        .Dispatch(d) => dispatch(mut st, d, mut out)
+        .Reload(cfg) => {
+            st.cfg = cfg.clone()
+            st.rules = compile_rules(cfg.rules)
+            ensure_spaces(mut st, cfg.workspaces)
+            apply_layout(mut st)
+            relayout_all(mut st, .Move, mut out)
+        }
+    }
+    out
+}
+
+/// Read-only view for IPC queries.
+pub fn snapshot(st: State) -> hm.Snapshot {
+    let snap = hm.Snapshot { active_window: st.focused, active_workspace: active_space(st) }
+    for m in st.mons { snap.monitors.push(m.info) }
+    for w in st.wins {
+        let s = space_index(w.ws)
+        snap.windows.push(hm.WindowView {
+            wid: w.wid
+            pid: w.pid
+            app_id: w.app_id.clone()
+            app_name: w.app_name.clone()
+            title: w.title.clone()
+            rect: w.target
+            workspace: w.ws
+            monitor: st.spaces[s].monitor
+            floating: w.floating
+            fullscreen: st.spaces[s].fs == w.wid
+            focused: st.focused == w.wid
+        })
+    }
+    for s in st.spaces {
+        snap.workspaces.push(hm.WorkspaceView {
+            id: s.id
+            monitor: s.monitor
+            windows: s.order.len()
+            active: is_visible(st, s.id)
+            layout: s.tree.kind()
+        })
+    }
+    snap
+}

@@ -21,6 +21,7 @@ priv struct Shell {
     /// `HYPRMAC_ONLY`: when set, only windows of these apps are managed.
     only: str = ""
     ignored: Set<u32> = []
+    stats: hm.perf.Stats
 }
 
 priv fn home() -> str needs { std.sys.Env } {
@@ -146,6 +147,12 @@ priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shi
     let buf: Vec<u8> = Vec.filled(4096, 0)
     let n = hm.platform.Shim.ipc_read(client, mut buf)
     let line = std.text.from_utf8_slice(buf[0..n]) ?? ""
+    let word = line.trim()
+    if word == "stats" || word == "-j stats" || word == "stats reset" {
+        if word == "stats reset" { sh.stats.reset() }
+        hm.platform.Shim.ipc_reply(client, sh.stats.report(word == "-j stats"))
+        return
+    }
     let p = hm.ipc.parse(line)
     let reply: str = match p.request {
         .Dispatch { name, args } => {
@@ -212,6 +219,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         cfg: cfg.clone()
         conf_path
         only: std.os.env("HYPRMAC_ONLY") ?? ""
+        stats: hm.perf.Stats.new()
     }
     apply_input(cfg)
     if hm.platform.Shim.ipc_listen(sock) != 0 {
@@ -227,6 +235,8 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         let k = raw.kind
         if k == hm.platform.EV_FRAME {
             pump(mut sh, now)
+            sh.stats.frame(now, hm.platform.Shim.now_ns() - now, sh.frames.len())
+            if !sh.clock_on { sh.stats.idle() }
             continue
         }
         if skip_unmanaged(mut sh, raw, now) { continue }
@@ -247,6 +257,13 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         }
         // Apply the first frame now instead of waiting for the next display refresh.
         pump(mut sh, now)
+        let done = hm.platform.Shim.now_ns()
+        sh.stats.event(done - now)
+        if k == hm.platform.EV_HOTKEY || k == hm.platform.EV_IPC {
+            // Input latency starts at the platform's own timestamp when it has one.
+            let start = if raw.t_ns != 0 && raw.t_ns <= done { raw.t_ns } else { now }
+            sh.stats.input(done - start)
+        }
     }
     hm.platform.Shim.border_set(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0.0)
     hm.platform.Shim.shutdown()

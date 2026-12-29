@@ -1,0 +1,161 @@
+/// Built-in latency and frame pacing measurement for the event loop.
+/// Pure: every time arrives as an argument. Recording a sample never allocates.
+namespace hm.perf
+
+// The buckets are log-linear: 32 per power of two, so a bucket is about 3% wide.
+// They cover 2^10 ns (about 1 us) to 2^30 ns (about 1.07 s).
+// Bucket 0 holds everything shorter and the last bucket everything longer.
+priv const SUB_BITS: u64 = 5
+priv const SUB: u64 = 32
+priv const MIN_EXP: u64 = 10
+priv const MAX_EXP: u64 = 30
+priv const BUCKETS: u64 = 642
+
+priv struct Hist {
+    buckets: Vec<u64>
+    count: u64 = 0
+    sum: u64 = 0
+    min: u64 = 0
+    max: u64 = 0
+}
+
+pub struct Stats {
+    priv steps: Hist
+    priv inputs: Hist
+    priv ticks: Hist
+    /// Time between consecutive frames of one animation run.
+    priv gaps: Hist
+    priv frames: u64 = 0
+    priv window_frames: u64 = 0
+    priv last_frame: Option<u64> = .None
+}
+
+priv fn new_hist() -> Hist {
+    Hist { buckets: Vec.filled(BUCKETS, 0) }
+}
+
+priv fn bucket_of(ns: u64) -> u64 {
+    if ns < (1 << MIN_EXP) { return 0 }
+    if ns >= (1 << MAX_EXP) { return BUCKETS - 1 }
+    let exp: u64 = 63 - ns.leading_zeros()
+    1 + (exp - MIN_EXP) * SUB + ((ns >> (exp - SUB_BITS)) - SUB)
+}
+
+/// The smallest value a bucket holds.
+priv fn bucket_low(i: u64) -> u64 {
+    if i == 0 { return 0 }
+    if i == BUCKETS - 1 { return 1 << MAX_EXP }
+    let exp = MIN_EXP + (i - 1) / SUB
+    (SUB + (i - 1) % SUB) << (exp - SUB_BITS)
+}
+
+/// The largest value a bucket holds.
+priv fn bucket_high(i: u64) -> u64 {
+    if i == BUCKETS - 1 { std.u64.MAX } else { bucket_low(i + 1) - 1 }
+}
+
+priv fn bucket_mid(i: u64) -> u64 {
+    if i == BUCKETS - 1 { bucket_low(i) } else { (bucket_low(i) + bucket_high(i)) / 2 }
+}
+
+priv fn record(mut h: Hist, ns: u64) {
+    if h.count == 0 || ns < h.min {
+        h.min = ns
+    }
+    if ns > h.max {
+        h.max = ns
+    }
+    h.count += 1
+    h.sum += ns
+    let i = bucket_of(ns)
+    h.buckets[i] += 1
+}
+
+priv fn clear(mut h: Hist) {
+    for b in mut h.buckets {
+        b = 0
+    }
+    h.count = 0
+    h.sum = 0
+    h.min = 0
+    h.max = 0
+}
+
+priv fn mean(h: Hist) -> u64 {
+    if h.count == 0 { 0 } else { h.sum / h.count }
+}
+
+/// The bucket holding the sample of rank `ceil(pct / 100 * count)`.
+priv fn rank_bucket(h: Hist, pct: u64) -> u64 {
+    let rank = (h.count * pct + 99) / 100
+    let seen: u64 = 0
+    for i in 0..BUCKETS {
+        seen += h.buckets[i]
+        if seen >= rank { return i }
+    }
+    BUCKETS - 1
+}
+
+/// Reports the top of the bucket, so a latency is never understated.
+priv fn percentile(h: Hist, pct: u64) -> u64 {
+    if h.count == 0 { return 0 }
+    std.num.clamp(bucket_high(rank_bucket(h, pct)), h.min, h.max)
+}
+
+/// Intervals longer than 1.5 times the median. Both sides use bucket midpoints.
+priv fn dropped(gaps: Hist) -> u64 {
+    if gaps.count == 0 { return 0 }
+    let median = bucket_mid(rank_bucket(gaps, 50))
+    let n: u64 = 0
+    for i in 0..BUCKETS {
+        if bucket_mid(i) * 2 > median * 3 {
+            n += gaps.buckets[i]
+        }
+    }
+    n
+}
+
+pub fn Stats.new() -> Stats {
+    Stats { steps: new_hist(), inputs: new_hist(), ticks: new_hist(), gaps: new_hist() }
+}
+
+/// One handled event: `step_ns` is how long the core took (event read -> effects applied).
+pub fn Stats.event(mut s: Stats, step_ns: u64) {
+    record(mut s.steps, step_ns)
+}
+
+/// A hotkey or IPC dispatch: `latency_ns` is from the platform's event timestamp to the first frame handed to the shim.
+pub fn Stats.input(mut s: Stats, latency_ns: u64) {
+    record(mut s.inputs, latency_ns)
+}
+
+/// A frame-clock tick while animating: `now_ns` is the tick time, `tick_ns` is how long computing and sending the frame took, `windows` is how many window frames were sent.
+pub fn Stats.frame(mut s: Stats, now_ns: u64, tick_ns: u64, windows: u64) {
+    record(mut s.ticks, tick_ns)
+    if s.last_frame is .Some(prev) && now_ns >= prev {
+        record(mut s.gaps, now_ns - prev)
+    }
+    s.last_frame = .Some(now_ns)
+    s.frames += 1
+    s.window_frames += windows
+}
+
+/// The animation stopped: the next frame starts a new run (do not count the idle gap as a frame interval).
+pub fn Stats.idle(mut s: Stats) {
+    s.last_frame = .None
+}
+
+pub fn Stats.reset(mut s: Stats) {
+    clear(mut s.steps)
+    clear(mut s.inputs)
+    clear(mut s.ticks)
+    clear(mut s.gaps)
+    s.frames = 0
+    s.window_frames = 0
+    s.last_frame = .None
+}
+
+/// Human-readable report, or JSON when `json` is true.
+pub fn Stats.report(s: Stats, json: bool) -> str {
+    if json { json_report(s) } else { text_report(s) }
+}
