@@ -152,3 +152,28 @@ test "dispatch text round trips every variant" {
         }
     }
 }
+
+test "scrolling options change and print at run time" {
+    let c = Config {}
+    let pairs: Vec<(str, str, str)> = [
+        ("general:layout", "scrolling", "scrolling")
+        ("scrolling:column_width", "0.4", "0.400000")
+        ("scrolling:fullscreen_on_one_column", "false", "0")
+        ("scrolling:focus_fit_method", "0", "0")
+        ("scrolling:follow_focus", "2", "2")
+        ("scrolling:follow_min_visible", "1", "1.000000")
+        ("scrolling:explicit_column_widths", "0.25,0.5", "0.25, 0.5")
+        ("scrolling:wrap_focus", "0", "0")
+        ("scrolling:wrap_swapcol", "0", "0")
+        ("scrolling:direction", "left", "left")
+    ]
+    for p in pairs {
+        match p {
+            (name, value, shown) => {
+                let r = apply_keyword(c, name, value)
+                assert r.error == "" && (get_option(r.config, name) ?? "") == shown
+            }
+        }
+    }
+    assert !apply_keyword(c, "scrolling:column_width", "2").error.is_empty()
+}

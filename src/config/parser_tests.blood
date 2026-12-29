@@ -334,3 +334,18 @@ test "a huge number is rejected" {
         "line 1: expected a number, got '99999999999999999999'"
     ])
 }
+
+test "scrolling section" {
+    let p = parse("general:layout = scrolling\nscrolling {\n column_width = 0.4\n fullscreen_on_one_column = false\n focus_fit_method = 2\n follow_focus = false\n follow_min_visible = 0.25\n explicit_column_widths = \"0.25, 0.75\"\n wrap_focus = no\n wrap_swapcol = 0\n direction = left\n}")
+    let s = p.config.scrolling.clone()
+    assert p.errors.len() == 0 && p.config.general.layout == "scrolling"
+    assert s.column_width == 0.4 && !s.fullscreen_on_one_column && s.focus_fit_method == 2 && s.follow_focus == 0
+    assert s.follow_min_visible == 0.25 && s.explicit_column_widths == [0.25f64, 0.75]
+    assert !s.wrap_focus && !s.wrap_swapcol && s.direction == "left"
+    // The defaults of Hyprland.
+    let d = Scrolling {}
+    assert d.column_width == 0.5 && d.focus_fit_method == 1 && d.follow_focus == 1 && d.follow_min_visible == 0.4
+    let bad = parse("scrolling {\n column_width = 0\n focus_fit_method = 3\n follow_focus = maybe\n explicit_column_widths = 0.5, 7\n direction = around\n}")
+    assert bad.errors.len() == 5 && bad.config.scrolling.column_width == 0.5
+    assert bad.config.scrolling.explicit_column_widths.len() == 4
+}
