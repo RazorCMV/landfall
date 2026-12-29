@@ -70,7 +70,7 @@ else
     turn nativedrag mousebinds
     turn hotkeys races
     turn scrolling columns tapeoptions
-    turn scrollmotion
+    turn scrollmotion slides
     turn latency smoothness moveonly slowapp idle
 fi
 [ -n "$HYPRMAC_E2E" ] || /usr/bin/env python3 "$root/scripts/e2e.py" "$work" --summary

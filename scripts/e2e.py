@@ -472,8 +472,16 @@ class Watch:
         return [r for at, r in self.changes[wid] if at < t][-1]
 
 
+# macOS keeps this much of a window on screen, so a sliding window waits there.
+STRIP = 42
+
+
 def motion(watch, wid, start, end):
-    """How one window moved between two times."""
+    """How one window moved between two times.
+
+    A window that enters or leaves the view slides along its own row. While only the strip that
+    macOS insists on is showing, it cannot move, so that part does not count as a gap.
+    """
     steps = watch.between(wid, start, end)
     need(len(steps) >= 2, f"window {wid} changed position {len(steps)} time(s): no animation")
     origin, target = watch.before(wid, start), steps[-1][1]
@@ -484,10 +492,18 @@ def motion(watch, wid, start, end):
         prev = r
     times = [t for t, _ in steps]
     span = (times[-1] - times[0]) / 1e6
+    off_row = None
+    if parked(origin) != parked(target):
+        row = origin[1] if parked(target) else target[1]
+        off_row = max((abs(r[1] - row) for _, r in steps if not parked(r)), default=0)
+        times = [t for t, r in steps if visible(r)[0] > STRIP and not parked(r)]
+        need(len(times) >= 2, f"window {wid} jumped instead of sliding")
+    paced = (times[-1] - times[0]) / 1e6
     return {
+        "off_row": off_row,
         "lag": (times[0] - start) / 1e6,
         "span": span,
-        "rate": (len(steps) - 1) / span * 1000 if span else 0,
+        "rate": (len(times) - 1) / paced * 1000 if paced else 0,
         "gap": max(b - a for a, b in zip(times, times[1:])) / 1e6,
         "back": back,
         "steps": len(steps),
@@ -512,6 +528,11 @@ def report_motion(label, moves):
         frames = round(worst("gap") / FRAME_MS)
         c.note = f"largest {worst('gap'):.0f} ms, {frames} frames"
         need(frames <= MAX_GAP_FRAMES, c.note)
+    rows = [m["off_row"] for m in moves if m["off_row"] is not None]
+    if rows:
+        with case(f"{label}: windows enter and leave along their own row") as c:
+            c.note = f"up to {max(rows):.0f} pt off, {len(rows)} slides"
+            need(max(rows) <= TOL, c.note)
     with case(f"{label}: never jumps back") as c:
         c.note = f"largest step back {worst('back'):g} pt"
         need(worst("back") <= 1.0, c.note)
@@ -1864,6 +1885,82 @@ def tapeoptions():
             hminput("move", *map(float, back))
 
 
+def need_all_parked(rects, wids):
+    bad = {w: rects[w] for w in wids if not parked(rects[w])}
+    need(not bad, "not in a corner: " + ", ".join(f"{w} {fmt(r)}" for w, r in bad.items()))
+
+
+def need_slides(w, wids, start, right=None):
+    """Every window went along its row, and to or from the right side if asked."""
+    for wid in wids:
+        m = motion(w, wid, start, now_ns())
+        need(m["off_row"] is not None, f"window {wid} neither entered nor left")
+        need(m["off_row"] <= TOL, f"window {wid} was {m['off_row']:.0f} pt off its row")
+        need(m["back"] <= 1, f"window {wid} stepped back {m['back']:g} pt")
+        if right:
+            r = w.before(wid, start) if parked(w.before(wid, start)) else w.changes[wid][-1][1]
+            need(r[0] > FULL[2] / 2, f"window {wid} used the left side: {fmt(r)}")
+
+
+def slides():
+    """Windows that leave and enter the view while animations run, and what interrupts them."""
+    with Session(3, anim=True, live=False) as s:
+        home, wids = s.real(), s.wids()
+        with case("slide: every window that left a workspace ends in a corner"):
+            need_all_parked(s.do("workspace", "2"), wids)
+            need_rings(s, [])
+            need_same(s.do("workspace", "1"), home, "after coming back")
+        for wait in (0.1, 0.25, 0.45):
+            with case(f"slide: turning back after {wait * 1000:.0f} ms leaves every window in place"):
+                s.send("workspace", "2")
+                time.sleep(wait)
+                s.send("workspace", "1")
+                need_same(s.settle(), home, "after turning back")
+        with case("slide: there, back and there again within 300 ms ends in the corners"):
+            for space in ("2", "1", "2"):
+                s.send("workspace", space)
+                time.sleep(0.1)
+            need_all_parked(s.settle(), wids)
+            need_same(s.do("workspace", "1"), home, "after coming back")
+        with case("slide: a window sent away silently leaves along its row"):
+            me = s.active()
+            with Watch(s) as w:
+                start = now_ns()
+                s.send("movetoworkspacesilent", "3")
+                time.sleep(ANIM_MS / 1000 + 0.2)
+            need_all_parked(s.settle(), [me])
+            need_slides(w, [me], start)
+        with case("slide: a special workspace leaves and enters on the right"):
+            me = s.active()
+            for what in (("movetoworkspacesilent", "special"), ("togglespecialworkspace",), ("togglespecialworkspace",)):
+                with Watch(s) as w:
+                    start = now_ns()
+                    s.send(*what)
+                    time.sleep(ANIM_MS / 1000 + 0.2)
+                need_slides(w, [me], start, right=True)
+            need_all_parked(s.settle(), [me])
+    for wait in (0.1, 0.3):
+        with case(f"slide: kill {wait * 1000:.0f} ms into a slide brings every window back"):
+            with Session(3, anim=True, live=False) as s:
+                s.send("workspace", "2")
+                time.sleep(wait)
+                s.ask("kill")
+                need(s.daemon.wait(5) == 0, f"exit code {s.daemon.returncode}")
+                bad = [r for r in s.settle().values() if visible(r)[0] * visible(r)[1] < 0.95 * r[2] * r[3]]
+                need(not bad, f"still off screen: {' '.join(fmt(r) for r in bad)}")
+    with Session(3) as s:
+        with case("slide: with animations off a window goes straight to its corner"):
+            home, wids = s.real(), s.wids()
+            with Watch(s) as w:
+                start = now_ns()
+                s.send("workspace", "2")
+                time.sleep(0.4)
+            need_all_parked(s.settle(), wids)
+            strips = [r for wid in wids for _, r in w.between(wid, start, now_ns()) if not parked(r) and visible(r)[0] <= STRIP]
+            need(not strips, f"it showed as a strip: {[fmt(r) for r in strips]}")
+            need_same(s.do("workspace", "1"), home, "after coming back")
+
+
 def scrollmotion():
     """How a scroll looks and how soon it starts."""
     with case("scroll: the layout exists") as there:
@@ -1888,10 +1985,8 @@ def scrollmotion():
                     if len(steps) < 2:
                         continue
                     origin, target = w.before(wid, start), steps[-1][1]
-                    if parked(target):
-                        continue
-                    if parked(origin):
-                        slides.append(max(abs(r[1] - TILED_ALONE[1]) for _, r in steps[1:]))
+                    if parked(target) or parked(origin):
+                        slides.append(motion(w, wid, start, end))
                         continue
                     moves.append(motion(w, wid, start, end))
                     sizes += len({r[2:] for _, r in steps} | {origin[2:]}) - 1
@@ -1900,7 +1995,7 @@ def scrollmotion():
         if moves:
             report_motion("scroll", moves)
         if slides:
-            number("a column scrolling into view", f"is up to {max(slides):.0f} pt away from its row on the way, {len(slides)} columns")
+            report_motion("scroll, columns entering and leaving", slides)
     # Full-width columns, so every step scrolls the whole screen.
     binds = f"bind = {RARE}, f19, layoutmsg, focus l\nbind = {RARE}, f18, layoutmsg, focus r\n"
     for anim in (False, True):
@@ -1925,7 +2020,7 @@ def idle():
             need(later - cpu < 0.02, c.note)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, latency, smoothness, moveonly, slowapp, idle]
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, slides, latency, smoothness, moveonly, slowapp, idle]
 
 
 def main():
