@@ -28,6 +28,8 @@ priv struct Track {
     start_ns: u64
     dur_ns: u64
     curve: Curve
+    /// false: `from` and `to` share one size, so only the origin moves.
+    live_resize: bool
     running: bool
 }
 
@@ -36,6 +38,7 @@ pub struct Engine {
     priv opening: Option<Plan>
     priv moving: Option<Plan>
     priv switching: Option<Plan>
+    priv live_resize: bool
     priv tracks: Vec<Track> = []
 }
 
@@ -44,6 +47,7 @@ pub fn Engine.new(cfg: hm.config.Animations) -> Engine {
         opening: plan_for(cfg, ["windowsIn", "windows", "global"], 7.0)
         moving: plan_for(cfg, ["windowsMove", "windows", "global"], 7.0)
         switching: plan_for(cfg, ["workspaces", "global"], 6.0)
+        live_resize: cfg.live_resize
     }
 }
 
@@ -53,6 +57,7 @@ pub fn Engine.configure(mut e: Engine, cfg: hm.config.Animations) {
     e.opening = next.opening
     e.moving = next.moving
     e.switching = next.switching
+    e.live_resize = next.live_resize
 }
 
 /// New target for a window. `from` overrides the start rect.
@@ -87,6 +92,7 @@ pub fn Engine.place(mut e: Engine, wid: u32, rect: hm.Rect, from: Option<hm.Rect
         start_ns: now_ns
         dur_ns: 0
         curve: Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+        live_resize: e.live_resize
         running: !same(last, rect)
     }
     if plan is .Some(p) {
@@ -95,8 +101,9 @@ pub fn Engine.place(mut e: Engine, wid: u32, rect: hm.Rect, from: Option<hm.Rect
         } else if start.is_none() && kind == .Open {
             start = .Some(popin_rect(rect, p.popin))
         }
-        if start is .Some(s) {
-            track.from = s
+        if start is .Some(s) && moves(s, rect, e.live_resize) {
+            // Without live resize the first frame already has the target size.
+            track.from = if e.live_resize { s } else { hm.Rect { x: s.x, y: s.y, w: rect.w, h: rect.h } }
             track.dur_ns = p.dur_ns
             track.curve = p.curve
             track.running = true
@@ -116,7 +123,7 @@ pub fn Engine.tick(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
     for t in mut e.tracks {
         if !t.running { continue }
         let done = elapsed_ns(t, now_ns) >= t.dur_ns
-        let rect = if done { t.to } else { rounded(value_at(t, now_ns)) }
+        let rect = if done { t.to } else { frame_at(t, now_ns) }
         if done { t.running = false }
         if !same(t.last, rect) {
             t.last = .Some(rect)
@@ -148,6 +155,7 @@ pub fn Engine.sync(mut e: Engine, wid: u32, rect: hm.Rect) {
         start_ns: 0
         dur_ns: 0
         curve: Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+        live_resize: e.live_resize
         running: false
     }
     if track_index(e.tracks, wid) is .Some(i) {
@@ -185,8 +193,19 @@ priv fn value_at(t: Track, now_ns: u64) -> hm.Rect {
     hm.Rect { x: r.x, y: r.y, w: std.f64.max(r.w, 0.0), h: std.f64.max(r.h, 0.0) }
 }
 
-priv fn rounded(r: hm.Rect) -> hm.Rect {
-    hm.Rect { x: std.f64.round(r.x), y: std.f64.round(r.y), w: std.f64.round(r.w), h: std.f64.round(r.h) }
+/// The rect to emit mid-flight, in whole points. A fixed size stays exactly the target's,
+/// so the last frame does not resize the window again.
+priv fn frame_at(t: Track, now_ns: u64) -> hm.Rect {
+    let r = value_at(t, now_ns)
+    let x = std.f64.round(r.x)
+    let y = std.f64.round(r.y)
+    if !t.live_resize { return hm.Rect { x, y, w: t.to.w, h: t.to.h } }
+    hm.Rect { x, y, w: std.f64.round(r.w), h: std.f64.round(r.h) }
+}
+
+/// Without live resize, a change of size alone has nothing to animate.
+priv fn moves(start: hm.Rect, target: hm.Rect, live_resize: bool) -> bool {
+    live_resize || start.x != target.x || start.y != target.y
 }
 
 priv fn popin_rect(target: hm.Rect, scale: f64) -> hm.Rect {

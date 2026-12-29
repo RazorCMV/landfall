@@ -40,6 +40,21 @@ test "nested and flat section forms" {
     assert p.config.decoration.rounding == 4.0
 }
 
+test "animations live_resize in both forms" {
+    for text in ["animations {\n live_resize = false\n}", "animations:live_resize = false"] {
+        let p = parse(text)
+        assert p.errors.len() == 0
+        assert !p.config.animations.live_resize
+    }
+    let on = parse("animations:live_resize = false\nanimations {\n live_resize = true\n}")
+    assert on.errors.len() == 0
+    assert on.config.animations.live_resize
+    assert parse("").config.animations.live_resize == hm.config.Animations {}.live_resize
+    let bad = parse("animations:live_resize = maybe")
+    assert bad.errors.len() == 1
+    assert bad.config.animations.live_resize == hm.config.Animations {}.live_resize
+}
+
 test "dwindle, master, input and animations settings" {
     let p = parse("dwindle {\n preserve_split = off\n force_split = 2\n default_split_ratio = 1.2\n pseudotile = 0\n}\nmaster {\n mfact = 0.6\n new_status = master\n orientation = center\n}\ninput {\n follow_mouse = 0\n}\nanimations {\n enabled = false\n}")
     assert p.errors.len() == 0
