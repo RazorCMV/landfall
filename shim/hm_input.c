@@ -179,15 +179,20 @@ static CGEventRef button_event(CGEventType type, CGEventRef event) {
     // Own the whole gesture, including its up if a modifier was released first.
     if (down) dragging[right] = mouse_mods && mods == mouse_mods;
     bool swallowed = dragging[right];
+    // Keep the target from mouse-down even when the cursor crosses another tile.
+    uint32_t wid = 0;
+    if (down) {
+        wid = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
+        if (!wid) wid = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer);
+    }
+    if (!right && !swallowed && (down || up)) hm_window_press(wid);
     if (!swallowed && type != kCGEventLeftMouseUp) return event;
     CGPoint p = CGEventGetLocation(event);
     if (swallowed) drag_point[right] = p;
     hm_event e = {.a = right, .b = mods, .x = p.x, .y = p.y, .t_ns = CGEventGetTimestamp(event)};
     if (down) {
         e.kind = HM_EV_MOUSE_DOWN;
-        // WindowServer annotates the event before this tap. Avoid a list query here.
-        e.wid = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
-        if (!e.wid) e.wid = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer);
+        e.wid = wid;
         hm_post(&e);
     } else if (up) {
         dragging[right] = false;
@@ -219,6 +224,7 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         if (info == &input_tap) {
             // A release can pass through unseen while the tap is disabled.
+            hm_window_press(0);
             for (unsigned i = 0; i < 2; i++) {
                 if (!dragging[i]) continue;
                 dragging[i] = false;
@@ -344,6 +350,7 @@ int32_t hm_input_start(void) {
 void hm_input_stop(void) {
     hm_mouse_follow(0);
     detach(&input_tap);
+    hm_window_press(0);
     hm_hotkey_clear();
     memset(captured, 0, sizeof(captured));
     mouse_mods = 0;

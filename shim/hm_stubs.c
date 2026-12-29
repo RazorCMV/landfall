@@ -11,6 +11,7 @@ WEAK void hm_shutdown(void) {}
 WEAK void hm_post(const hm_event *ev) { (void)ev; }
 WEAK void hm_post_coalesced(const hm_event *ev) { (void)ev; }
 WEAK void hm_border_stack_dirty(void) {}
+WEAK void hm_window_press(uint32_t wid) { (void)wid; }
 WEAK void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) { (void)wid; (void)x; (void)y; (void)w; (void)h; }
 WEAK int32_t hm_window_start(void) { return 0; }
 WEAK void hm_window_stop(void) {}

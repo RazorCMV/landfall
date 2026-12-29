@@ -27,6 +27,28 @@ static uint32_t stalled_id, focused_id, extra_id;
 static AXUIElementRef app, windows[4];
 static pthread_mutex_t border_lock = PTHREAD_MUTEX_INITIALIZER;
 static hm_frame border;
+#ifdef HM_WINDOW_TEST
+static CGEventSourceRef mouse_source;
+static CGPoint original, cursor;
+static unsigned native_moves;
+
+static void post_mouse(CGEventType type) {
+    CGEventRef event = CGEventCreateMouseEvent(mouse_source, type, cursor, kCGMouseButtonLeft);
+    CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
+    CGEventSetFlags(event, 0);
+    CGEventPost(kCGHIDEventTap, event);
+    CFRelease(event);
+}
+
+static void release_mouse(void) {
+    if (!mouse_source) return;
+    post_mouse(kCGEventLeftMouseUp);
+    CFRelease(mouse_source);
+    mouse_source = NULL;
+    usleep(30000);
+    CGWarpMouseCursorPosition(original);
+}
+#endif
 
 void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) {
     pthread_mutex_lock(&border_lock);
@@ -42,6 +64,9 @@ static hm_frame border_frame(void) {
 }
 
 static void cleanup(void) {
+#ifdef HM_WINDOW_TEST
+    release_mouse();
+#endif
     if (stalled > 0) {
         kill(stalled, SIGKILL);
         waitpid(stalled, NULL, 0);
@@ -213,6 +238,9 @@ static void offscreen(void) {
 }
 
 static void record(hm_event e) {
+#ifdef HM_WINDOW_TEST
+    if (e.wid == ids[0] && e.kind == HM_EV_WINDOW_MOVED && e.a == 1) native_moves++;
+#endif
     if (e.kind == HM_EV_FRAME || e.kind == HM_EV_QUIT) events[e.kind]++;
     if (e.kind == HM_EV_WINDOW_FOCUSED) focused_id = e.wid;
     if (e.kind == HM_EV_HOTKEY && e.a == 1337) events[e.kind]++;
@@ -497,6 +525,60 @@ static void check_focus(int index) {
     CFRelease(focused);
 }
 
+#ifdef HM_WINDOW_TEST
+static void grab_test(bool drag) {
+    hm_frame f = {.wid = ids[0], .x = 450, .y = 160, .w = 360, .h = 250};
+    hm_set_frames(&f, 1);
+    hm_focus_window(f.wid);
+    check_focus(0);
+    for (int i = 0; i < 12; i++) {
+        f.x -= 5;
+        hm_set_frames(&f, 1);
+        pump(16);
+    }
+    double start = f.x;
+    cursor = CGPointMake(start + 180, f.y + 14);
+    require(matches(0, f) && top_window() == f.wid && hm_window_at(cursor.x, cursor.y) == f.wid,
+            "fixture title bar under cursor");
+    require(!CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft),
+            "mouse available");
+    CGEventRef event = CGEventCreate(NULL);
+    original = CGEventGetLocation(event);
+    CFRelease(event);
+    mouse_source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    post_mouse(kCGEventLeftMouseDown);
+    pump(35);
+    native_moves = writes = 0;
+    measured_pid = child;
+    bool monotone = true;
+    double last = start;
+    for (int tick = 1; tick <= 30; ++tick) {
+        // Keep sending frames even after a real core would cancel the animation.
+        f.x -= 5;
+        hm_set_frames(&f, 1);
+        if (drag) {
+            cursor.x = start + 180 + round(tick * 250.0 / 30);
+            post_mouse(kCGEventLeftMouseDragged);
+        }
+        pump(16);
+        double x = position(windows[0]).x;
+        if (x < last) monotone = false;
+        last = x;
+    }
+    pump(60);
+    measured_pid = 0;
+    release_mouse();
+    pump(300);
+    double end = position(windows[0]).x;
+    printf("%s: %u writes while held, %u native moves, x %.0f -> %.0f\n",
+           drag ? "drag" : "click", (unsigned)writes, native_moves, start, end);
+    require(!writes && monotone, "no animation writes during native press");
+    if (drag) require(native_moves && fabs(end - start - 250) < 5, "native drag wins");
+    else require(!native_moves && matches(0, f), "click resumes last frame");
+    require(matches(0, border_frame()), "border follows grab");
+}
+#endif
+
 static void check_hotkey(void) {
     require(!hm_hotkey_register(1337, HM_MOD_SHIFT | HM_MOD_CTRL | HM_MOD_ALT | HM_MOD_SUPER, kVK_F19),
             "register test hotkey");
@@ -623,6 +705,10 @@ int main(int argc, char **argv) {
     kill(child, SIGUSR1);
     await_count(HM_EV_TITLE_CHANGED, 1, "title changed");
     focus_test();
+#ifdef HM_WINDOW_TEST
+    grab_test(true);
+    grab_test(false);
+#endif
     hm_minimize_window(ids[1], 1);
     await_count(HM_EV_WINDOW_MINIMIZED, 1, "minimize");
     hm_minimize_window(ids[1], 0);

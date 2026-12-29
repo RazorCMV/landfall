@@ -1,5 +1,5 @@
 // From the repo root, build with
-// clang -O2 -Wall -Wextra -Werror -DHM_INPUT_TEST shim/{tests/input_ipc,hm_input,hm_ipc}.c -framework CoreGraphics -framework CoreFoundation -o build/input_ipc
+// clang -O2 -Wall -Wextra -Werror -DHM_INPUT_TEST shim/{tests/input_ipc,hm_input,hm_ipc,hm_stubs}.c -framework CoreGraphics -framework CoreFoundation -o build/input_ipc
 #include "../hm_internal.h"
 #include <CoreGraphics/CoreGraphics.h>
 #include <Carbon/Carbon.h>
