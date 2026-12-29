@@ -164,7 +164,7 @@ static void *requests(void *context) {
 }
 
 static void test_lock(const char *program) {
-    // Leave the first listener unpumped until its competitor has exited.
+    // The lock must survive both an unpumped listener and IPC shutdown.
     extern char **environ;
     pid_t pid;
     char *args[] = {(char *)program, "--compete", path, NULL};
@@ -204,6 +204,7 @@ static void test_ipc(const char *program) {
     pthread_join(thread, NULL);
     hm_ipc_stop();
     assert(access(path, F_OK) && errno == ENOENT);
+    test_lock(program);
     fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
     assert(fd >= 0);
     close(fd);

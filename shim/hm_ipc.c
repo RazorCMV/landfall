@@ -360,14 +360,20 @@ int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
     char name[sizeof(bound.sun_path) + sizeof(".lock")];
     memcpy(name, path, len);
     memcpy(name + len, ".lock", sizeof(".lock"));
+    // Shutdown closes IPC before window restoration finishes. Keep the lock
+    // until process exit and reuse it if this process restarts its listener.
+    struct stat st, held;
+    if (instance_lock >= 0 && !fstat(instance_lock, &held) && !lstat(name, &st) &&
+        held.st_dev == st.st_dev && held.st_ino == st.st_ino)
+        return start_listener();
     int fd = open(name, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd < 0) return errno == EWOULDBLOCK ? 2 : -1;
-    struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
         st.st_nlink != 1 || start_listener()) {
         close(fd);
         return -1;
     }
+    if (instance_lock >= 0) close(instance_lock);
     instance_lock = fd;
     return 0;
 }
@@ -385,9 +391,4 @@ void hm_ipc_stop(void) {
     }
     for (int i = 0; i < CLIENTS; i++)
         if (clients[i].source) disconnect(&clients[i]);
-    // Keep the inode stable so concurrent starters always contend on the same lock.
-    if (instance_lock >= 0) {
-        close(instance_lock);
-        instance_lock = -1;
-    }
 }
