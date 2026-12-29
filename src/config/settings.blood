@@ -1,0 +1,53 @@
+/// `section:key = value` lines. Keys that hyprmac cannot honour are ignored without an error.
+namespace hm.config
+
+priv fn setting(mut c: Config, path: str, value: str) fails { Bad } {
+    match path {
+        "general:gaps_in" => { c.general.gaps_in = gap(value)? }
+        "general:gaps_out" => { c.general.gaps_out = gap(value)? }
+        "general:border_size" => { c.general.border_size = size(value)? }
+        "general:col.active_border" => {
+            let g = gradient(value)?
+            c.general.col_active_a = g.first
+            c.general.col_active_b = g.last
+            c.general.col_active_angle = g.angle
+        }
+        "general:col.inactive_border" => { c.general.col_inactive = gradient(value)?.first }
+        "general:layout" => { c.general.layout = one_of(value, ["dwindle", "master"])? }
+        "general:resize_on_border" => { c.general.resize_on_border = boolean(value)? }
+        "decoration:rounding" => { c.decoration.rounding = size(value)? }
+        "dwindle:preserve_split" => { c.dwindle.preserve_split = boolean(value)? }
+        "dwindle:force_split" => { c.dwindle.force_split = whole(value, 2)? }
+        "dwindle:default_split_ratio" => {
+            let r = number(value)?
+            if r < 0.1 || r > 1.9 { fail Bad { why: "default_split_ratio must be from 0.1 to 1.9" } }
+            c.dwindle.default_split_ratio = r
+        }
+        "dwindle:pseudotile" => { c.dwindle.pseudotile = boolean(value)? }
+        "master:mfact" => {
+            let f = number(value)?
+            if f < 0.0 || f > 1.0 { fail Bad { why: "mfact must be from 0 to 1" } }
+            c.master.mfact = f
+        }
+        "master:new_status" => {
+            // `inherit` is valid in Hyprland and keeps the default here.
+            let s = one_of(value, ["master", "slave", "inherit"])?
+            if s != "inherit" { c.master.new_status = s.clone() }
+        }
+        "master:orientation" => {
+            c.master.orientation = one_of(value, ["left", "right", "top", "bottom", "center"])?
+        }
+        // 2 and 3 detach keyboard focus from the mouse, so they count as off.
+        "input:follow_mouse" => { c.input.follow_mouse = if whole(value, 3)? == 1 { 1 } else { 0 } }
+        "animations:enabled" => { c.animations.enabled = boolean(value)? }
+        _ => {}
+    }
+}
+
+priv fn one_of(value: str, allowed: [str]) -> str fails { Bad } {
+    let v = std.text.ascii_lower_str(value)
+    for a in allowed {
+        if v == a { return v.clone() }
+    }
+    fail Bad { why: "unknown value '$value'" }
+}

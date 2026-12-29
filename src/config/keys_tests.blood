@@ -1,0 +1,37 @@
+namespace hm.config
+
+test "keycodes are the macOS ANSI virtual keycodes" {
+    assert keycode("a") == .Some(0)
+    assert keycode("A") == .Some(0)
+    assert keycode("q") == .Some(12)
+    assert keycode("1") == .Some(18)
+    assert keycode("0") == .Some(29)
+    assert keycode("return") == .Some(36)
+    assert keycode("Enter") == .Some(36)
+    assert keycode("space") == .Some(49)
+    assert keycode("tab") == .Some(48)
+    assert keycode("escape") == .Some(53)
+    assert keycode("backspace") == .Some(51)
+    assert keycode("delete") == .Some(117)
+    assert keycode("left") == .Some(123)
+    assert keycode("up") == .Some(126)
+    assert keycode("f1") == .Some(122)
+    assert keycode("f20") == .Some(90)
+    assert keycode("grave") == .Some(50)
+    assert keycode("prior") == .Some(116)
+    assert keycode("next") == .Some(121)
+    assert keycode("code:10") == .None
+    assert keycode("") == .None
+}
+
+test "every listed key has its own code" {
+    let names = "a b c d e f g h i j k l m n o p q r s t u v w x y z 0 1 2 3 4 5 6 7 8 9 return space tab escape backspace delete left right up down f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17 f18 f19 f20 comma period slash semicolon apostrophe minus equal bracketleft bracketright backslash grave home end prior next"
+    let seen: Vec<u32> = []
+    for name in names.split(" ") {
+        let code = keycode(name)
+        assert code.is_some()
+        let c = code.unwrap_or(999)
+        assert !seen.contains(c)
+        seen.push(c)
+    }
+}

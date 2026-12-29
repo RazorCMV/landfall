@@ -1,0 +1,111 @@
+/// Key and modifier names.
+namespace hm.config
+
+/// macOS virtual keycode (`kVK_*`, ANSI layout) for a Hyprland key name. Any case.
+pub fn keycode(name: str) -> Option<u32> {
+    let code: u32 = match std.text.ascii_lower_str(name) {
+        "a" => 0
+        "b" => 11
+        "c" => 8
+        "d" => 2
+        "e" => 14
+        "f" => 3
+        "g" => 5
+        "h" => 4
+        "i" => 34
+        "j" => 38
+        "k" => 40
+        "l" => 37
+        "m" => 46
+        "n" => 45
+        "o" => 31
+        "p" => 35
+        "q" => 12
+        "r" => 15
+        "s" => 1
+        "t" => 17
+        "u" => 32
+        "v" => 9
+        "w" => 13
+        "x" => 7
+        "y" => 16
+        "z" => 6
+        "0" => 29
+        "1" => 18
+        "2" => 19
+        "3" => 20
+        "4" => 21
+        "5" => 23
+        "6" => 22
+        "7" => 26
+        "8" => 28
+        "9" => 25
+        "return" | "enter" => 36
+        "tab" => 48
+        "space" => 49
+        "backspace" => 51
+        "escape" | "esc" => 53
+        "delete" => 117
+        "left" => 123
+        "right" => 124
+        "down" => 125
+        "up" => 126
+        "home" => 115
+        "end" => 119
+        "prior" | "page_up" | "pageup" => 116
+        "next" | "page_down" | "pagedown" => 121
+        "equal" => 24
+        "minus" => 27
+        "bracketright" => 30
+        "bracketleft" => 33
+        "apostrophe" => 39
+        "semicolon" => 41
+        "backslash" => 42
+        "comma" => 43
+        "slash" => 44
+        "period" => 47
+        "grave" => 50
+        "f1" => 122
+        "f2" => 120
+        "f3" => 99
+        "f4" => 118
+        "f5" => 96
+        "f6" => 97
+        "f7" => 98
+        "f8" => 100
+        "f9" => 101
+        "f10" => 109
+        "f11" => 103
+        "f12" => 111
+        "f13" => 105
+        "f14" => 107
+        "f15" => 113
+        "f16" => 106
+        "f17" => 64
+        "f18" => 79
+        "f19" => 80
+        "f20" => 90
+        _ => { return .None }
+    }
+    .Some(code)
+}
+
+/// Keys that exist on Linux only: media keys, scroll wheel, extra buttons and lid switches.
+priv fn is_foreign_key(name: str) -> bool {
+    name.starts_with("xf86") || name.starts_with("mouse") || name.starts_with("switch:")
+}
+
+/// `SUPER SHIFT`, `super+shift` or `SUPER_SHIFT` as `hm.MOD_*` bits.
+priv fn modifiers(s: str) -> u32 fails { Bad } {
+    let bits: u32 = 0
+    for m in words(std.text.ascii_lower_str(s).replace("+", " ").replace("_", " ")) {
+        match m {
+            "super" | "win" | "logo" | "mod4" | "cmd" | "command" => { bits |= hm.MOD_SUPER }
+            "alt" | "mod1" | "opt" | "option" => { bits |= hm.MOD_ALT }
+            "ctrl" | "control" => { bits |= hm.MOD_CTRL }
+            "shift" => { bits |= hm.MOD_SHIFT }
+            _ => { fail Bad { why: "unknown modifier '$m'" } }
+        }
+    }
+    bits
+}
