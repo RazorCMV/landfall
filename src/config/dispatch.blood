@@ -66,7 +66,7 @@ priv fn dispatcher(name: str, args: str) -> Dispatch fails { Bad } {
             if raw.is_empty() { fail Bad { why: "layoutmsg needs a message" } }
             .LayoutMsg(raw.clone())
         }
-        "setlayout" => .SetLayout(one_of(arg, ["dwindle", "master"])?)
+        "setlayout" => .SetLayout(one_of(arg, ["dwindle", "master", "scrolling"])?)
         "reload" => .Reload
         "exit" => .Exit
         _ => { fail Bad { why: "unknown dispatcher '$name'" } }

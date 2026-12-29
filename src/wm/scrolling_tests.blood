@@ -1,0 +1,312 @@
+/// The scrolling layout through the window manager. The monitor is 1000 wide, so two
+/// columns of the default width fill it.
+namespace hm.wm
+
+priv fn strip_cfg() -> hm.config.Config {
+    let cfg = hm.config.Config {
+        mouse_binds: [
+            hm.config.MouseBind { mods: hm.MOD_SUPER, button: 0 }
+            hm.config.MouseBind { mods: hm.MOD_SUPER, button: 1, resize: true }
+        ]
+    }
+    cfg.general.layout = "scrolling"
+    cfg.general.gaps_out = 10.0
+    cfg
+}
+
+/// Windows `1..=n`, each in its own column, the last one focused.
+priv fn strip_of(n: u32) -> State {
+    let st = State.new(strip_cfg(), [screen(1, 0.0, true)])
+    for id in 1..=n { let _ = open(mut st, id) }
+    st
+}
+
+priv fn msg(mut st: State, text: str) -> Vec<hm.Effect> { run(mut st, .LayoutMsg(text.clone())) }
+
+/// Windows that are on screen.
+priv fn seen(st: State) -> str {
+    let out: Vec<u32> = []
+    bordered(st, mut out)
+    let s = ""
+    for wid in out { s.push("$wid ") }
+    s
+}
+
+test "new columns scroll the strip and park what leaves the view" {
+    let st = strip_of(2)
+    let left = at(st, 1)
+    let right = at(st, 2)
+    assert left.x == 12.0 && right.right() == 988.0 && left.w == right.w && seen(st) == "1 2 "
+    let out = open(mut st, 3)
+    assert orders(out) == "focus 3;" && seen(st) == "2 3 "
+    assert placed(out, 1).n == 1 && sits_left(placed(out, 1).rect) && placed(out, 1).anim == .Move
+    assert placed(out, 2).n == 1 && placed(out, 2).rect == left && placed(out, 2).anim == .Move
+    assert placed(out, 3).n == 1 && placed(out, 3).rect == right && placed(out, 3).anim == .Open
+    assert rect(st, 1).is_none() && ws_of(st, 1) == 1
+    assert_sound(st)
+}
+
+test "movefocus scrolls to a parked column, which comes from its corner" {
+    let st = strip_of(4)
+    assert seen(st) == "3 4 "
+    assert orders(run(mut st, .MoveFocus(.Left))) == "focus 3;warp;" && seen(st) == "3 4 "
+    let out = run(mut st, .MoveFocus(.Left))
+    // It slides below the cursor, so the cursor can stay.
+    assert orders(out) == "focus 2;" && active(st) == 2 && seen(st) == "2 3 "
+    assert placed(out, 2).anim == .Move && sits_left(placed(out, 2).from ?? hm.Rect {})
+    assert sits_right(placed(out, 4).rect) && placed(out, 4).anim == .Move
+    // A far jump: both ends change places, and nothing else moves.
+    let _ = msg(mut st, "focus r")
+    let _ = msg(mut st, "focus r")
+    let wrap = msg(mut st, "focus r")
+    assert active(st) == 1 && seen(st) == "1 2 " && placed(wrap, 1).n == 1
+    assert run(mut st, .MoveFocus(.Left)).len() == 0
+    assert_sound(st)
+}
+
+test "a parked column takes no mouse and no border" {
+    let st = strip_of(3)
+    assert seen(st) == "2 3 "
+    // The parked window shows a sliver in the bottom left corner.
+    assert step(mut st, .MouseMoved { x: 0.5, y: 799.5 }, 0).len() == 0 && active(st) == 3
+    assert step(mut st, .MouseDown { x: 0.5, y: 799.5, button: 0, mods: hm.MOD_SUPER, wid: 1 }, 0).len() == 0
+    let clamped = hm.Rect { x: -430.0, y: 768.0, w: 470.0, h: 746.0 }
+    assert step(mut st, .WindowAdjusted { wid: 1, rect: clamped }, LATER).len() == 0
+}
+
+test "a click on a parked window brings it into view, the choice of the OS does not" {
+    let st = strip_of(4)
+    let _ = step(mut st, .WindowDestroyed(4), LATER)
+    assert active(st) == 3
+    // The app has another window, and macOS picks it when one closes.
+    assert orders(step(mut st, .WindowFocused(1), LATER + 1000)) == "focus 3;" && active(st) == 3
+    let out = step(mut st, .WindowFocused(1), 9 * LATER)
+    assert orders(out) == "" && active(st) == 1 && seen(st) == "1 2 "
+    assert_sound(st)
+}
+
+test "part of the next column stays visible at its true place" {
+    let st = strip_of(3)
+    let _ = msg(mut st, "colresize 0.85")
+    // The focused column fits, and the one before it is cut off by the edge of the screen.
+    assert seen(st) == "2 3 " && at(st, 2).x < 0.0 && at(st, 2).right() > 100.0
+    // Too little to focus with the mouse alone.
+    let peek = at(st, 2)
+    assert step(mut st, .MouseMoved { x: peek.right() - 5.0, y: 400.0 }, 0).len() == 0 && active(st) == 3
+    // A sliver under 40 points cannot stay there.
+    let _ = msg(mut st, "colresize 0.97")
+    assert seen(st) == "3 "
+    let _ = msg(mut st, "colresize 1.0")
+    assert seen(st) == "3 " && at(st, 3) == hm.layout.single(screen(1, 0.0, true).usable, st.cfg)
+    assert_sound(st)
+}
+
+test "the mouse focuses a column that is mostly visible, and scrolls once" {
+    let st = strip_of(3)
+    let _ = msg(mut st, "move -200")
+    assert seen(st) == "1 2 3 " && active(st) == 2
+    let c = at(st, 3)
+    let out = step(mut st, .MouseMoved { x: c.x + 20.0, y: 400.0 }, 0)
+    assert active(st) == 3 && orders(out) == "focus 3;" && seen(st) == "2 3 "
+    // The cursor is over another window now. It takes no focus until it leaves that.
+    assert step(mut st, .MouseMoved { x: c.x + 21.0, y: 400.0 }, 0).len() == 0
+}
+
+test "moving windows in and out of columns" {
+    let st = strip_of(3)
+    let _ = run(mut st, .MoveWindow(.Left))
+    assert at(st, 3).x == at(st, 2).x && at(st, 3).y > at(st, 2).y && active(st) == 3 && seen(st) == "1 2 3 "
+    assert orders(run(mut st, .MoveFocus(.Up))) == "focus 2;warp;"
+    let _ = run(mut st, .MoveWindow(.Down))
+    assert at(st, 2).y > at(st, 3).y
+    let _ = run(mut st, .MoveWindow(.Right))
+    assert at(st, 2).x > at(st, 3).x && active(st) == 2
+    let _ = msg(mut st, "consume")
+    assert at(st, 2).x == at(st, 3).x && active(st) == 2
+    let _ = run(mut st, .SwapWindow(.Left))
+    assert at(st, 2).x < at(st, 1).x && active(st) == 2
+    let _ = msg(mut st, "swapcol r")
+    assert at(st, 2).x > at(st, 1).x
+    assert_sound(st)
+}
+
+test "leaving a shared column comes before leaving the monitor" {
+    let st = State.new(strip_cfg(), [screen(1, 0.0, true), screen(2, 1000.0, false)])
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .MoveWindow(.Left))
+    let _ = run(mut st, .MoveWindow(.Right))
+    assert ws_of(st, 2) == 1 && at(st, 2).x > at(st, 1).x
+    let _ = run(mut st, .MoveWindow(.Right))
+    assert ws_of(st, 2) == 2 && active(st) == 2
+    assert_sound(st)
+}
+
+test "columns never show on another monitor" {
+    let st = State.new(strip_cfg(), [screen(1, 0.0, true), screen(2, 1000.0, false)])
+    for id in 1u32..4 { let _ = open(mut st, id) }
+    let _ = run(mut st, .FocusWindow(.Address(1)))
+    let _ = msg(mut st, "colresize 0.7")
+    // Half of the next column would be on the second monitor.
+    assert seen(st) == "1 "
+    assert_sound(st)
+}
+
+test "moving the tape and back" {
+    let st = strip_of(4)
+    let a = at(st, 3)
+    let b = at(st, 4)
+    let _ = msg(mut st, "move +200")
+    assert at(st, 4).x == b.x - 200.0 && active(st) == 4
+    let _ = msg(mut st, "move -200")
+    assert at(st, 3) == a && at(st, 4) == b
+    // Scrolling the focused window away passes focus to the middle column.
+    let out = msg(mut st, "move -900")
+    assert active(st) != 4 && rect(st, active(st)).is_some() && orders(out).starts_with("focus ")
+    assert_sound(st)
+}
+
+test "resizing columns by key, edge and mouse" {
+    let st = strip_of(3)
+    let w = at(st, 3).w
+    let _ = run(mut st, .ResizeActive { dx: -60.0, dy: 0.0 })
+    assert hm.absf(at(st, 3).w - (w - 60.0)) < 1.01 && at(st, 3).right() == 988.0
+    let r = at(st, 2)
+    let _ = step(mut st, .WindowResized { wid: 2, rect: hm.Rect { w: r.w - 90.0, ..r } }, LATER)
+    assert hm.absf(at(st, 2).w - (r.w - 90.0)) < 1.01
+    let c = at(st, 2)
+    let _ = step(mut st, .MouseDown { x: c.right() - 5.0, y: 700.0, button: 1, mods: hm.MOD_SUPER, wid: 2 }, LATER)
+    for i in 1u64..6 { let _ = step(mut st, .MouseDrag { x: c.right() - 5.0 + 20.0 * i.to_f64(), y: 700.0, button: 1 }, LATER) }
+    assert hm.absf(at(st, 2).w - (c.w + 100.0)) < 1.01 && at(st, 2).x == c.x
+    let _ = step(mut st, .MouseUp { x: c.right() + 95.0, y: 700.0, button: 1 }, LATER)
+    assert_sound(st)
+}
+
+test "dropping a window on another column moves it there" {
+    let st = strip_of(2)
+    let home = at(st, 1)
+    let _ = step(mut st, .WindowMoved { wid: 2, rect: at(st, 2).translate(-460.0, 100.0) }, LATER)
+    assert at(st, 2).x == at(st, 1).x && at(st, 2).y > at(st, 1).y
+    // The two share a lone column, which fills the screen.
+    assert at(st, 1).w > home.w
+    let _ = step(mut st, .WindowMoved { wid: 1, rect: at(st, 1).translate(5.0, 5.0) }, 9 * LATER)
+    assert at(st, 1).x == at(st, 2).x
+    assert_sound(st)
+}
+
+test "a window that refuses its column is corrected once" {
+    let st = strip_of(3)
+    let r = at(st, 3)
+    let wide = hm.Rect { w: r.w + 80.0, ..r }
+    assert placed(step(mut st, .WindowAdjusted { wid: 3, rect: wide }, LATER), 3).rect == r
+    assert step(mut st, .WindowAdjusted { wid: 3, rect: wide }, LATER + 1000).len() == 0
+}
+
+test "each workspace has its own strip and comes back as it was" {
+    let st = strip_of(4)
+    let _ = run(mut st, .FocusWindow(.Address(2)))
+    let before = seen(st)
+    let a = at(st, 2)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = open(mut st, 9)
+    assert at(st, 9).w > 900.0 && seen(st) == "9 "
+    let back = run(mut st, .Workspace(.Id(1)))
+    assert seen(st) == before && at(st, 2) == a && active(st) == 2
+    for id in [1u32, 2, 3, 4] { assert placed(back, id).n <= 1 }
+    assert_sound(st)
+}
+
+test "fullscreen, floating and special workspaces" {
+    let st = strip_of(3)
+    let _ = run(mut st, .Fullscreen(0))
+    assert at(st, 3) == hm.Rect { w: 1000.0, h: 800.0 }
+    let _ = msg(mut st, "focus l")
+    assert active(st) == 2 && !view(st, 3).fullscreen
+    let _ = run(mut st, .Fullscreen(1))
+    assert at(st, 2) == hm.layout.single(screen(1, 0.0, true).usable, st.cfg)
+    let _ = run(mut st, .Fullscreen(1))
+    let _ = run(mut st, .ToggleFloating)
+    assert view(st, 2).floating && seen(st) == "1 2 3 "
+    assert msg(mut st, "move +col").len() == 0
+    let _ = run(mut st, .ToggleFloating)
+    assert active(st) == 2 && rect(st, 2).is_some()
+    let _ = run(mut st, .Pseudo)
+    for id in 4u32..8 { let _ = open(mut st, id) }
+    for id in 4u32..8 {
+        let _ = run(mut st, .FocusWindow(.Address(id)))
+        let _ = run(mut st, .MoveToSpecial { name: "term", silent: true })
+    }
+    let _ = run(mut st, .ToggleSpecial("term"))
+    assert view(st, active(st)).special == "term" && at(st, active(st)).x >= 100.0 && at(st, active(st)).right() <= 900.0
+    assert_sound(st)
+}
+
+test "scrolling can be held still, but a parked window still comes into view" {
+    let st = strip_of(4)
+    let _ = msg(mut st, "move -200")
+    let _ = msg(mut st, "inhibit_scroll true")
+    let x = at(st, 3).x
+    let _ = run(mut st, .FocusWindow(.Address(4)))
+    assert at(st, 3).x == x && active(st) == 4
+    let _ = run(mut st, .FocusWindow(.Address(1)))
+    assert active(st) == 1 && rect(st, 1).is_some()
+    let _ = msg(mut st, "inhibit_scroll false")
+    let _ = run(mut st, .FocusWindow(.Address(4)))
+    assert at(st, 4).right() == 988.0
+}
+
+test "exit brings parked columns back on screen" {
+    let st = strip_of(5)
+    let _ = run(mut st, .FocusWindow(.Address(3)))
+    let area = screen(1, 0.0, true).usable
+    let out = run(mut st, .Exit)
+    for id in 1u32..6 {
+        let r = if placed(out, id).n > 0 { placed(out, id).rect } else { at(st, id) }
+        assert r.x >= area.x && r.right() <= area.right() && r.bottom() <= area.bottom()
+    }
+    assert placed(out, 3).n == 0 && orders(out) == "quit;"
+}
+
+test "switching layouts keeps every window and the order" {
+    let st = strip_of(5)
+    let order = st.spaces[0].tree.windows()
+    for kind in ["dwindle", "scrolling", "master", "scrolling"] {
+        let _ = run(mut st, .SetLayout(kind.clone()))
+        assert snapshot(st).workspaces[0].layout == kind && st.spaces[0].tree.windows() == order
+        assert rect(st, active(st)).is_some() && active(st) == 5
+        if kind != "scrolling" { assert seen(st) == "1 2 3 4 5 " }
+        assert_sound(st)
+    }
+    let cfg = strip_cfg()
+    cfg.scrolling.column_width = 1.0
+    let _ = step(mut st, .Reload(cfg), 0)
+    assert seen(st) == "5 "
+}
+
+test "a smaller monitor keeps the focused column in view" {
+    let st = strip_of(4)
+    let small = screen(1, 0.0, true)
+    small.frame.w = 700.0
+    small.usable.w = 700.0
+    let _ = step(mut st, .MonitorsChanged([small]), 0)
+    assert active(st) == 4 && at(st, 4).x >= 0.0 && at(st, 4).right() == 688.0
+    assert_sound(st)
+}
+
+test "a window rule sets the first width of a column" {
+    let cfg = strip_cfg()
+    cfg.rules = [hm.config.WindowRule { action: "scrolling_width 0.25", class: "quiet" }]
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    let _ = step(mut st, .WindowCreated(quiet_win(2)), 0)
+    assert hm.absf(at(st, 2).w - 233.0) < 3.0 && at(st, 1).w > 450.0
+}
+
+test "closing the last column shows the ones before it" {
+    let st = strip_of(4)
+    let out = step(mut st, .WindowDestroyed(4), 0)
+    assert active(st) == 3 && seen(st) == "2 3 " && placed(out, 3).n == 1 && placed(out, 2).n == 1
+    let _ = step(mut st, .WindowMinimized(3), 0)
+    let _ = step(mut st, .WindowDeminimized(3), 0)
+    assert_sound(st)
+}

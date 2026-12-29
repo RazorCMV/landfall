@@ -16,7 +16,11 @@ priv fn mouse_moved(mut st: State, x: f64, y: f64, mut out: Vec<hm.Effect>) {
     if wid == st.hover { return }
     st.hover = wid
     if wid == st.focused { return }
-    if win_index(st, wid) is .Some(w) { focus_window(mut st, w, false, mut out) }
+    if win_index(st, wid) is .Some(w) {
+        // A narrow strip of the next column is not enough. A click takes it.
+        if visible_part(st, w) < st.cfg.scrolling.follow_min_visible { return }
+        focus_window(mut st, w, false, mut out)
+    }
 }
 
 priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u32, mut out: Vec<hm.Effect>) {
@@ -29,7 +33,7 @@ priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u
     let .Some(resize) = bind else { return }
     if win_index(st, wid) is .Some(p) {
         // The sliver of a parked window is not a way to grab the tile below it.
-        if !is_visible(st, st.wins[p].ws) { return }
+        if !on_screen(st, p) { return }
     }
     let hit = if in_front(st, wid) { wid } else { window_at(st, x, y) }
     let .Some(w) = win_index(st, hit) else { return }
@@ -54,7 +58,7 @@ priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u
 priv fn in_front(st: State, wid: u32) -> bool {
     let .Some(w) = win_index(st, wid) else { return false }
     let ws = st.wins[w].ws
-    present(st.wins[w]) && ws == front_space(st, mon_of(st, ws))
+    on_screen(st, w) && ws == front_space(st, mon_of(st, ws))
 }
 
 priv fn mouse_drag(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.Effect>) {
@@ -102,7 +106,13 @@ priv fn mouse_up(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.Eff
     if st.spaces[space_index(st, st.wins[w].ws)].fs == d.wid { return }
     if st.wins[w].floating {
         rehome_float(mut st, w)
-    } else if !d.resize {
+    } else if d.resize {
+        if st.spaces[space_index(st, st.wins[w].ws)].tree.scrolls() {
+            let ws = st.wins[w].ws
+            bring(mut st, w)
+            relayout(mut st, ws, .Move, mut out)
+        }
+    } else {
         let _ = drop_tiled(mut st, w, x, y, mut out)
     }
     st.hover = window_at(st, x, y)

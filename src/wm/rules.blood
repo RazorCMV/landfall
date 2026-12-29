@@ -30,6 +30,8 @@ priv struct Wish {
     center: bool = false
     fullscreen: bool = false
     pseudo: bool = false
+    /// Column width in the scrolling layout, 0 for the default.
+    width: f64 = 0.0
 }
 
 priv fn compile_rules(rules: Vec<hm.config.WindowRule>) -> Vec<Rule> {
@@ -91,6 +93,7 @@ priv fn wish_for(rules: Vec<Rule>, info: hm.WindowInfo) -> Wish {
             }
             "fullscreen" => { wish.fullscreen = on }
             "pseudo" => { wish.pseudo = on }
+            "scrolling_width" => { if r.args.len() > 1 { wish.width = length(r.args[1], 1.0) ?? 0.0 } }
             _ => {}
         }
     }

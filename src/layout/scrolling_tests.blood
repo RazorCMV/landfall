@@ -1,0 +1,332 @@
+/// Scrolling layout. The area is 1200 x 800 and, without gaps, so is the viewport.
+namespace hm.layout
+
+/// Windows `1..=n` in a row, with window `n` in view.
+priv fn tape(n: u32, cfg: hm.config.Config) -> Tree {
+    let t = Tree.new("scrolling")
+    for i in 1..=n {
+        t.insert(i, i - 1, AREA, cfg)
+        t.reveal(i, AREA, cfg)
+    }
+    t
+}
+
+priv fn tell(mut t: Tree, wid: u32, msg: str, cfg: hm.config.Config) -> u32 { t.command(wid, msg, AREA, cfg) }
+
+/// Left edges of windows `1..=n`.
+priv fn lefts(t: Tree, n: u32, cfg: hm.config.Config) -> str {
+    let s = ""
+    for i in 1..=n { s.push("${rect_of(t, i, cfg).x.to_i64()} ") }
+    s
+}
+
+priv fn widths(t: Tree, n: u32, cfg: hm.config.Config) -> str {
+    let s = ""
+    for i in 1..=n { s.push("${rect_of(t, i, cfg).w.to_i64()} ") }
+    s
+}
+
+test "scrolling: columns open to the right and the view follows" {
+    let cfg = flat()
+    assert rect_of(tape(1, cfg), 1, cfg) == AREA
+    let t = tape(4, cfg)
+    assert t.kind() == "scrolling" && t.len() == 4 && t.windows() == [1u32, 2, 3, 4]
+    assert lefts(t, 4, cfg) == "-1200 -600 0 600 " && widths(t, 4, cfg) == "600 600 600 600 "
+    t.reveal(3, AREA, cfg)
+    assert lefts(t, 4, cfg) == "-1200 -600 0 600 "
+    t.reveal(2, AREA, cfg)
+    assert lefts(t, 4, cfg) == "-600 0 600 1200 "
+    // Next to the focused column, not at the end.
+    t.insert(5, 2, AREA, cfg)
+    assert t.windows() == [1u32, 2, 5, 3, 4] && rect_of(t, 5, cfg).x == 600.0 && rect_of(t, 2, cfg).x == 0.0
+}
+
+test "scrolling: a lone column fills the screen only when asked to" {
+    let cfg = flat()
+    cfg.scrolling.fullscreen_on_one_column = false
+    assert rect_of(tape(1, cfg), 1, cfg) == rect(300.0, 0.0, 600.0, 800.0)
+}
+
+test "scrolling: centering puts any column in the middle" {
+    let cfg = flat()
+    cfg.scrolling.focus_fit_method = 0
+    let t = tape(3, cfg)
+    assert lefts(t, 3, cfg) == "-900 -300 300 "
+    t.reveal(1, AREA, cfg)
+    assert lefts(t, 3, cfg) == "300 900 1500 "
+    // Clamped centering shows no space beyond the ends.
+    cfg.scrolling.focus_fit_method = 2
+    t.reveal(1, AREA, cfg)
+    assert lefts(t, 3, cfg) == "0 600 1200 "
+    t.reveal(2, AREA, cfg)
+    assert lefts(t, 3, cfg) == "-300 300 900 "
+    t.reveal(3, AREA, cfg)
+    assert lefts(t, 3, cfg) == "-600 0 600 "
+}
+
+test "scrolling: the same gaps as dwindle" {
+    let cfg = hm.config.Config {}
+    let a = tape(2, cfg)
+    let b = chain("dwindle", 2, cfg)
+    for wid in [1u32, 2] { assert rect_of(a, wid, cfg) == rect_of(b, wid, cfg) }
+    assert rect_of(tape(1, cfg), 1, cfg) == single(AREA, cfg)
+    // A stacked column splits its height like dwindle does.
+    a.move_window(2, .Left, AREA, cfg)
+    let c = chain("dwindle", 3, cfg)
+    assert rect_of(a, 1, cfg).y == rect_of(c, 2, cfg).y && rect_of(a, 1, cfg).h == rect_of(c, 2, cfg).h
+    assert rect_of(a, 2, cfg).y == rect_of(c, 3, cfg).y && rect_of(a, 2, cfg).h == rect_of(c, 3, cfg).h
+}
+
+test "scrolling: widths stay the same on every scroll position" {
+    let cfg = hm.config.Config {}
+    cfg.scrolling.column_width = 0.333
+    let t = tape(5, cfg)
+    let before = widths(t, 5, cfg)
+    for step in ["-37", "-101", "+13", "+1", "-900"] {
+        let _ = tell(mut t, 3, "move $step", cfg)
+        assert widths(t, 5, cfg) == before
+    }
+}
+
+test "scrolling: moving windows in and out of columns" {
+    let cfg = flat()
+    let t = tape(3, cfg)
+    t.move_window(3, .Left, AREA, cfg)
+    assert t.windows() == [1u32, 2, 3] && t.is_stacked(3)
+    assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 600.0, 400.0) && rect_of(t, 3, cfg) == rect(600.0, 400.0, 600.0, 400.0)
+    t.move_window(3, .Up, AREA, cfg)
+    assert t.windows() == [1u32, 3, 2]
+    t.move_window(3, .Up, AREA, cfg)
+    assert t.windows() == [1u32, 3, 2] && t.neighbor(3, .Down, AREA, cfg) == 2 && t.neighbor(3, .Up, AREA, cfg) == 0
+    // Out of the last column, into a new one.
+    t.move_window(3, .Right, AREA, cfg)
+    assert t.windows() == [1u32, 2, 3] && !t.is_stacked(3)
+    t.move_window(3, .Right, AREA, cfg)
+    assert t.windows() == [1u32, 2, 3]
+    t.drop_on(1, 3, true)
+    assert t.windows() == [2u32, 3, 1] && t.is_stacked(1)
+    t.drop_on(1, 3, false)
+    assert t.windows() == [2u32, 1, 3]
+    t.swap(2, 3)
+    assert t.windows() == [3u32, 1, 2]
+}
+
+test "scrolling: a column remembers its focused window" {
+    let cfg = flat()
+    let t = tape(3, cfg)
+    t.move_window(3, .Left, AREA, cfg)
+    t.reveal(2, AREA, cfg)
+    assert t.neighbor(1, .Right, AREA, cfg) == 2
+    t.mark(3)
+    assert t.neighbor(1, .Right, AREA, cfg) == 3 && t.neighbor(3, .Left, AREA, cfg) == 1
+    t.remove(3)
+    assert t.neighbor(1, .Right, AREA, cfg) == 2
+}
+
+test "scrolling: closing a column leaves the view in place" {
+    let cfg = flat()
+    let t = tape(5, cfg)
+    t.reveal(3, AREA, cfg)
+    let at = rect_of(t, 3, cfg)
+    t.remove(1)
+    assert rect_of(t, 3, cfg) == at
+    t.remove(3)
+    assert rect_of(t, 4, cfg) == at
+    for wid in [2u32, 4, 5, 5] { t.remove(wid) }
+    assert t.len() == 0 && t.arrange(AREA, cfg).len() == 0
+}
+
+test "scrolling: colresize" {
+    let cfg = flat()
+    let t = tape(3, cfg)
+    let _ = tell(mut t, 3, "colresize +conf", cfg)
+    assert rect_of(t, 3, cfg).w == 800.0 && rect_of(t, 3, cfg).x == 400.0
+    let _ = tell(mut t, 3, "colresize +conf", cfg)
+    let _ = tell(mut t, 3, "colresize +conf", cfg)
+    assert rect_of(t, 3, cfg).w == 400.0
+    let _ = tell(mut t, 3, "colresize -conf", cfg)
+    assert rect_of(t, 3, cfg).w == 1200.0
+    let _ = tell(mut t, 3, "colresize 0.4", cfg)
+    assert rect_of(t, 3, cfg).w == 480.0
+    let _ = tell(mut t, 3, "colresize -0.15", cfg)
+    assert rect_of(t, 3, cfg).w == 300.0
+    let _ = tell(mut t, 3, "colresize -0.9", cfg)
+    assert rect_of(t, 3, cfg).w == 120.0
+    let _ = tell(mut t, 3, "colresize all 0.25", cfg)
+    assert widths(t, 3, cfg) == "300 300 300 "
+    let _ = tell(mut t, 3, "colresize wide", cfg)
+    assert widths(t, 3, cfg) == "300 300 300 "
+}
+
+test "scrolling: move" {
+    let cfg = flat()
+    let t = tape(4, cfg)
+    assert tell(mut t, 4, "move +col", cfg) == 4 && tell(mut t, 4, "move -col", cfg) == 3
+    assert tell(mut t, 3, "move -col", cfg) == 2 && lefts(t, 4, cfg) == "-600 0 600 1200 "
+    // Focus stays as long as the window is fully visible, then goes to the middle.
+    assert tell(mut t, 3, "move +0", cfg) == 3
+    assert tell(mut t, 2, "move +200", cfg) == 3 && lefts(t, 4, cfg) == "-800 -200 400 1000 "
+    assert tell(mut t, 3, "move -200", cfg) == 3 && lefts(t, 4, cfg) == "-600 0 600 1200 "
+    // Half a screen of space at most, until focus moves again.
+    assert tell(mut t, 3, "move -9000", cfg) == 1 && lefts(t, 4, cfg) == "600 1200 1800 2400 "
+    t.reveal(1, AREA, cfg)
+    assert rect_of(t, 1, cfg).x == 0.0
+    t.reveal(4, AREA, cfg)
+    assert tell(mut t, 4, "move +200", cfg) == 4 && lefts(t, 4, cfg) == "-1400 -800 -200 400 "
+    assert tell(mut t, 4, "move -200", cfg) == 4 && lefts(t, 4, cfg) == "-1200 -600 0 600 "
+}
+
+test "scrolling: fit" {
+    let cfg = flat()
+    let t = tape(4, cfg)
+    let _ = tell(mut t, 4, "fit all", cfg)
+    assert lefts(t, 4, cfg) == "0 300 600 900 "
+    let _ = tell(mut t, 2, "fit active", cfg)
+    assert lefts(t, 4, cfg) == "-300 0 1200 1500 " && rect_of(t, 2, cfg).w == 1200.0
+    let _ = tell(mut t, 3, "fit toend", cfg)
+    assert rect_of(t, 3, cfg) == rect(0.0, 0.0, 600.0, 800.0) && rect_of(t, 4, cfg).x == 600.0
+    let _ = tell(mut t, 3, "fit tobeg", cfg)
+    assert lefts(t, 4, cfg) == "0 400 800 1200 " && rect_of(t, 3, cfg).w == 400.0
+    let _ = tell(mut t, 1, "colresize 0.2", cfg)
+    let _ = tell(mut t, 1, "fit visible", cfg)
+    assert lefts(t, 4, cfg) == "0 300 600 900 "
+    let _ = tell(mut t, 1, "colresize all 0.25", cfg)
+    t.remove(4)
+    let _ = tell(mut t, 2, "fit expand", cfg)
+    assert lefts(t, 3, cfg) == "0 300 900 " && widths(t, 3, cfg) == "300 600 300 "
+}
+
+test "scrolling: center and fit_into_view" {
+    let cfg = flat()
+    let t = tape(5, cfg)
+    let _ = tell(mut t, 3, "center", cfg)
+    assert rect_of(t, 3, cfg).x == 300.0
+    let _ = tell(mut t, 4, "fit_into_view", cfg)
+    assert rect_of(t, 4, cfg).x == 600.0
+}
+
+test "scrolling: focus wraps, or stops at the ends" {
+    let cfg = flat()
+    let t = tape(3, cfg)
+    assert tell(mut t, 3, "focus r", cfg) == 1 && rect_of(t, 1, cfg).x == 0.0
+    assert tell(mut t, 1, "focus l", cfg) == 3 && rect_of(t, 3, cfg).x == 600.0
+    assert tell(mut t, 3, "focus u", cfg) == 3 && tell(mut t, 3, "focus x", cfg) == 3
+    cfg.scrolling.wrap_focus = false
+    assert tell(mut t, 3, "focus r", cfg) == 3
+}
+
+test "scrolling: promote, expel, consume and swapcol" {
+    let cfg = flat()
+    let t = tape(3, cfg)
+    assert tell(mut t, 3, "consume", cfg) == 3
+    assert t.windows() == [1u32, 2, 3] && t.is_stacked(3)
+    let _ = tell(mut t, 2, "promote", cfg)
+    assert t.windows() == [1u32, 3, 2] && !t.is_stacked(3)
+    let _ = tell(mut t, 2, "consume", cfg)
+    // The upper window leaves to the left, the lower one to the right.
+    let _ = tell(mut t, 3, "expel", cfg)
+    assert t.windows() == [1u32, 3, 2]
+    let _ = tell(mut t, 2, "consume", cfg)
+    let _ = tell(mut t, 2, "expel", cfg)
+    assert t.windows() == [1u32, 3, 2] && !t.is_stacked(2)
+    let _ = tell(mut t, 1, "consume_or_expel next", cfg)
+    assert t.windows() == [3u32, 1, 2] && t.is_stacked(1)
+    let _ = tell(mut t, 1, "consume_or_expel prev", cfg)
+    assert t.windows() == [1u32, 3, 2] && !t.is_stacked(1)
+    let _ = tell(mut t, 1, "swapcol r", cfg)
+    assert t.windows() == [3u32, 1, 2]
+    let _ = tell(mut t, 3, "swapcol l", cfg)
+    assert t.windows() == [2u32, 1, 3]
+    cfg.scrolling.wrap_swapcol = false
+    let _ = tell(mut t, 3, "swapcol r", cfg)
+    assert t.windows() == [2u32, 1, 3]
+}
+
+test "scrolling: direction left opens columns on the left" {
+    let cfg = flat()
+    cfg.scrolling.direction = "left"
+    let t = tape(3, cfg)
+    assert t.windows() == [3u32, 2, 1] && lefts(t, 3, cfg) == "1200 600 0 "
+    assert tell(mut t, 2, "move +col", cfg) == 3 && tell(mut t, 2, "move -col", cfg) == 1
+    let _ = tell(mut t, 3, "consume", cfg)
+    assert t.windows() == [2u32, 3, 1]
+    let _ = tell(mut t, 3, "promote", cfg)
+    assert t.windows() == [3u32, 2, 1]
+    let _ = tell(mut t, 2, "fit toend", cfg)
+    assert lefts(t, 3, cfg) == "1200 600 0 "
+}
+
+test "scrolling: resizing a column and a window in it" {
+    let cfg = flat()
+    let t = tape(3, cfg)
+    t.move_window(3, .Left, AREA, cfg)
+    t.resize(2, 60.0, 100.0, AREA, cfg)
+    assert rect_of(t, 2, cfg).w == 660.0 && rect_of(t, 2, cfg).h == 500.0 && rect_of(t, 3, cfg).h == 300.0
+    // The right edge follows the cursor. The left one stays.
+    let u = tape(5, cfg)
+    u.reveal(3, AREA, cfg)
+    let was = rect_of(u, 3, cfg)
+    u.reshape(3, hm.Rect { w: 450.0, ..was }, Edges { right: true }, AREA, cfg)
+    assert rect_of(u, 3, cfg) == hm.Rect { w: 450.0, ..was }
+    u.reshape(3, hm.Rect { x: was.x + 50.0, w: 400.0, ..was }, Edges { left: true }, AREA, cfg)
+    assert rect_of(u, 3, cfg) == hm.Rect { x: was.x + 50.0, w: 400.0, ..was }
+}
+
+test "scrolling: other layouts and their messages" {
+    let cfg = flat()
+    let t = chain("dwindle", 4, cfg)
+    t.set_kind("scrolling")
+    assert t.windows() == [1u32, 2, 3, 4]
+    t.toggle_split(2)
+    t.message(2, "swapwithmaster")
+    assert tell(mut t, 2, "addmaster", cfg) == 2 && t.windows() == [1u32, 2, 3, 4]
+    t.set_kind("master")
+    assert t.windows() == [1u32, 2, 3, 4] && t.command(1, "move +col", AREA, cfg) == 1
+    t.set_kind("scrolling")
+    t.set_kind("dwindle")
+    assert t.windows() == [1u32, 2, 3, 4]
+    check_tiling(t, AREA, cfg, true)
+}
+
+test "scrolling: random calls keep every window once, in whole columns" (seed: u64, mut tape: std.Tape) {
+    let verbs = ["move +col", "move -col", "move +170", "move -90", "colresize +conf", "colresize 0.3", "fit all", "fit visible",
+        "fit expand", "fit toend", "promote", "expel", "consume", "consume_or_expel next", "swapcol l", "swapcol r", "focus r", "center"]
+    let cfg = hm.config.Config {}
+    cfg.scrolling.focus_fit_method = tape.pick(3).to_u32()
+    cfg.scrolling.direction = if tape.bool() { "left" } else { "right" }
+    let t = Tree.new("scrolling")
+    let model: Vec<u32> = []
+    for _step in 0..80 {
+        let wid = tape.pick(9).to_u32() + 1
+        let other = tape.pick(10).to_u32()
+        match tape.pick(10) {
+            0 | 1 | 2 => {
+                t.insert(wid, other, AREA, cfg)
+                if !model.contains(wid) { model.push(wid) }
+            }
+            3 => {
+                t.remove(wid)
+                model.retain { w => w != wid }
+            }
+            4 => t.swap(wid, other)
+            5 => t.move_window(wid, if other < 3 { .Left } else if other < 6 { .Right } else { .Down }, AREA, cfg)
+            6 => t.drop_on(wid, other, other % 2 == 0)
+            7 => t.resize(wid, 80.0, -60.0, AREA, cfg)
+            _ => { let _ = tell(mut t, wid, verbs[tape.pick(verbs.len())], cfg) }
+        }
+        let out = t.arrange(AREA, cfg)
+        assert out.len() == model.len() && t.len() == model.len()
+        for w in model { assert t.contains(w) }
+        for i in 0..out.len() {
+            let r = out[i].rect
+            assert r.w >= 1.0 && r.h >= 1.0 && r.x == r.x.round() && r.y >= AREA.y && r.bottom() <= AREA.bottom()
+            for j in 0..i { assert out[j].wid != out[i].wid && !out[j].rect.intersects(r) }
+        }
+        // Bringing a window into view shows all of it.
+        if t.contains(wid) {
+            t.reveal(wid, AREA, cfg)
+            let r = rect_of(t, wid, cfg)
+            assert r.x >= AREA.x && r.right() <= AREA.right()
+        }
+    }
+}

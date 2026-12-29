@@ -43,6 +43,7 @@ priv fn show_space(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
     st.drag = Drag {}
     expect_echo(mut st)
     st.mons[m].special = if is_special(ws) { ws } else { 0 }
+    bring_top(mut st, ws)
     if over != 0 { relayout(mut st, over, .Workspace, mut out) }
     if !is_special(ws) && old != ws {
         let up = ws > old
@@ -118,7 +119,9 @@ priv fn send_to(mut st: State, w: u64, ws: u32, follow: bool, mut out: Vec<hm.Ef
     let b = st.mons[mon_of(st, ws)].info.usable
     carry_rect(mut st, w, a, b)
     set_space(mut st, w, ws)
+    if st.focused == wid { bring_top(mut st, src) }
     if follow {
+        bring(mut st, w)
         show_space(mut st, ws, mut out)
         relayout(mut st, src, .Move, mut out)
         relayout(mut st, ws, .Move, mut out)

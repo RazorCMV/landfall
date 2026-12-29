@@ -13,6 +13,7 @@ general {
     border_size = 2
     col.active_border = rgba(33ccffee) rgba(00ff99ee) 45deg
     col.inactive_border = rgba(595959aa)
+    # dwindle, master or scrolling.
     layout = dwindle
     resize_on_border = false
 }
@@ -45,6 +46,15 @@ dwindle {
 
 master {
     new_status = slave
+}
+
+# Columns on an endless strip. Turn it on with layout = scrolling.
+scrolling {
+    column_width = 0.5
+    fullscreen_on_one_column = true
+    # 0 centers the focused column, 1 scrolls just enough to show it.
+    focus_fit_method = 1
+    explicit_column_widths = 0.333, 0.5, 0.667, 1.0
 }
 
 input {
@@ -83,6 +93,11 @@ bind = $mainMod SHIFT, H, movewindow, l
 bind = $mainMod SHIFT, L, movewindow, r
 bind = $mainMod SHIFT, K, movewindow, u
 bind = $mainMod SHIFT, J, movewindow, d
+
+# Scrolling layout: next column, swap with the column on the left, next preset width.
+bind = $mainMod, period, layoutmsg, move +col
+bind = $mainMod, comma, layoutmsg, swapcol l
+bind = $mainMod, R, layoutmsg, colresize +conf
 
 # Resize the window. Hold the key to repeat.
 binde = $mainMod CTRL, left, resizeactive, -40 0

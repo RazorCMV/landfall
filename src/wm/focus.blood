@@ -18,16 +18,28 @@ priv fn touch(mut st: State, w: u64) {
 /// Makes a window of a visible workspace the active one. `Focus` goes out only when focus
 /// changes and the OS does not know it yet.
 priv fn focus_window(mut st: State, w: u64, from_os: bool, mut out: Vec<hm.Effect>) {
+    // The OS repeats what it was asked for. Only a new choice of the user scrolls.
+    let scroll = !from_os || st.focused != st.wins[w].wid
+    focus_scroll(mut st, w, from_os, scroll, mut out)
+}
+
+/// `focus_window`, with or without bringing the column of the window into view.
+priv fn focus_scroll(mut st: State, w: u64, from_os: bool, scroll: bool, mut out: Vec<hm.Effect>) {
     let wid = st.wins[w].wid
     let ws = st.wins[w].ws
     let s = space_index(st, ws)
     touch(mut st, w)
     st.active_mon = mon_of(st, ws)
     let covered = st.spaces[s].fs != 0 && st.spaces[s].fs != wid && !st.wins[w].floating
-    if covered {
-        st.spaces[s].fs = 0
-        relayout(mut st, ws, .Move, mut out)
+    if covered { st.spaces[s].fs = 0 }
+    let strip = st.spaces[s].tree.scrolls()
+    if strip {
+        st.spaces[s].tree.mark(wid)
+        if scroll { bring(mut st, w) }
     }
+    if covered || strip { relayout(mut st, ws, .Move, mut out) }
+    // What the scroll put under the cursor must not take focus on the next mouse move.
+    if strip { st.hover = window_at(st, st.mouse_x, st.mouse_y) }
     if st.focused == wid { return }
     st.focused = wid
     st.clearing = false
@@ -99,7 +111,9 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
         }
     }
     // A window below a special workspace came to the front, so the special one has to go.
-    if ws != front_space(st, mon_of(st, ws)) {
+    // While the OS looks for a window by itself, it may also pick a column that is parked.
+    let below = ws != front_space(st, mon_of(st, ws))
+    if below || (st.now < st.quiet_until && !on_screen(st, w)) {
         if st.now < st.quiet_until {
             // The report is an echo, or the OS really went there. Asking once more settles it.
             if st.focused != 0 && !st.insisted {
@@ -107,7 +121,7 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
                 out.push(hm.Effect.Focus(st.focused))
             }
             // The OS picked a parked window by itself while there is nothing to focus.
-            if st.focused == 0 && !st.clearing && !is_visible(st, ws) {
+            if st.focused == 0 && !st.clearing && !on_screen(st, w) {
                 st.clearing = true
                 out.push(hm.Effect.Focus(0))
             }
@@ -131,6 +145,7 @@ priv fn window_at(st: State, x: f64, y: f64) -> u32 {
         i -= 1
         let wid = st.spaces[s].order[i]
         let .Some(w) = win_index(st, wid) else { continue }
+        if !st.wins[w].shown { continue }
         if (st.wins[w].floating || wid == fs) && st.wins[w].target.contains(x, y) { return wid }
     }
     if fs != 0 { return 0 }
@@ -142,7 +157,7 @@ priv fn tiled_at(st: State, ws: u32, x: f64, y: f64, skip: u32) -> u32 {
     for wid in st.spaces[space_index(st, ws)].order {
         if wid == skip { continue }
         let .Some(w) = win_index(st, wid) else { continue }
-        if !st.wins[w].floating && st.wins[w].target.contains(x, y) { return wid }
+        if !st.wins[w].floating && st.wins[w].shown && st.wins[w].target.contains(x, y) { return wid }
     }
     0
 }

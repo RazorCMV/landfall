@@ -66,7 +66,9 @@ priv fn home_rects(st: State, ws: u32) -> Vec<hm.Placement> {
 }
 
 priv fn is_pseudo(st: State, w: u64) -> bool {
+    // Columns have their own widths, so the scrolling layout has no use for it.
     st.wins[w].pseudo && !st.wins[w].floating && st.cfg.dwindle.pseudotile
+        && !st.spaces[space_index(st, st.wins[w].ws)].tree.scrolls()
 }
 
 /// A pseudotiled window: its own size, centered in its tile and never larger. Without a
@@ -85,26 +87,98 @@ priv fn set_pseudo_size(mut st: State, w: u64, width: f64, height: f64) {
 
 /// Sends every window of a workspace to where it belongs.
 priv fn relayout(mut st: State, ws: u32, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
+    keep_in_view(mut st, ws)
     let homes = home_rects(st, ws)
     for h in homes {
         if win_index(st, h.wid) is .Some(w) { place(mut st, w, h.rect, anim, mut out) }
     }
 }
 
+/// Which side of the view a window of the scrolling layout lies beyond. `.None` when it can be
+/// at its place on the strip: macOS keeps 40 points of a window on screen, and a part on
+/// another monitor would show there.
+priv fn beyond(st: State, ws: u32, home: hm.Rect) -> Option<bool> {
+    let s = space_index(st, ws)
+    if !st.spaces[s].tree.scrolls() { return .None }
+    let area = area_of(st, ws)
+    let right = home.center_x() > area.center_x()
+    let part = min2(home.right(), area.right()) - max2(home.x, area.x)
+    if part < min2(hm.layout.MIN_PEEK, home.w) { return .Some(right) }
+    if home.x >= area.x && home.right() <= area.right() { return .None }
+    let mon = mon_of(st, ws)
+    for i in 0..st.mons.len() {
+        if i != mon && st.mons[i].info.frame.intersects(home) { return .Some(right) }
+    }
+    .None
+}
+
+/// Place of a tiled window on the strip of the scrolling layout.
+priv fn strip_rect(st: State, ws: u32, wid: u32) -> Option<hm.Rect> {
+    let homes = st.spaces[space_index(st, ws)].tree.arrange(area_of(st, ws), st.cfg)
+    for h in homes { if h.wid == wid { return .Some(h.rect) } }
+    .None
+}
+
+/// Scrolls a window into view, unless the user turned that off. A window that would be
+/// parked always comes into view: nobody can work in it otherwise.
+priv fn bring(mut st: State, w: u64) {
+    let ws = st.wins[w].ws
+    let s = space_index(st, ws)
+    if !st.spaces[s].tree.scrolls() || st.wins[w].floating { return }
+    let wid = st.wins[w].wid
+    if st.cfg.scrolling.follow_focus == 0 || st.spaces[s].tree.is_still() {
+        let .Some(r) = strip_rect(st, ws, wid) else { return }
+        if beyond(st, ws, r).is_none() { return }
+    }
+    let area = area_of(st, ws)
+    st.spaces[s].tree.reveal(wid, area, st.cfg)
+}
+
+/// Brings the most recent window of a workspace into view.
+priv fn bring_top(mut st: State, ws: u32) {
+    if win_index(st, top_window(st, ws)) is .Some(w) { bring(mut st, w) }
+}
+
+/// Whatever changed on the strip, the window in use is never parked.
+priv fn keep_in_view(mut st: State, ws: u32) {
+    let s = space_index(st, ws)
+    if !st.spaces[s].tree.scrolls() { return }
+    let top = top_window(st, ws)
+    let .Some(r) = strip_rect(st, ws, top) else { return }
+    if beyond(st, ws, r).is_none() { return }
+    let area = area_of(st, ws)
+    st.spaces[s].tree.reveal(top, area, st.cfg)
+}
+
+/// Part of a window that is visible in the scrolling layout, from 0 to 1. Always 1 in others.
+priv fn visible_part(st: State, w: u64) -> f64 {
+    let ws = st.wins[w].ws
+    if st.wins[w].floating || !st.spaces[space_index(st, ws)].tree.scrolls() { return 1.0 }
+    let area = st.mons[mon_of(st, ws)].info.frame
+    let r = st.wins[w].target
+    if r.w < 1.0 { return 1.0 }
+    (min2(r.right(), area.right()) - max2(r.x, area.x)) / r.w
+}
+
 priv fn relayout_all(mut st: State, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
     for i in 0..st.spaces.len() {
         let id = st.spaces[i].id
+        bring_top(mut st, id)
         relayout(mut st, id, anim, mut out)
     }
 }
 
-/// Sends one window to `home`, or to its parking spot when its workspace is hidden.
+/// Sends one window to `home`, or to its parking spot when its workspace is hidden or it is
+/// scrolled out of view.
 /// Emits nothing when the window is already there.
 priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
     let ws = st.wins[w].ws
     let mon = mon_of(st, ws)
-    let visible = is_visible(st, ws)
-    let right = st.spaces[space_index(st, ws)].park_right
+    let shows = is_visible(st, ws)
+    let is_fs = st.spaces[space_index(st, ws)].fs == st.wins[w].wid
+    let side: Option<bool> = if !shows || st.wins[w].floating || is_fs { .None } else { beyond(st, ws, home) }
+    let visible = shows && side.is_none()
+    let right = side ?? st.spaces[space_index(st, ws)].park_right
     let goal = if visible { home } else { park(st, home, mon, right) }
     let was_shown = st.wins[w].shown
     let fresh = st.wins[w].fresh
@@ -116,16 +190,20 @@ priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: 
     st.wins[w].dirty = false
     if !visible {
         st.wins[w].parked = .Some(goal)
+        st.wins[w].parked_right = right
     } else if !was_shown {
         st.wins[w].left_ns = st.now
         st.wins[w].late = 0
     }
     let from: Option<hm.Rect> = .None
-    if visible && !fresh && !was_shown { from = .Some(park(st, home, mon, right)) }
+    // A column that scrolls into view comes from the corner it was in.
+    if visible && !fresh && !was_shown {
+        from = .Some(park(st, home, mon, if anim == .Workspace { right } else { st.wins[w].parked_right }))
+    }
     let kind = if visible {
         if fresh { hm.AnimKind.Open } else { anim }
     } else {
-        if was_shown { hm.AnimKind.Workspace } else { hm.AnimKind.None }
+        if !was_shown { hm.AnimKind.None } else if shows { anim } else { hm.AnimKind.Workspace }
     }
     out.push(hm.Effect.Place { wid: st.wins[w].wid, rect: goal, from, anim: kind })
 }
@@ -134,10 +212,18 @@ priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: 
 /// a corner once nobody manages it.
 priv fn unpark_all(st: State, mut out: Vec<hm.Effect>) {
     for s in st.spaces {
-        if is_visible(st, s.id) { continue }
+        let shows = is_visible(st, s.id)
+        let strip = s.tree.scrolls()
+        if shows && !strip { continue }
+        let area = area_of(st, s.id)
         let homes = home_rects(st, s.id)
         for h in homes {
-            out.push(hm.Effect.Place { wid: h.wid, rect: h.rect, from: .None, anim: .None })
+            // Outside the view there is no place to leave a column, so it goes to that side.
+            let r = if strip && s.fs != h.wid && s.tree.contains(h.wid) { fit(h.rect, area) } else { h.rect }
+            if win_index(st, h.wid) is .Some(w) {
+                if shows && r.near(st.wins[w].target, 0.25) { continue }
+            }
+            out.push(hm.Effect.Place { wid: h.wid, rect: r, from: .None, anim: .None })
         }
     }
     // A window that was minimized or hidden with its app while parked comes back there.

@@ -34,6 +34,7 @@ priv struct Win {
     /// Last parking spot, when the window left it, and how many late reports from there were
     /// answered since. See `is_near_park`.
     parked: Option<hm.Rect> = .None
+    parked_right: bool = true
     left_ns: u64 = 0
     late: u32 = 0
     /// A `silent` rule opened it: until then its own claim to focus is turned down once.
@@ -155,14 +156,14 @@ pub fn active(st: State) -> u32 { st.focused }
 /// parked on a hidden workspace.
 pub fn rect(st: State, wid: u32) -> Option<hm.Rect> {
     let .Some(w) = win_index(st, wid) else { return .None }
-    if !present(st.wins[w]) || !is_visible(st, st.wins[w].ws) { return .None }
+    if !on_screen(st, w) { return .None }
     .Some(st.wins[w].target)
 }
 
 /// False when there is no focused window on screen, or it covers the whole monitor.
 pub fn border_visible(st: State) -> bool {
     let .Some(w) = win_index(st, st.focused) else { return false }
-    if !present(st.wins[w]) || !is_visible(st, st.wins[w].ws) { return false }
+    if !on_screen(st, w) { return false }
     let s = space_index(st, st.wins[w].ws)
     !(st.spaces[s].fs == st.focused && st.spaces[s].fs_mode == 0)
 }
@@ -173,7 +174,7 @@ pub fn bordered(st: State, mut out: Vec<u32>) {
     out.clear()
     for i in 0..st.wins.len() {
         let ws = st.wins[i].ws
-        if !present(st.wins[i]) || !is_visible(st, ws) { continue }
+        if !on_screen(st, i) { continue }
         let s = space_index(st, ws)
         if st.spaces[s].fs == st.wins[i].wid && st.spaces[s].fs_mode == 0 { continue }
         out.push(st.wins[i].wid)
@@ -186,6 +187,11 @@ priv fn win_index(st: State, wid: u32) -> Option<u64> {
         if st.wins[i].wid == wid { return .Some(i) }
     }
     .None
+}
+
+/// On a workspace that shows, and not scrolled out of view.
+priv fn on_screen(st: State, w: u64) -> bool {
+    present(st.wins[w]) && st.wins[w].shown && is_visible(st, st.wins[w].ws)
 }
 
 /// In the layout: not minimized, not hidden with its app, not in native fullscreen.
