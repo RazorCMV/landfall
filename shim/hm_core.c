@@ -16,9 +16,10 @@ static size_t head, count, capacity = sizeof initial / sizeof *initial;
 static CFRunLoopSourceRef wake;
 static bool waiting, ticking;
 static CVDisplayLinkRef display;
-static dispatch_source_t signals[2];
-static const int numbers[] = {SIGINT, SIGTERM};
-static struct sigaction previous[2];
+static const int numbers[] = {SIGINT, SIGTERM, SIGHUP};
+enum { SIGNAL_COUNT = sizeof numbers / sizeof *numbers };
+static dispatch_source_t signals[SIGNAL_COUNT];
+static struct sigaction previous[SIGNAL_COUNT];
 
 uint64_t hm_now_ns(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -32,6 +33,8 @@ static void enqueue(const hm_event *event, bool coalesce) {
     if (coalesce) {
         for (size_t i = count; i; --i) {
             hm_event *e = at(i - 1);
+            if (event->kind == HM_EV_MOUSE_DRAG &&
+                (e->kind == HM_EV_MOUSE_DOWN || e->kind == HM_EV_MOUSE_UP)) break;
             if (e->kind == event->kind && e->wid == event->wid) {
                 *e = *event;
                 return;
@@ -144,7 +147,7 @@ static void quit(void *unused) {
 
 int32_t hm_init(void) {
     if (!AXIsProcessTrusted()) return -1;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < SIGNAL_COUNT; i++) {
         struct sigaction ignore = {.sa_handler = SIG_IGN};
         sigaction(numbers[i], &ignore, &previous[i]);
         signals[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, numbers[i], 0,
@@ -167,7 +170,7 @@ void hm_shutdown(void) {
     hm_input_stop();
     hm_window_stop();
     hm_border_stop();
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < SIGNAL_COUNT; i++) {
         if (!signals[i]) continue;
         dispatch_source_cancel(signals[i]);
         dispatch_release(signals[i]);
