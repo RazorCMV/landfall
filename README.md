@@ -185,10 +185,18 @@ hyprmac --batch "dispatch workspace 2 ; dispatch togglefloating"
 
 - hyprmac is not a compositor. It moves other apps' windows through the Accessibility API.
 - Hidden workspaces are parked in a bottom corner of the screen. A small sliver stays visible because macOS does not allow a window fully off-screen.
+- A window that leaves the view slides along its row to the screen edge, then jumps to its corner. A window that enters slides in along its row.
 - Borders are separate overlay windows drawn around each app window.
 - App windows get no blur, opacity, shadows or rounding from hyprmac.
 - Native macOS Spaces are not used.
 - By default an animation moves a window but does not resize it step by step. Resizing a browser or another heavy app on every frame stutters on macOS. `live_resize = true` turns it on anyway.
+
+## Known issues
+
+- A Chromium browser sometimes takes only about 30 position updates per second during a workspace switch. The delay is inside the browser, which waits for the window server after each move. Other apps in the same switch keep 60.
+- An app with a minimum size larger than its tile overlaps its neighbour. Brave refuses less than 500 by 375 points, which shows with four windows on a small screen.
+- In the scrolling layout with several real apps, a slide stopped for about half a second in 3 of 100 scrolls. The cause is not known yet.
+- Tested on one 60 Hz display only. Several displays and 120 Hz are implemented but not tested.
 
 ## Development
 
