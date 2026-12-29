@@ -56,6 +56,7 @@ input {{
 }}
 animations {{
     enabled = {anim}
+    live_resize = {live}
     bezier = linear, 0, 0, 1, 1
     animation = global, 1, {ds}, linear
     animation = windows, 1, {ds}, linear
@@ -265,8 +266,8 @@ class App:
 class Session:
     """A daemon with its own config and socket, plus test windows."""
 
-    def __init__(self, windows, anim=False):
-        self.windows, self.anim = windows, anim
+    def __init__(self, windows, anim=False, live=True):
+        self.windows, self.anim, self.live = windows, anim, live
         self.apps = []
 
     def __enter__(self):
@@ -284,7 +285,8 @@ class Session:
 
     def start_daemon(self):
         conf = WORK / "test.conf"
-        conf.write_text(CONFIG.format(gi=GAPS_IN, go=GAPS_OUT, b=BORDER, anim="true" if self.anim else "false", ds=ANIM_MS / 100))
+        conf.write_text(CONFIG.format(gi=GAPS_IN, go=GAPS_OUT, b=BORDER, anim="true" if self.anim else "false",
+                                      live="true" if self.live else "false", ds=ANIM_MS / 100))
         self.sock = WORK / "hyprmac.sock"
         # Its own TMPDIR gives this daemon its own socket.
         self.env = dict(os.environ, TMPDIR=str(WORK), HYPRMAC_CONFIG=str(conf), HYPRMAC_ONLY="hmtestwin")
@@ -829,6 +831,18 @@ def smoothness():
         run_motion(s, "workspace switch", [("workspace", "2"), ("workspace", "1")] * 3, list(rects))
 
 
+def moveonly():
+    """live_resize = false: a window takes its new size at once and only its position animates."""
+    with Session(3, anim=True, live=False) as s:
+        rects = s.real()
+        me = min(rects, key=lambda w: rects[w][0])
+        s.focus(me)
+        s.do("swapwindow", "r")
+        run_motion(s, "swap without live resize", [("swapwindow", "l"), ("swapwindow", "r")] * 2, [me])
+        with case("swap without live resize: ends in a clean layout"):
+            need_tiled(s.settle())
+
+
 def slowapp():
     with Session(0, anim=True) as s:
         slow = s.open(slow=SLOW_MS)
@@ -848,7 +862,7 @@ def slowapp():
         run_motion(s, "workspace switch beside a slow app", [("workspace", "2"), ("workspace", "1")] * 3, fast)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, latency, smoothness, slowapp]
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, latency, smoothness, moveonly, slowapp]
 
 
 def main():
