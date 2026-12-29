@@ -7,11 +7,12 @@
 #include <unistd.h>
 
 extern NSWindow *hm_test_panel(uint32_t wid);
-extern uint64_t hm_test_time, hm_test_stack;
+extern uint64_t hm_test_time, hm_test_stack, hm_test_draws;
 extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *);
 enum { N = 12 };
 static unsigned redraws;
 static pid_t child;
+static NSHashTable *panels;
 static AXUIElementRef windows[N];
 static uint32_t ids[N];
 
@@ -39,6 +40,16 @@ static void fixture(void) {
         w.tabbingMode = NSWindowTabbingModeDisallowed;
         [w orderFrontRegardless];
     }
+    signal(SIGUSR1, SIG_IGN);
+    signal(SIGUSR2, SIG_IGN);
+    dispatch_source_t hide = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0,
+                                                   dispatch_get_main_queue());
+    dispatch_source_t show = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR2, 0,
+                                                   dispatch_get_main_queue());
+    dispatch_source_set_event_handler(hide, ^{ [NSApp hide:nil]; });
+    dispatch_source_set_event_handler(show, ^{ [NSApp unhideWithoutActivation]; });
+    dispatch_resume(hide);
+    dispatch_resume(show);
     [NSApp run];
 }
 
@@ -85,6 +96,7 @@ static void launch(char *program) {
 
 static void attach(int j) {
     hm_border_attach(ids[j], 3, 8, 0x3366ffff, 0x3366ffff, 45);
+    [panels addObject:hm_test_panel(ids[j])];
 }
 
 static void verify_order(void) {
@@ -119,20 +131,36 @@ static void verify_frame(int i) {
     }
 }
 
-static void animate(int hz, bool resize) {
+static void animate(int hz, bool resize, bool direct) {
+    hm_window_info info[N];
+    for (int j = 0; j < N; j++) require(hm_window_info_get(ids[j], &info[j]), "animation seed");
     unsigned before = redraws;
-    hm_test_time = hm_test_stack = 0;
+    hm_test_time = hm_test_stack = hm_test_draws = 0;
     uint64_t start = hm_now_ns();
     for (int step = 0; step < hz; step++) {
         hm_frame frames[N];
         for (int i = 0; i < N; i++)
             frames[i] = (hm_frame){ids[i], 0, 110 + 18*i + step, 120 + 10*i + step,
-                                   260 + (resize ? step : 0), 188 + (resize ? step : 0)};
-        hm_set_frames(frames, N);
-        pump((step + 1.) / hz - (hm_now_ns()-start) / 1e9);
+                                   info[i].w + (resize ? step + 1 : 0), info[i].h + (resize ? step + 1 : 0)};
+        if (direct) {
+            for (int i = 0; i < N; i++) {
+                hm_frame f = frames[i];
+                hm_border_frame_applied(f.wid, f.x, f.y, f.w, f.h);
+            }
+        } else {
+            hm_set_frames(frames, N);
+        }
+        pump(fmax(.0001, (step + 1.) / hz - (hm_now_ns()-start) / 1e9));
     }
-    printf("%d Hz, %d windows, updates %.2f us/frame, stack %.2f us/frame, redraws %u\n",
-        hz, N, hm_test_time / (hz*1000.), hm_test_stack / (hz*1000.), redraws - before);
+    printf("%s %d Hz, %llu updates, draw %.2f us/frame, stack %.2f us/frame, redraws %u\n",
+        direct ? "callback" : "AX", hz, hm_test_draws, hm_test_time / (hz*1000.),
+        hm_test_stack / (hz*1000.), redraws - before);
+    if (direct && !resize) require(redraws == before, "no redraws on move");
+    if (direct) {
+        require(hm_test_draws == (uint64_t)hz * N, "all callbacks drained");
+        for (int i = 0; i < N; i++)
+            hm_border_frame_applied(ids[i], info[i].x, info[i].y, info[i].w, info[i].h);
+    }
     pump(.25);
     for (int i = 0; i < N; i++) verify_frame(i);
 }
@@ -141,11 +169,16 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2) { fixture(); return 0; }
         setbuf(stdout, NULL);
+        panels = [[NSHashTable weakObjectsHashTable] retain];
         launch(argv[0]);
         for (int j = 0; j < N; j++) attach(j);
         pump(.20);
         verify_order();
         for (int i = 0; i < N; i++) verify_frame(i);
+        hm_window_info front;
+        require(hm_window_info_get(ids[0], &front), "front");
+        require(hm_window_at(front.x + 60, front.y + 60) == ids[0], "ignore border in hit test");
+        hm_input_stop();
         unsigned before = redraws;
         hm_border_attach(ids[3], 3, 8, 0x00ff88ff, 0xff00ffff, 60);
         pump(.05);
@@ -159,8 +192,10 @@ int main(int argc, char **argv) {
         CFRelease(value);
         pump(.15);
         verify_frame(0);
-        animate(60, false);
-        animate(120, true);
+        animate(60, false, true);
+        animate(120, true, true);
+        animate(60, false, false);
+        animate(120, true, false);
         for (int i = 0; i < 30; i++) {
             hm_border_detach(ids[0]);
             require(!hm_test_panel(ids[0]), "detach");
@@ -169,17 +204,17 @@ int main(int argc, char **argv) {
         }
         verify_order();
         hm_minimize_window(ids[0], 1);
-        pump(1.3);
-        hm_window_info info;
-        hm_window_info_get(ids[0], &info);
-        CFTypeRef mini = NULL;
-        AXError err = AXUIElementCopyAttributeValue(windows[0], kAXMinimizedAttribute, &mini);
-        printf("minimized %d, err %d, flags %u, panel visible %d\n", mini==kCFBooleanTrue, err, info.flags, hm_test_panel(ids[0]).visible);
-        if (mini) CFRelease(mini);
+        for (int i = 0; i < 100 && hm_test_panel(ids[0]).visible; i++) pump(.02);
         require(!hm_test_panel(ids[0]).visible, "minimize");
         hm_minimize_window(ids[0], 0);
-        pump(1.3);
+        for (int i = 0; i < 100 && !hm_test_panel(ids[0]).visible; i++) pump(.02);
         require(hm_test_panel(ids[0]).visible, "restore");
+        require(!kill(child, SIGUSR1), "hide");
+        pump(.45);
+        for (int i = 0; i < N; i++) require(!hm_test_panel(ids[i]).visible, "hidden");
+        require(!kill(child, SIGUSR2), "unhide");
+        pump(.45);
+        verify_order();
         hm_close_window(ids[0]);
         pump(.25);
         require(!hm_test_panel(ids[0]), "automatic destroy");
@@ -189,6 +224,12 @@ int main(int argc, char **argv) {
         hm_border_stop();
         require(!hm_test_panel(ids[1]), "stop");
         hm_window_stop();
+    }
+    @autoreleasepool {
+        pump(.10);
+        printf("live panels after stop %lu\n", (unsigned long)panels.allObjects.count);
+        require(!panels.allObjects.count, "all panels released");
+        [panels release];
         printf("OK\n");
     }
     return 0;

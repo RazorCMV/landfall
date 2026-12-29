@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +24,7 @@ static void pump(double seconds) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
 }
 
-static uint64_t entered, latency;
+static uint64_t entered, latency, created;
 static unsigned hotkeys, repeats, passed, leaked;
 static atomic_bool done;
 static char path[104];
@@ -36,6 +37,7 @@ void hm_post(const hm_event *ev) {
     if (ev->kind == HM_EV_HOTKEY) {
         latency += ns() - entered;
         assert(ev->a == 41);
+        assert(ev->t_ns >= created && ev->t_ns <= entered);
         hotkeys++;
         repeats += ev->b;
     } else if (ev->kind == HM_EV_IPC) {
@@ -81,19 +83,28 @@ static void test_keys(void) {
     CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
     assert(!hm_hotkey_register(41, ALL, kVK_F13));
     assert(hm_hotkey_register(42, ALL + 1, kVK_F13) == -1);
+    created = ns();
     key(kVK_F13, true, false);
     for (int i = 0; i < 19; i++) key(kVK_F13, true, true);
     key(kVK_F13, false, false);
     key(kVK_F16, true, false);
     key(kVK_F16, false, false);
     pump(.15);
+    assert(hotkeys == 20 && repeats == 19 && !leaked && passed == 2);
+    // Install a binding after this key's original down reached the app.
+    key(kVK_F16, true, false);
+    pump(.03);
+    assert(!hm_hotkey_register(42, ALL, kVK_F16));
+    key(kVK_F16, true, true);
+    key(kVK_F16, false, false);
+    pump(.03);
     CFMachPortInvalidate(tap);
     CFRelease(source);
     CFRelease(tap);
     hm_input_stop();
     printf("F13 posted %u (repeat %u), leaked %u, F16 passed %u, tap to post mean %llu ns\n",
         hotkeys, repeats, leaked, passed, latency / (hotkeys ? hotkeys : 1));
-    assert(hotkeys == 20 && repeats == 19 && !leaked && passed == 2);
+    assert(hotkeys == 20 && repeats == 19 && !leaked && passed == 5);
 }
 
 static int raw_client(void) {
@@ -152,7 +163,17 @@ static void *requests(void *context) {
     return NULL;
 }
 
-static void test_ipc(void) {
+static void test_lock(const char *program) {
+    // Leave the first listener unpumped until its competitor has exited.
+    extern char **environ;
+    pid_t pid;
+    char *args[] = {(char *)program, "--compete", path, NULL};
+    assert(!posix_spawn(&pid, program, NULL, NULL, args, environ));
+    int status;
+    assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 2);
+}
+
+static void test_ipc(const char *program) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_len = sizeof(addr)};
     strlcpy(addr.sun_path, path, sizeof(addr.sun_path));
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -162,6 +183,7 @@ static void test_ipc(void) {
     struct stat st;
     assert(!stat(path, &st) && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600);
     for (size_t i = 0; i < sizeof(large); i++) large[i] = (uint8_t)i;
+    test_lock(program);
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, requests, NULL));
     uint64_t deadline = ns() + 5000000000;
@@ -217,6 +239,8 @@ static void test_exec(const char *program) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--compete"))
+        return hm_ipc_listen((uint8_t *)argv[2], strlen(argv[2]));
     if (argc == 3 && !strcmp(argv[1], "--child")) {
         if (getsid(0) != getpid() || fcntl(101, F_GETFD) != -1 || errno != EBADF) return 1;
         return close(open(argv[2], O_CREAT | O_EXCL | O_WRONLY, 0600));
@@ -225,9 +249,12 @@ int main(int argc, char **argv) {
     char dir[] = "/tmp/hm-input.XXXXXX";
     assert(mkdtemp(dir));
     snprintf(path, sizeof(path), "%s/socket", dir);
-    test_ipc();
+    test_ipc(argv[0]);
+    char lock[112];
+    snprintf(lock, sizeof(lock), "%s.lock", path);
+    assert(!unlink(lock));
     test_exec(argv[0]);
-    rmdir(dir);
+    assert(!rmdir(dir));
     test_keys();
     return 0;
 }

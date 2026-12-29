@@ -2,7 +2,6 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <os/lock.h>
-#include <dlfcn.h>
 
 typedef struct {
     double width, radius, angle;
@@ -16,6 +15,7 @@ typedef struct {
     border_style style;
     CGFloat scale;
     uint32_t target;
+    bool shown;
 }
 @end
 
@@ -41,7 +41,8 @@ static CFRunLoopSourceRef updates;
 static CFRunLoopTimerRef stack_timer;
 static bool scheduled;
 static HMBorderPanel *legacy;
-static NSArray<NSScreen *> *screens;
+static NSRect *screens;
+static NSUInteger screen_count;
 static id screen_observer;
 
 static ring *find_ring(uint32_t wid) {
@@ -55,7 +56,7 @@ NSWindow *hm_test_panel(uint32_t wid) {
     ring *r = find_ring(wid);
     return r ? r->panel : nil;
 }
-uint64_t hm_test_time, hm_test_stack;
+uint64_t hm_test_time, hm_test_stack, hm_test_draws;
 #endif
 
 static HMBorderPanel *new_panel(uint32_t wid) {
@@ -129,33 +130,39 @@ static bool same_style(border_style a, border_style b) {
 
 static void draw(HMBorderPanel *panel, CGRect frame, border_style style) {
     // Keep the host stationary and move only the ring in the compositor.
-    double top = NSMaxY(screens.firstObject.frame);
+#ifdef HM_RING_TEST
+    hm_test_draws++;
+#endif
+    double top = screen_count ? NSMaxY(screens[0]) : 0;
     NSRect rect = NSInsetRect(frame, -style.width, -style.width);
     rect.origin.y = top - NSMaxY(rect);
     NSRect bounds = NSZeroRect;
     if (!NSIsEmptyRect(frame) && style.width > 0) {
-        for (NSScreen *screen in screens)
-            if (NSIntersectsRect(screen.frame, rect)) bounds = NSUnionRect(bounds, screen.frame);
+        for (NSUInteger i = 0; i < screen_count; ++i)
+            if (NSIntersectsRect(screens[i], rect)) bounds = NSUnionRect(bounds, screens[i]);
     }
     if (NSIsEmptyRect(bounds)) {
-        if (panel.visible) [panel orderOut:nil];
+        if (panel->shown) [panel orderOut:nil];
+        panel->shown = false;
         return;
     }
+    double scale = panel->scale;
     if (!NSEqualRects(panel->canvas, bounds)) {
         panel->canvas = bounds;
         [panel setFrame:bounds display:NO];
+        scale = panel.backingScaleFactor;
     }
     rect.origin.x -= bounds.origin.x;
     rect.origin.y -= bounds.origin.y;
-    double scale = panel.backingScaleFactor;
     style.radius = fmax(0, fmin(style.radius, fmin(frame.size.width, frame.size.height) / 2));
     BOOL resize = !CGSizeEqualToSize(rect.size, panel->gradient.bounds.size);
     panel->gradient.frame = rect;
     if (resize || !same_style(style, panel->style) || scale != panel->scale)
         update_ring(panel, rect.size, style, scale);
-    if (!panel.visible) {
+    if (!panel->shown) {
         if (panel->target) [panel orderWindow:NSWindowAbove relativeTo:panel->target];
         else [panel orderFrontRegardless];
+        panel->shown = true;
     }
 }
 
@@ -204,29 +211,23 @@ void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double 
     os_unfair_lock_unlock(&lock);
 }
 
-// The public list API builds a CFArray on every call. SkyLight can fill a
-// reusable buffer directly. Fall back if the ABI is absent or the list is full.
-static int (*get_order)(int, int, int, CGWindowID *, int *);
-static int connection;
-static CGWindowID order[2048];
+// A raise can change stacking without changing focus. Query only window IDs
+// off the main loop, with at most one WindowServer request outstanding.
+static bool scanning, discard_scan;
 
-static void refresh_stack(CFRunLoopTimerRef timer, void *unused) {
-    (void)timer;
-    (void)unused;
+static void stack_ready(void *context) {
+    CFArrayRef list = context;
+    scanning = false;
+    if (!list) return;
+    if (discard_scan) {
+        CFRelease(list);
+        return;
+    }
 #ifdef HM_RING_TEST
     uint64_t start = hm_now_ns();
 #endif
     @autoreleasepool {
-        if (!rings) return;
-        // The ID-only list reflects app hiding, Space switches and raises
-        // which need not change the focused window or send an AX notification.
-        int n = 0, capacity = sizeof(order) / sizeof(*order);
-        CFArrayRef list = NULL;
-        if (!get_order || get_order(connection, 0, capacity, order, &n) || n >= capacity) {
-            list = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
-            if (!list) return;
-            n = (int)CFArrayGetCount(list);
-        }
+        CFRange range = CFRangeMake(0, CFArrayGetCount(list));
         for (ring *r = rings, *next; r; r = next) {
             next = r->next;
             hm_window_info info;
@@ -234,30 +235,41 @@ static void refresh_stack(CFRunLoopTimerRef timer, void *unused) {
                 hm_border_detach(r->wid);
                 continue;
             }
-            uint32_t above = 0;
-            int i = 0;
-            for (; i < n; i++) {
-                uint32_t id = list ? (uint32_t)(uintptr_t)CFArrayGetValueAtIndex(list, i) : order[i];
-                if (id == r->wid) break;
-                above = id;
-            }
-            bool hidden = i == n || (info.flags & (HM_WIN_MINIMIZED | HM_WIN_FULLSCREEN));
+            CFIndex i = CFArrayGetFirstIndexOfValue(list, range, (void *)(uintptr_t)r->wid);
+            uint32_t above = i > 0 ? (uint32_t)(uintptr_t)CFArrayGetValueAtIndex(list, i - 1) : 0;
+            bool hidden = i < 0 || (info.flags & (HM_WIN_MINIMIZED | HM_WIN_FULLSCREEN));
             if (hidden) {
-                if (r->panel.visible) [r->panel orderOut:nil];
+                if (r->panel->shown) [r->panel orderOut:nil];
+                r->panel->shown = false;
             } else if (r->hidden) {
                 os_unfair_lock_lock(&lock);
                 if (!r->dirty) schedule(r, r->frame);
                 os_unfair_lock_unlock(&lock);
-            } else if (r->panel.visible && above != r->panel.windowNumber) {
+            } else if (r->panel->shown && above != r->panel.windowNumber) {
                 [r->panel orderWindow:NSWindowAbove relativeTo:r->wid];
             }
             r->hidden = hidden;
         }
-        if (list) CFRelease(list);
+        CFRelease(list);
     }
 #ifdef HM_RING_TEST
     hm_test_stack += hm_now_ns() - start;
 #endif
+}
+
+static void query_stack(void *unused) {
+    (void)unused;
+    CFArrayRef list = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    dispatch_async_f(dispatch_get_main_queue(), (void *)list, stack_ready);
+}
+
+static void refresh_stack(CFRunLoopTimerRef timer, void *unused) {
+    (void)timer;
+    (void)unused;
+    if (!rings || scanning) return;
+    scanning = true;
+    discard_scan = false;
+    dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), NULL, query_stack);
 }
 
 void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uint32_t b, double angle) {
@@ -275,9 +287,10 @@ void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uin
             os_unfair_lock_lock(&lock);
             if (!r->dirty) schedule(r, r->frame);
             os_unfair_lock_unlock(&lock);
-            if (r->panel.visible) [r->panel orderWindow:NSWindowAbove relativeTo:wid];
+            if (r->panel->shown) [r->panel orderWindow:NSWindowAbove relativeTo:wid];
             return;
         }
+        discard_scan = true;
         r = calloc(1, sizeof(*r));
         if (!r) return;
         r->wid = wid;
@@ -322,6 +335,7 @@ void hm_border_detach(uint32_t wid) {
         free(r);
     }
     if (!rings && stack_timer) {
+        discard_scan = true;
         CFRunLoopTimerInvalidate(stack_timer);
         CFRelease(stack_timer);
         stack_timer = NULL;
@@ -333,11 +347,19 @@ void hm_border_clear(void) {
 }
 
 static void screens_changed(void) {
-    [screens release];
-    screens = [NSScreen.screens copy];
+    NSArray<NSScreen *> *current = NSScreen.screens;
+    NSRect *frames = calloc(current.count, sizeof(*frames));
+    if (!frames) return;
+    free(screens);
+    screens = frames;
+    screen_count = current.count;
+    for (NSUInteger i = 0; i < screen_count; i++) screens[i] = current[i].frame;
+    if (legacy) legacy->canvas = NSZeroRect;
     os_unfair_lock_lock(&lock);
-    for (ring *r = rings; r; r = r->next)
+    for (ring *r = rings; r; r = r->next) {
+        r->panel->canvas = NSZeroRect;
         if (!r->dirty) schedule(r, r->frame);
+    }
     os_unfair_lock_unlock(&lock);
 }
 
@@ -345,9 +367,6 @@ int32_t hm_border_start(void) {
     if (updates) return 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
-        int (*main_connection)(void) = dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
-        get_order = main_connection ? dlsym(RTLD_DEFAULT, "SLSGetOnScreenWindowList") : NULL;
-        if (get_order) connection = main_connection();
         CFRunLoopSourceContext context = {.perform = apply_pending};
         updates = CFRunLoopSourceCreate(NULL, 0, &context);
         if (!updates) return -1;
@@ -386,7 +405,8 @@ void hm_border_stop(void) {
         [legacy close];
         [legacy release];
         legacy = nil;
-        [screens release];
-        screens = nil;
+        free(screens);
+        screens = NULL;
+        screen_count = 0;
     }
 }
