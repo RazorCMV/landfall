@@ -143,10 +143,12 @@ static void animate(int hz, bool resize, bool direct) {
             frames[i] = (hm_frame){ids[i], 0, 110 + 18*i + step, 120 + 10*i + step,
                                    info[i].w + (resize ? step + 1 : 0), info[i].h + (resize ? step + 1 : 0)};
         if (direct) {
+            uint64_t sent = hm_now_ns();
             for (int i = 0; i < N; i++) {
                 hm_frame f = frames[i];
                 hm_border_frame_applied(f.wid, f.x, f.y, f.w, f.h);
             }
+            hm_test_time += hm_now_ns() - sent;
         } else {
             hm_set_frames(frames, N);
         }
@@ -175,9 +177,14 @@ int main(int argc, char **argv) {
         pump(.20);
         verify_order();
         for (int i = 0; i < N; i++) verify_frame(i);
+        require(!AXUIElementPerformAction(windows[0], kAXRaiseAction), "raise hit-test target");
+        pump(.08);
         hm_window_info front;
         require(hm_window_info_get(ids[0], &front), "front");
-        require(hm_window_at(front.x + 60, front.y + 60) == ids[0], "ignore border in hit test");
+        uint32_t hit = hm_window_at(front.x + 60, front.y + 60);
+        if (hit != ids[0])
+            printf("hit %u, expected %u, panel %ld\n", hit, ids[0], hm_test_panel(ids[0]).windowNumber);
+        require(hit == ids[0], "ignore border in hit test");
         hm_input_stop();
         unsigned before = redraws;
         hm_border_attach(ids[3], 3, 8, 0x00ff88ff, 0xff00ffff, 60);
