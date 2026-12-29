@@ -27,7 +27,19 @@ priv struct Shell {
     /// A native drag in progress: the last move or resize the user made with the button down.
     /// It reaches the core once, when the button is released, so the core never fights the drag.
     holding: bool = false
+    /// One display refresh period. Animations start this far in the past so that the frame
+    /// sent right after an input already shows motion instead of the unchanged start rect.
+    lead_ns: u64 = 0
     held: hm.platform.RawEvent = hm.platform.RawEvent {}
+}
+
+/// The refresh period of the fastest monitor, in nanoseconds.
+priv fn frame_period_ns(monitors: Vec<Monitor>) -> u64 {
+    let hz = 60.0
+    for m in monitors {
+        if m.hz > hz { hz = m.hz }
+    }
+    (1_000_000_000.0 / hz).to_u64()
 }
 
 priv fn home() -> str needs { std.sys.Env } {
@@ -134,7 +146,7 @@ priv fn adopt_config(mut sh: Shell, cfg: hm.config.Config, now: u64) needs { hm.
 priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     for eff in move effects {
         match eff {
-            .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, now)
+            .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, if now > sh.lead_ns { now - sh.lead_ns } else { now })
             .Focus(wid) => hm.platform.Shim.focus_window(wid)
             .Raise(wid) => hm.platform.Shim.raise_window(wid)
             .Close(wid) => hm.platform.Shim.close_window(wid)
@@ -268,8 +280,10 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
     }
     let conf_path = std.os.env("HYPRMAC_CONFIG") ?? "${home()}/.config/hyprmac/hyprmac.conf"
     let cfg = load_config(conf_path)
+    let monitors = hm.platform.monitors()
     let sh = Shell {
-        st: hm.wm.State.new(cfg, hm.platform.monitors())
+        lead_ns: frame_period_ns(monitors)
+        st: hm.wm.State.new(cfg, monitors)
         eng: hm.anim.Engine.new(cfg.animations)
         cfg: cfg.clone()
         conf_path
@@ -312,6 +326,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
                 if sh.holding && sh.held.wid == raw.wid { sh.holding = false }
             }
             if hm.platform.to_event(raw) is .Some(ev) {
+                if ev is .MonitorsChanged(ms) { sh.lead_ns = frame_period_ns(ms) }
                 dispatch(mut sh, ev, now)
             }
         }
