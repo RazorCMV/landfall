@@ -20,9 +20,11 @@ extern void objc_autoreleasePoolPop(void *);
 typedef struct app App;
 typedef struct window Window;
 
-enum { SCAN = 1, WORK = 2 };
+enum { SCAN = 1, WORK = 2, SETTLE = 4 };
 enum { GEOMETRY = 1, TITLE = 2, FRAME = 8, MAKE_KEY = 16, CLOSE = 32,
-       MINIMIZE = 64, RESTORE = 128, RAISE = 256 };
+       MINIMIZE = 64, RESTORE = 128, RAISE = 256, MOTION = 512 };
+
+#define SETTLE_NS (70 * NSEC_PER_MSEC)
 
 struct window {
     Window *next;
@@ -33,7 +35,7 @@ struct window {
     unsigned pending;
     hm_frame frame;
     hm_frame applied;
-    uint64_t suppress_until;
+    uint64_t suppress_until, settle_at;
     unsigned retries;
 };
 
@@ -43,12 +45,14 @@ struct app {
     CFStringRef name, bundle;
     Window *windows;
     dispatch_queue_t queue;
-    dispatch_source_t work, retry;
+    dispatch_source_t work, retry, settle;
     AXUIElementRef ax;
     AXObserverRef observer;
     CFArrayRef attributes;
     unsigned retries;
     bool stopped, hidden, subscribed;
+    bool enhanced, settling;
+    uint64_t enhanced_until;
 };
 
 // The main thread owns the app list. Only an app's serial queue mutates its
@@ -245,16 +249,19 @@ static bool matches_frame(hm_window_info i, hm_frame f) {
     return i.x == f.x && i.y == f.y && i.w == f.w && i.h == f.h;
 }
 
-static void publish_info(Window *w, hm_window_info now, bool written) {
+static bool left_down(void) {
+    return CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+}
+
+static void publish_info(Window *w, hm_window_info now, bool written, bool dragging) {
     hm_window_info old = w->info;
     bool moved = now.x != old.x || now.y != old.y;
     bool resized = now.w != old.w || now.h != old.h;
-    bool self = written || hm_now_ns() < w->suppress_until;
+    bool self = written || (!dragging && hm_now_ns() < w->suppress_until);
     if (!self || matches_frame(now, w->applied)) w->suppress_until = 0;
-    bool dragging = false;
     if (!self && (moved || resized)) {
         w->applied.wid = 0;
-        dragging = CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
+        w->settle_at = 0;
     }
     os_unfair_lock_lock(&lock);
     w->info = now;
@@ -304,6 +311,60 @@ static bool center_visible(double x, double y, CGSize size) {
     return !CGGetDisplaysWithPoint(center, 1, &display, &count) && count;
 }
 
+static void arm_settle(App *a, int64_t delay) {
+    a->settling = true;
+    dispatch_source_set_timer(a->settle, dispatch_time(DISPATCH_TIME_NOW, delay),
+                              DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+}
+
+// The app queue owns the deadlines. One timer covers all its windows, and
+// disappearing windows need no cancellation or retained callback context.
+static void settle_positions(App *a, bool flush) {
+    uint64_t next = UINT64_MAX;
+    for (Window *w = a->windows; w; w = w->next) {
+        if (!w->settle_at) continue;
+        if (!flush && w->settle_at > hm_now_ns()) {
+            if (w->settle_at < next) next = w->settle_at;
+            continue;
+        }
+        w->settle_at = 0;
+        hm_frame f = w->applied;
+        if (!still_current(w, f)) continue;
+        hm_window_info now = w->info;
+        if (!read_info(w, &now)) {
+            if (!flush && w->retries++ < 2) {
+                w->settle_at = hm_now_ns() + SETTLE_NS;
+                if (w->settle_at < next) next = w->settle_at;
+            } else w->applied.wid = 0;
+            continue;
+        }
+        w->retries = 0;
+        bool dragging = left_down() && !matches_frame(now, f);
+        if (!dragging && (now.x != f.x || now.y != f.y) &&
+            center_visible(f.x, f.y, CGSizeMake(f.w, f.h)) && still_current(w, f)) {
+            CGPoint p = {f.x, f.y};
+            set_value(w, kAXPositionAttribute, kAXValueCGPointType, &p);
+            w->suppress_until = hm_now_ns() + SETTLE_NS;
+            if (!read_info(w, &now)) {
+                os_unfair_lock_lock(&lock);
+                if (!a->stopped) request(w, GEOMETRY);
+                os_unfair_lock_unlock(&lock);
+            }
+        }
+        publish_info(w, now, !dragging, dragging);
+    }
+    if (next != UINT64_MAX) {
+        uint64_t now = hm_now_ns();
+        arm_settle(a, next > now ? next - now : 0);
+    }
+}
+
+static void settle_timer(void *ctx) {
+    App *a = ctx;
+    // Drain all queued frames before reading any of this app's windows.
+    dispatch_source_merge_data(a->work, SETTLE);
+}
+
 static void apply(Window *w, hm_frame f) {
     hm_window_info i = w->info;
     bool move = i.x != f.x || i.y != f.y;
@@ -325,6 +386,19 @@ static void apply(Window *w, hm_frame f) {
     if (size_last) resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
 
     hm_window_info now = i;
+    if (!size && !position) {
+        // Chromium can block the next AX read for a full display refresh.
+        // Follow the accepted position until the last frame has settled.
+        w->applied = f;
+        w->retries = 0;
+        w->settle_at = hm_now_ns() + SETTLE_NS;
+        if (!w->app->settling) arm_settle(w->app, SETTLE_NS);
+        now.x = f.x;
+        now.y = f.y;
+        publish_info(w, now, true, false);
+        return;
+    }
+    w->settle_at = 0;
     bool valid = read_info(w, &now);
     if (valid && size && !matches_frame(now, f) && center_visible(now.x, now.y, s)) {
         // Retry a refused size once at the new position. Resizing can also
@@ -346,7 +420,7 @@ static void apply(Window *w, hm_frame f) {
     // Some clients acknowledge AX before moving, or resize in several steps.
     // Stop filtering at the requested frame or after two AX timeout intervals.
     w->suppress_until = hm_now_ns() + 80 * NSEC_PER_MSEC;
-    if (valid) publish_info(w, now, true);
+    if (valid) publish_info(w, now, true, false);
     // AX can time out after accepting a write. Recheck before retrying, and
     // always use the newest target if the caller replaced it in the meantime.
     if ((position == kAXErrorCannotComplete || resize == kAXErrorCannotComplete) && w->retries < 4) {
@@ -443,6 +517,8 @@ static void observe(AXObserverRef observer, AXUIElementRef ax, CFStringRef name,
         for (Window *w = a->windows; w; w = w->next) {
             if (!CFEqual(w->ax, ax)) continue;
             if (CFEqual(name, kAXTitleChangedNotification)) request(w, TITLE);
+            else if (CFEqual(name, kAXWindowMovedNotification) || CFEqual(name, kAXWindowResizedNotification))
+                request(w, MOTION);
             else request(w, GEOMETRY);
             break;
         }
@@ -674,6 +750,10 @@ static void actions(Window *w, unsigned flags) {
 
 static void drain(void *ctx) {
     App *a = ctx;
+#ifdef HM_WINDOW_TEST
+    uint64_t start = hm_now_ns();
+    unsigned writes = 0;
+#endif
     bool checked = false, enhanced = false;
     for (Window *w = a->windows, *next; w; w = next) {
         next = w->next;
@@ -684,18 +764,24 @@ static void drain(void *ctx) {
         bool stop = a->stopped;
         os_unfair_lock_unlock(&lock);
         if (stop) break;
-        if (flags & GEOMETRY) {
+        bool dragging = (flags & MOTION) && left_down();
+        if ((flags & GEOMETRY) || ((flags & MOTION) && (!w->settle_at || dragging))) {
             hm_window_info now = w->info;
-            if (read_info(w, &now)) publish_info(w, now, false);
+            if (read_info(w, &now)) publish_info(w, now, false, dragging);
             else w->applied.wid = 0;
         }
         if (flags & TITLE) update_title(w);
         if ((flags & FRAME) && changed(w, f)) {
             if (!checked) {
-                CFTypeRef value = copy_attr(a->ax, CFSTR("AXEnhancedUserInterface"));
-                if (value == kCFBooleanTrue)
+                uint64_t now = hm_now_ns();
+                if (now >= a->enhanced_until) {
+                    CFTypeRef value = copy_attr(a->ax, CFSTR("AXEnhancedUserInterface"));
+                    a->enhanced = value == kCFBooleanTrue;
+                    if (value) CFRelease(value);
+                }
+                a->enhanced_until = now + SETTLE_NS;
+                if (a->enhanced)
                     enhanced = !AXUIElementSetAttributeValue(a->ax, CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
-                if (value) CFRelease(value);
                 checked = true;
             }
             // A slow read must not commit us to sending a superseded frame.
@@ -704,17 +790,30 @@ static void drain(void *ctx) {
             w->pending &= ~FRAME;
             stop = a->stopped;
             os_unfair_lock_unlock(&lock);
-            if (!stop && changed(w, f)) apply(w, f);
+            if (!stop && changed(w, f)) {
+                apply(w, f);
+#ifdef HM_WINDOW_TEST
+                writes++;
+#endif
+            }
         }
         if (flags & (CLOSE | MAKE_KEY | RAISE | MINIMIZE | RESTORE)) actions(w, flags);
     }
     if (enhanced) AXUIElementSetAttributeValue(a->ax, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+#ifdef HM_WINDOW_TEST
+    extern void hm_test_drain(pid_t, unsigned, uint64_t);
+    hm_test_drain(a->pid, writes, hm_now_ns() - start);
+#endif
 }
 
 static void work(void *ctx) {
     App *a = ctx;
     unsigned tasks = dispatch_source_get_data(a->work);
     drain(a);
+    if (tasks & SETTLE) {
+        a->settling = false;
+        settle_positions(a, false);
+    }
     if ((tasks & SCAN) && can_discover(a)) {
         bool complete = scan(a);
         if (!update_focus(a) || !complete) retry_later(a);
@@ -735,7 +834,10 @@ static void flush_frames(void *ctx) {
             if (w->pending & FRAME) pending = true;
         bool done = a->stopped || !pending;
         os_unfair_lock_unlock(&lock);
-        if (done) return;
+        if (done) {
+            settle_positions(a, true);
+            return;
+        }
     }
 }
 
@@ -752,6 +854,7 @@ static void dispose(void *ctx) {
     if (a->name) CFRelease(a->name);
     if (a->bundle) CFRelease(a->bundle);
     dispatch_release(a->retry);
+    dispatch_release(a->settle);
     dispatch_release(a->work);
     dispatch_release(a->queue);
     free(a);
@@ -775,6 +878,7 @@ static void untrack(App *a, bool terminated) {
     if (observer)
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopDefaultMode);
     dispatch_source_cancel(a->retry);
+    dispatch_source_cancel(a->settle);
     dispatch_source_cancel(a->work);
     dispatch_async_f(a->queue, a, dispose);
 }
@@ -805,6 +909,10 @@ static App *track(id running) {
     a->queue = dispatch_queue_create("hyprmac.ax", attr);
     a->work = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_OR, 0, 0, a->queue);
     a->retry = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, a->queue);
+    a->settle = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, a->queue);
+    dispatch_set_context(a->settle, a);
+    dispatch_source_set_event_handler_f(a->settle, settle_timer);
+    dispatch_resume(a->settle);
     dispatch_set_context(a->work, a);
     dispatch_set_context(a->retry, a);
     dispatch_source_set_event_handler_f(a->work, work);
