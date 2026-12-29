@@ -1,2 +1,189 @@
-// hm_core.c: see hm.h. Owner fills this in.
 #include "hm_internal.h"
+#include <ApplicationServices/ApplicationServices.h>
+#include <CoreVideo/CoreVideo.h>
+#include <dispatch/dispatch.h>
+#include <os/lock.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <time.h>
+
+extern void *objc_autoreleasePoolPush(void);
+extern void objc_autoreleasePoolPop(void *);
+
+static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+static hm_event initial[256], *events = initial;
+static size_t head, count, capacity = sizeof initial / sizeof *initial;
+static CFRunLoopSourceRef wake;
+static bool waiting, ticking;
+static CVDisplayLinkRef display;
+static dispatch_source_t signals[2];
+static const int numbers[] = {SIGINT, SIGTERM};
+static struct sigaction previous[2];
+
+uint64_t hm_now_ns(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+static hm_event *at(size_t i) {
+    return &events[(head + i) % capacity];
+}
+
+static void enqueue(const hm_event *event, bool coalesce) {
+    if (coalesce) {
+        for (size_t i = count; i; --i) {
+            hm_event *e = at(i - 1);
+            if (e->kind == event->kind && e->wid == event->wid) {
+                *e = *event;
+                return;
+            }
+        }
+    }
+    if (count == capacity) {
+        hm_event *more = calloc(capacity * 2, sizeof *more);
+        if (!more) abort();
+        for (size_t i = 0; i < count; ++i) more[i] = *at(i);
+        if (events != initial) free(events);
+        events = more;
+        capacity *= 2;
+        head = 0;
+    }
+    *at(count++) = *event;
+    if (waiting) {
+        waiting = false;
+        CFRunLoopSourceSignal(wake);
+        CFRunLoopWakeUp(CFRunLoopGetMain());
+    }
+}
+
+void hm_post(const hm_event *event) {
+    os_unfair_lock_lock(&lock);
+    enqueue(event, false);
+    os_unfair_lock_unlock(&lock);
+}
+
+void hm_post_coalesced(const hm_event *event) {
+    os_unfair_lock_lock(&lock);
+    enqueue(event, true);
+    os_unfair_lock_unlock(&lock);
+}
+
+// A signalled source survives a post between the empty check and entering the loop.
+static void perform(void *unused) { (void)unused; }
+
+int32_t hm_next_event(hm_event *out, int32_t timeout_ms) {
+    uint64_t deadline = timeout_ms < 0 ? UINT64_MAX : hm_now_ns() + timeout_ms * 1000000ull;
+    bool ran = false;
+    for (;;) {
+        os_unfair_lock_lock(&lock);
+        waiting = false;
+        if (count) {
+            *out = events[head];
+            head = (head + 1) % capacity;
+            count--;
+            os_unfair_lock_unlock(&lock);
+            return 1;
+        }
+        uint64_t now = hm_now_ns();
+        if (ran && now >= deadline) {
+            os_unfair_lock_unlock(&lock);
+            return 0;
+        }
+        if (!wake) {
+            CFRunLoopSourceContext ctx = {.perform = perform};
+            wake = CFRunLoopSourceCreate(NULL, 0, &ctx);
+            CFRunLoopAddSource(CFRunLoopGetMain(), wake, kCFRunLoopDefaultMode);
+        }
+        waiting = true;
+        os_unfair_lock_unlock(&lock);
+        void *pool = objc_autoreleasePoolPush();
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, now < deadline ? (deadline - now) * 1e-9 : 0, true);
+        objc_autoreleasePoolPop(pool);
+        ran = true;
+    }
+}
+
+static CVReturn tick(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output,
+                     CVOptionFlags in, CVOptionFlags *out, void *ctx) {
+    (void)link; (void)now; (void)output; (void)in; (void)out; (void)ctx;
+    os_unfair_lock_lock(&lock);
+    if (ticking) enqueue(&(hm_event){.kind = HM_EV_FRAME, .t_ns = hm_now_ns()}, true);
+    os_unfair_lock_unlock(&lock);
+    return kCVReturnSuccess;
+}
+
+// CVDisplayLink provides a refresh callback without an NSView or a visible window.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+void hm_frame_clock(int32_t on) {
+    if (!!on == ticking) return;
+    if (on && !display) {
+        if (CVDisplayLinkCreateWithActiveCGDisplays(&display) != kCVReturnSuccess) return;
+        if (CVDisplayLinkSetOutputCallback(display, tick, NULL) != kCVReturnSuccess) {
+            CVDisplayLinkRelease(display);
+            display = NULL;
+            return;
+        }
+    }
+    os_unfair_lock_lock(&lock);
+    ticking = !!on;
+    if (!on) {
+        size_t keep = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (at(i)->kind != HM_EV_FRAME) *at(keep++) = *at(i);
+        count = keep;
+    }
+    os_unfair_lock_unlock(&lock);
+    if (!on) CVDisplayLinkStop(display);
+    else if (CVDisplayLinkStart(display) != kCVReturnSuccess) hm_frame_clock(0);
+}
+
+static void quit(void *unused) {
+    (void)unused;
+    hm_post(&(hm_event){.kind = HM_EV_QUIT, .t_ns = hm_now_ns()});
+}
+
+int32_t hm_init(void) {
+    if (!AXIsProcessTrusted()) return -1;
+    for (int i = 0; i < 2; i++) {
+        struct sigaction ignore = {.sa_handler = SIG_IGN};
+        sigaction(numbers[i], &ignore, &previous[i]);
+        signals[i] = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, numbers[i], 0,
+                                             dispatch_get_main_queue());
+        dispatch_source_set_event_handler_f(signals[i], quit);
+        dispatch_resume(signals[i]);
+    }
+    void *pool = objc_autoreleasePoolPush();
+    int failed = hm_window_start() || hm_input_start() || hm_border_start();
+    objc_autoreleasePoolPop(pool);
+    if (failed) hm_shutdown();
+    return failed ? -2 : 0;
+}
+
+void hm_shutdown(void) {
+    hm_frame_clock(0);
+    if (display) CVDisplayLinkRelease(display);
+    display = NULL;
+    hm_ipc_stop();
+    hm_border_stop();
+    hm_input_stop();
+    hm_window_stop();
+    for (int i = 0; i < 2; i++) {
+        if (!signals[i]) continue;
+        dispatch_source_cancel(signals[i]);
+        dispatch_release(signals[i]);
+        signals[i] = NULL;
+        sigaction(numbers[i], &previous[i], NULL);
+    }
+    if (wake) {
+        CFRunLoopSourceInvalidate(wake);
+        CFRelease(wake);
+        wake = NULL;
+    }
+    os_unfair_lock_lock(&lock);
+    if (events != initial) free(events);
+    events = initial;
+    capacity = sizeof initial / sizeof *initial;
+    head = count = 0;
+    os_unfair_lock_unlock(&lock);
+}
+#pragma clang diagnostic pop
