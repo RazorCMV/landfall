@@ -1,0 +1,9 @@
+namespace hm.layout
+
+test "single window fills the area minus gaps" {
+    let cfg = hm.config.Config {}
+    let t = Tree.new("dwindle")
+    let area = hm.Rect { w: 1000.0, h: 600.0 }
+    t.insert(1, 0, area, cfg)
+    assert t.arrange(area, cfg)[0].rect == hm.Rect { x: 22.0, y: 22.0, w: 956.0, h: 556.0 }
+}

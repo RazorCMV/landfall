@@ -1,88 +1,208 @@
-/// Tiling layouts. The public signatures here are the contract the window manager core
-/// codes against. The bodies are a placeholder (even columns) until the layout owner
-/// replaces them with real dwindle and master layouts.
+/// Tiling layouts: Hyprland's dwindle and master.
+///
+/// A layout first cuts the area into whole-point cells that tile it exactly.
+/// `arrange` then insets every cell by its gaps and border.
 namespace hm.layout
 
 /// The tiling state of one workspace: which windows are tiled and how they split the area.
+/// Only the state of the current kind holds windows.
 pub struct Tree {
-    priv kind: str = "dwindle"
-    priv wins: Vec<u32> = []
+    priv is_master: bool = false
+    priv nodes: Vec<Node> = []
+    priv master: MasterState = MasterState {}
 }
 
-/// `kind` is `dwindle` or `master`.
+/// `kind` is `dwindle` or `master`. Anything else gives `dwindle`.
 pub fn Tree.new(kind: str) -> Tree {
-    Tree { kind: kind.clone() }
+    Tree { is_master: kind == "master" }
 }
 
-pub fn Tree.kind(t: Tree) -> str { t.kind.clone() }
+pub fn Tree.kind(t: Tree) -> str {
+    if t.is_master { "master" } else { "dwindle" }
+}
 
-/// Switches layout, keeping the windows.
+/// Switches layout, keeping the windows and their order.
 pub fn Tree.set_kind(mut t: Tree, kind: str) {
-    t.kind = kind.clone()
+    let to_master = kind == "master"
+    if to_master == t.is_master { return }
+    let wids = t.windows()
+    t.is_master = to_master
+    t.nodes.clear()
+    t.master.slots.clear()
+    if to_master {
+        for wid in wids { t.master.slots.push(Slot { wid: wid }) }
+        clamp_masters(mut t.master)
+    } else {
+        t.nodes = dwindle_from(wids)
+    }
 }
 
-pub fn Tree.len(t: Tree) -> u64 { t.wins.len() }
+pub fn Tree.len(t: Tree) -> u64 {
+    if t.is_master { t.master.slots.len() } else { (t.nodes.len() + 1) / 2 }
+}
 
-pub fn Tree.contains(t: Tree, wid: u32) -> bool { t.wins.contains(wid) }
+pub fn Tree.contains(t: Tree, wid: u32) -> bool {
+    if t.is_master { find_slot(t.master, wid) != NIL } else { find_leaf(t.nodes, wid) != NIL }
+}
 
 /// Tiled windows in layout order.
-pub fn Tree.windows(t: Tree) -> Vec<u32> { t.wins.clone() }
-
-/// Adds `wid` next to `near` (the focused tiled window, `0` if none). `area` is the
-/// monitor's usable rect, needed to pick the split direction.
-pub fn Tree.insert(mut t: Tree, wid: u32, near: u32, area: hm.Rect, cfg: hm.config.Config) {
-    if t.wins.contains(wid) { return }
-    t.wins.push(wid)
-}
-
-pub fn Tree.remove(mut t: Tree, wid: u32) {
-    let keep: Vec<u32> = []
-    for w in t.wins {
-        if w != wid { keep.push(w) }
-    }
-    t.wins = keep
-}
-
-/// Final rects for every tiled window inside `area`, with `gaps_out` and `gaps_in` applied.
-pub fn Tree.arrange(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Placement> {
-    let out: Vec<hm.Placement> = []
-    let n = t.wins.len()
-    if n == 0 { return out }
-    let go = cfg.general.gaps_out
-    let gi = cfg.general.gaps_in
-    let inner_w = area.w - 2.0 * go
-    let cell = inner_w / n.to_f64()
-    for i in 0..n {
-        let x = area.x + go + cell * i.to_f64()
-        out.push(hm.Placement {
-            wid: t.wins[i]
-            rect: hm.Rect { x: x + gi, y: area.y + go, w: cell - 2.0 * gi, h: area.h - 2.0 * go }
-        })
+pub fn Tree.windows(t: Tree) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(t.len())
+    if t.is_master {
+        for slot in t.master.slots { out.push(slot.wid) }
+    } else if !t.nodes.is_empty() {
+        push_leaves(t.nodes, 0, mut out)
     }
     out
 }
 
-/// The tiled window next to `wid` in direction `dir`, or `0`.
+/// Adds `wid` next to `near` (the focused tiled window, `0` if none). `area` is the
+/// monitor's usable rect, needed to pick the split direction.
+pub fn Tree.insert(mut t: Tree, wid: u32, near: u32, area: hm.Rect, cfg: hm.config.Config) {
+    if wid == 0 || t.contains(wid) { return }
+    if t.is_master {
+        master_insert(mut t.master, wid, cfg.master)
+    } else {
+        dwindle_insert(mut t.nodes, wid, near, whole(area), cfg.dwindle)
+    }
+}
+
+pub fn Tree.remove(mut t: Tree, wid: u32) {
+    if t.is_master { master_remove(mut t.master, wid) } else { dwindle_remove(mut t.nodes, wid) }
+}
+
+/// Final rects for every tiled window inside `area`, in layout order. `gaps_out`, `gaps_in`
+/// and room for the border ring are already taken off.
+pub fn Tree.arrange(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Placement> {
+    let out = cells(t, area, cfg)
+    let bounds = whole(area)
+    let border = std.f64.max(cfg.general.border_size, 0.0)
+    let inner = (std.f64.max(cfg.general.gaps_in, 0.0) + border).ceil()
+    let outer = (std.f64.max(cfg.general.gaps_out, 0.0) + border).ceil()
+    for p in mut out {
+        let c = p.rect
+        let x = shrink(c.x, c.w, if c.x == bounds.x { outer } else { inner }, if c.right() == bounds.right() { outer } else { inner })
+        let y = shrink(c.y, c.h, if c.y == bounds.y { outer } else { inner }, if c.bottom() == bounds.bottom() { outer } else { inner })
+        p.rect = hm.Rect { x: x.0, y: y.0, w: x.1, h: y.1 }
+    }
+    out
+}
+
+/// The tiled window next to `wid` in direction `dir`, or `0`. It shares an edge with `wid`.
+/// The longest shared edge wins, then the center nearest to the center of `wid`.
 pub fn Tree.neighbor(t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) -> u32 {
-    0
+    let all = cells(t, area, cfg)
+    let .Some(at) = all.find_index { p => p.wid == wid } else { return 0 }
+    let me = all[at].rect
+    let sideways = dir == .Left || dir == .Right
+    let best: u32 = 0
+    let best_shared = 0.0
+    let best_dist = 0.0
+    for p in all {
+        let r = p.rect
+        let touches = match dir {
+            .Left => r.right() == me.x
+            .Right => r.x == me.right()
+            .Up => r.bottom() == me.y
+            .Down => r.y == me.bottom()
+        }
+        if !touches || p.wid == wid { continue }
+        let shared = if sideways {
+            std.f64.min(r.bottom(), me.bottom()) - std.f64.max(r.y, me.y)
+        } else {
+            std.f64.min(r.right(), me.right()) - std.f64.max(r.x, me.x)
+        }
+        let dist = if sideways { hm.absf(r.center_y() - me.center_y()) } else { hm.absf(r.center_x() - me.center_x()) }
+        if shared > best_shared || (shared > 0.0 && shared == best_shared && dist < best_dist) {
+            best = p.wid
+            best_shared = shared
+            best_dist = dist
+        }
+    }
+    best
 }
 
 /// Swaps the positions of two tiled windows.
-pub fn Tree.swap(mut t: Tree, a: u32, b: u32) {}
+pub fn Tree.swap(mut t: Tree, a: u32, b: u32) {
+    if t.is_master {
+        let i = find_slot(t.master, a)
+        let j = find_slot(t.master, b)
+        if i == NIL || j == NIL { return }
+        t.master.slots[i].wid = b
+        t.master.slots[j].wid = a
+    } else {
+        let i = find_leaf(t.nodes, a)
+        let j = find_leaf(t.nodes, b)
+        if i == NIL || j == NIL { return }
+        t.nodes[i].wid = b
+        t.nodes[j].wid = a
+    }
+}
 
-/// `movewindow`: moves `wid` one step in `dir` inside the layout.
-pub fn Tree.move_window(mut t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) {}
+/// `movewindow`: moves `wid` one step in `dir` by swapping it with its neighbor there.
+pub fn Tree.move_window(mut t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) {
+    let other = t.neighbor(wid, dir, area, cfg)
+    if other != 0 { t.swap(wid, other) }
+}
 
 /// `resizeactive`: grows `wid` by `dx`, `dy` points by moving its split ratios.
-pub fn Tree.resize(mut t: Tree, wid: u32, dx: f64, dy: f64, area: hm.Rect, cfg: hm.config.Config) {}
+pub fn Tree.resize(mut t: Tree, wid: u32, dx: f64, dy: f64, area: hm.Rect, cfg: hm.config.Config) {
+    if !dx.is_finite() || !dy.is_finite() { return }
+    if t.is_master {
+        master_resize(mut t.master, wid, dx, dy, whole(area), cfg.master)
+    } else {
+        dwindle_resize(mut t.nodes, wid, dx, dy, whole(area), cfg.dwindle.preserve_split)
+    }
+}
 
-/// `togglesplit` (dwindle): flips the split that holds `wid`.
-pub fn Tree.toggle_split(mut t: Tree, wid: u32) {}
+/// `togglesplit` (dwindle): flips the split that holds `wid`. As in Hyprland, this only
+/// shows with `preserve_split` on.
+pub fn Tree.toggle_split(mut t: Tree, wid: u32) {
+    if !t.is_master { dwindle_toggle(mut t.nodes, wid) }
+}
 
 /// `layoutmsg`: `swapwithmaster`, `addmaster`, `removemaster`, `orientationnext`, `mfact 0.6`...
-pub fn Tree.message(mut t: Tree, wid: u32, msg: str) {}
+/// Messages for the other layout are ignored.
+pub fn Tree.message(mut t: Tree, wid: u32, msg: str) {
+    let text = msg.trim()
+    if t.is_master {
+        master_message(mut t.master, wid, text)
+    } else if text == "togglesplit" {
+        dwindle_toggle(mut t.nodes, wid)
+    }
+}
 
 /// `cyclenext`: the window after (or before) `wid` in layout order, wrapping. `0` if empty.
+/// An unknown `wid` gives the first window (or the last with `prev`).
 pub fn Tree.cycle(t: Tree, wid: u32, prev: bool) -> u32 {
-    0
+    let wids = t.windows()
+    let n = wids.len()
+    if n == 0 { return 0 }
+    let .Some(at) = wids.find_index { w => w == wid } else { return if prev { wids[n - 1] } else { wids[0] } }
+    if prev { wids[(at + n - 1) % n] } else { wids[(at + 1) % n] }
+}
+
+/// The largest rect on whole points inside `r`.
+priv fn whole(r: hm.Rect) -> hm.Rect {
+    let x = r.x.ceil()
+    let y = r.y.ceil()
+    hm.Rect { x: x, y: y, w: std.f64.max(r.right().floor() - x, 0.0), h: std.f64.max(r.bottom().floor() - y, 0.0) }
+}
+
+/// Every window with its cell, in layout order. Cells tile the area exactly.
+priv fn cells(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Placement> {
+    let bounds = whole(area)
+    if t.is_master { return master_cells(t.master, bounds, cfg.master) }
+    let out = Vec.with_capacity<hm.Placement>(t.len())
+    if !t.nodes.is_empty() { push_cells(t.nodes, 0, bounds, cfg.dwindle.preserve_split, mut out) }
+    out
+}
+
+/// Takes `before` and `after` off a span. A cell too small for its gaps keeps one point
+/// in its middle, so a window never leaves its cell.
+priv fn shrink(at: f64, len: f64, before: f64, after: f64) -> (f64, f64) {
+    let rest = len - before - after
+    if rest >= 1.0 { return (at + before, rest) }
+    let kept = std.f64.min(len, 1.0)
+    (at + ((len - kept) / 2.0).floor(), kept)
 }
