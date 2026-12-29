@@ -14,7 +14,7 @@ if [ -z "$HYPRMAC_BIN" ]; then
     blood build -o build/hyprmac || { echo "FAIL  build  blood build failed"; exit 1; }
     HYPRMAC_BIN=$root/build/hyprmac
 fi
-export HYPRMAC_BIN
+export HYPRMAC_BIN PYTHONDONTWRITEBYTECODE=1
 
 # Two runs at once would manage each other's windows.
 lock=${TMPDIR:-/tmp}/hyprmac-e2e.lock
@@ -45,7 +45,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM HUP
 
-"$aero_off" /usr/bin/env python3 "$root/scripts/e2e.py" "$work" "$@" &
+"$aero_off" /usr/bin/env python3 "$root/scripts/${HYPRMAC_E2E:-e2e.py}" "$work" "$@" &
 runner=$!
 wait "$runner"
 status=$?

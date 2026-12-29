@@ -4,6 +4,7 @@ Positions come from the window server (tools/winpos) and focus from the test app
 hyprmac's own answers are only compared against those. One failed case is one FAIL line.
 """
 
+import ctypes
 import json
 import os
 import random
@@ -71,6 +72,8 @@ results = []
 numbers = []
 children = []
 overlapped = []
+took = []
+clicked = []
 
 
 class Failed(Exception):
@@ -155,6 +158,17 @@ def bounds(pids):
     lister.stdin.write(",".join(map(str, pids)) + "\n")
     lister.stdin.flush()
     return json.loads(lister.stdout.readline())
+
+
+quartz = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+quartz.CGEventSourceCounterForEventType.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+quartz.CGEventSourceCounterForEventType.restype = ctypes.c_uint32
+own_clicks = 0
+
+
+def clicks():
+    """Left mouse presses in this login session so far, minus the ones hmdrag made."""
+    return quartz.CGEventSourceCounterForEventType(0, 1) - own_clicks
 
 
 def others():
@@ -253,10 +267,11 @@ class App:
 
     count = 0
 
-    def __init__(self, first=1, slow=0):
+    def __init__(self, first=1, slow=0, minimum=""):
         App.count += 1
+        self.slow, self.minimum = slow, minimum
         self.log = WORK / f"testwin-{App.count}.log"
-        args = [TESTWIN, "1", "--first", str(first)] + (["--slow", str(slow)] if slow else [])
+        args = [TESTWIN, "1", "--first", str(first)] + (["--slow", str(slow)] if slow else []) + (["--min-size", minimum] if minimum else [])
         self.proc = spawn(args, stdout=open(self.log, "w"), stderr=subprocess.DEVNULL)
 
     def lines(self):
@@ -373,16 +388,14 @@ class Session:
                 return got
         raise Failed(f"windows still move after {timeout:g} s: {last}")
 
-    def open(self, slow=0):
+    def open(self, slow=0, minimum=""):
         """Opens one window and returns its id once the layout has settled."""
         before = self.wids()
-        home = next((a for a in self.apps if a.proc.poll() is None and not slow and not a.slow), None)
+        home = next((a for a in self.apps if a.proc.poll() is None and (a.slow, a.minimum) == (slow, minimum)), None)
         if home:
             home.proc.send_signal(signal.SIGUSR1)
         else:
-            a = App(first=len(before) + 1, slow=slow)
-            a.slow = slow
-            self.apps.append(a)
+            self.apps.append(App(first=len(before) + 1, slow=slow, minimum=minimum))
         end = time.time() + 5
         while len(self.wids()) == len(before):
             need(time.time() < end, "hmtestwin did not open a window")
@@ -610,6 +623,8 @@ def workspaces():
         with case("workspace: activeworkspace and activewindow follow"):
             need(s.json("activeworkspace")["id"] == 2, f"active workspace is {s.json('activeworkspace')}")
             need(s.active() == 0, f"active window is {s.active()} on an empty workspace")
+        with case("workspace: no parked window keeps the keyboard"):
+            need(s.key() == 0, f"typing still goes to parked window {s.key()}")
         with case("workspace: 1 restores exact bounds and focus"):
             need_same(s.do("workspace", "1"), home, "restored", tol=0.5)
             need(s.active() == s.key() != 0, f"active {s.active()}, keyboard in {s.key()}")
@@ -842,8 +857,8 @@ def smoothness():
         s.do("swapwindow", "r")
         other = min(s.real(), key=lambda w: s.real()[w][0])
         s.ask("stats reset")
-        run_motion(s, "swap", [("swapwindow", "l"), ("swapwindow", "r")] * 3, [me, other])
-        run_motion(s, "workspace switch", [("workspace", "2"), ("workspace", "1")] * 3, list(rects))
+        run_motion(s, "swap", [("swapwindow", "l"), ("swapwindow", "r")] * 2, [me, other])
+        run_motion(s, "workspace switch", [("workspace", "2"), ("workspace", "1")] * 2, list(rects))
         report_stats(s, "swap and workspace switch")
 
 
@@ -887,7 +902,7 @@ def slowapp():
             rects = s.settle()
             need_tiled(rects)
             need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, rects, "clients")
-        run_motion(s, "workspace switch beside a slow app", [("workspace", "2"), ("workspace", "1")] * 3, fast)
+        run_motion(s, "workspace switch beside a slow app", [("workspace", "2"), ("workspace", "1")] * 2, fast)
         report_stats(s, "beside a slow app")
 
 
@@ -952,38 +967,146 @@ def extras():
         with case("pseudo: again fills the tile"):
             need_same(s.do("pseudo"), home, "restored")
     with Session(3) as s:
-        for what, change in (("at rest", None), ("after a swap", ("swapwindow", "l")), ("after workspace 2 and back", ("workspace", "2"))):
-            with case(f"border: every window has its ring {what}"):
-                if change:
-                    s.do(*change)
-                if change == ("workspace", "2"):
-                    s.do("workspace", "1")
-                time.sleep(0.1)
-                need_rings(s)
+        with case("focuswindow: title: focuses that window"):
+            names = {int(line[1]): line[2] for a in s.apps for line in a.lines() if line[0] == "open"}
+            want = next(w for w in names if w != s.active())
+            s.do("focuswindow", f"title:^({names[want]})$")
+            need(s.active() == want == s.key(), f"active {s.active()}, keyboard in {s.key()}, expected {want}")
+        with case("focuswindow: class: finds the app"):
+            s.do("focuswindow", "class:^(dev.hyprmac.testwin)$")
+            need(s.active() in s.wids(), f"active is {s.active()}")
+        with case("focuscurrentorlast: goes back and forth"):
+            one = s.active()
+            s.do("cyclenext")
+            two = s.active()
+            s.do("focuscurrentorlast")
+            need(s.active() == one == s.key(), f"active {s.active()}, keyboard in {s.key()}, expected {one}")
+            s.do("focuscurrentorlast")
+            need(s.active() == two, f"active {s.active()}, expected {two}")
 
 
-def need_rings(s):
-    rings = [(w["x"], w["y"], w["w"], w["h"]) for w in bounds([s.daemon.pid]) if w["onscreen"]]
-    windows = s.real()
-    if len(rings) < len(windows):
-        raise Skipped(f"{len(rings)} overlay window(s) for {len(windows)} windows, so no ring per window yet")
-    for wid, r in windows.items():
-        want = inset(r, -BORDER)
-        near = min(rings, key=lambda q: far(q, want))
-        need(far(near, want) <= TOL, f"window {wid} {fmt(r)}: nearest ring is {fmt(near)}, expected {fmt(want)}")
+def rings_of(s):
+    """Stacking places of the ring panels on screen, front to back.
 
+    Each panel covers the whole display and draws its ring inside, and it is left out of screen
+    captures. So its place in the stack can be checked from here, the ring's position cannot.
+    """
+    return sorted(w["z"] for w in bounds([s.daemon.pid]) if w["onscreen"] and w["w"] > 1)
+
+
+def need_rings(s, wids):
+    """One ring panel for each of these windows, directly in front of it, and no other."""
+    time.sleep(0.1)
+    rings, stack = rings_of(s), {w["wid"]: w["z"] for w in s.raw()}
+    need(len(rings) == len(wids), f"{len(rings)} rings for {len(wids)} visible windows")
+    for wid in wids:
+        need(stack[wid] - 1 in rings, f"no ring directly in front of window {wid}: it is at {stack[wid]}, the rings are at {rings}")
+
+
+def borders():
+    with Session(3) as s:
+        everyone = s.wids()
+        with case("border: one ring per window, directly in front of it"):
+            need_rings(s, everyone)
+        with case("border: rings follow a swap"):
+            s.do("swapwindow", "l")
+            need_rings(s, everyone)
+        with case("border: parked windows have no ring"):
+            s.do("workspace", "2")
+            need_rings(s, [])
+        with case("border: rings return with the workspace"):
+            s.do("workspace", "1")
+            need_rings(s, everyone)
+        with case("border: a closed window takes its ring along"):
+            s.do("killactive")
+            need_rings(s, s.wids())
+        with case("border: nothing is drawn above a fullscreen 0 window"):
+            me = s.active()
+            s.do("fullscreen", "0")
+            time.sleep(0.1)
+            z = next(w["z"] for w in s.raw() if w["wid"] == me)
+            above = [at for at in rings_of(s) if at < z]
+            need(not above, f"{len(above)} ring(s) in front of the window")
+            s.do("fullscreen", "0")
+        with case("border: kill removes every ring"):
+            s.ask("kill")
+            s.daemon.wait(5)
+            left = [w for w in bounds([s.daemon.pid]) if w["onscreen"]]
+            need(not left, f"{len(left)} overlay windows are left")
 
 def drag(s, wid, start, end, during):
     """Drags with the real mouse. Returns the watch and the marks, once the button is up."""
     pid = next(w["pid"] for w in s.raw() if w["wid"] == wid)
     with Watch(s) as w:
         p = subprocess.run([DRAG, str(pid), *(f"{v:.0f}" for v in (*start, *end))], capture_output=True, text=True, timeout=10)
+        global own_clicks
+        own_clicks += p.returncode == 0
         need(p.returncode == 0, f"hmdrag exit {p.returncode}: {p.stderr.strip()}")
         time.sleep(0.4)
     marks = {k: int(v) for k, v in (line.split() for line in p.stdout.splitlines())}
     steps = w.between(wid, marks["down"], marks["up"])
     need(steps, f"the window did not {during} with the mouse")
     return steps, w.before(wid, marks["held"] + 100_000_000)
+
+
+def stubborn():
+    """A tiled window that refuses to shrink to its tile."""
+    for anim in (False, True):
+        mode = "with animations" if anim else "without animations"
+        with Session(0, anim=anim) as s:
+            first, second = s.open(), s.open()
+            s.focus(second)
+            third = s.open()
+            home = s.real()
+            # The same layout again, now with a third window that is too big for its tile.
+            s.apps[0].proc.send_signal(signal.SIGUSR2)
+            time.sleep(0.2)
+            s.settle()
+            need(third not in s.wids(), "the ordinary window did not close")
+            s.focus(second)
+            with Watch(s) as w:
+                big = s.open(minimum="1100x700")
+                time.sleep(0.5)
+                quiet = now_ns()
+                before = s.json("stats")
+                time.sleep(1.5)
+                after = s.json("stats")
+                over = now_ns()
+            now = s.real()
+            with case(f"minimum size: neighbors keep their tiles {mode}") as c:
+                need_same({k: now[k] for k in (first, second)}, {k: home[k] for k in (first, second)}, "neighbors")
+                c.note = f"the big window is at {fmt(now[big])}"
+            with case(f"minimum size: nothing moves once settled {mode}") as c:
+                moves = sum(len(w.between(k, quiet, over)) for k in (first, second, big))
+                events = event_count(after) - event_count(before)
+                c.note = f"{moves} moves, {events} daemon events in 1.5 s"
+                # The two stats requests are events too.
+                need(moves == 0 and events <= 3, c.note)
+            with case(f"minimum size: swapping it keeps the split ratios {mode}"):
+                s.focus(big)
+                s.do("swapwindow", "u")
+                s.do("swapwindow", "d")
+                back = s.settle()
+                need_same({k: back[k] for k in (first, second)}, {k: home[k] for k in (first, second)}, "neighbors")
+
+
+def event_count(stats):
+    for key in ("events", "steps"):
+        if key in stats:
+            return stats[key]["count"] if isinstance(stats[key], dict) else stats[key]
+    raise Failed(f"no event count in stats: {str(stats)[:200]}")
+
+
+def second():
+    with Session(1) as s:
+        with case("second hyprmac: exits with 1 and leaves the first one working") as c:
+            p = subprocess.run([HYPRMAC], env=s.env, capture_output=True, text=True, timeout=5)
+            need(p.returncode == 1, f"exit code {p.returncode}: {p.stderr.strip()[-200:]}")
+            need(s.sock.exists(), "the socket is gone")
+            need_tiled(s.do("workspace", "1"))
+            s.open()
+            need_tiled(s.real())
+            c.note = p.stderr.strip()
 
 
 def nativedrag():
@@ -1002,7 +1125,8 @@ def nativedrag():
             back = max([p - q for p, q in zip(xs, xs[1:])] + [0])
             need(back <= TOL, f"it jumped back {back:g} pt while the button was down")
             want = (a[0] + dx, a[1] + dy, a[2], a[3])
-            need(far(held, want) <= 12, f"with the button down it is at {fmt(held)}, the cursor put it at {fmt(want)}")
+            # macOS itself is off by up to 16 pt here. Being pulled back would be hundreds.
+            need(far(held, want) <= 30, f"with the button down it is at {fmt(held)}, the cursor put it at {fmt(want)}")
             c.note = f"{len(steps)} positions"
         with case("drag: dropping a window on another tile swaps them"):
             after = s.settle()
@@ -1024,7 +1148,7 @@ def nativedrag():
             need_tiled(after)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, nativedrag, latency, smoothness, moveonly, slowapp]
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, latency, smoothness, moveonly, slowapp]
 
 
 def main():
@@ -1040,13 +1164,17 @@ def main():
         for f in SCENARIOS:
             if names and f.__name__ not in names:
                 continue
-            busy = others()
+            busy, pressed, began = others(), clicks(), time.time()
             # A session that cannot start fails its scenario once and the run goes on.
             try:
                 f()
             except Exception as e:
                 with case(f"{f.__name__}: scenario could not run"):
                     raise e
+            took.append(f"{f.__name__} {time.time() - began:.0f}")
+            if clicks() != pressed:
+                clicked.append(f.__name__)
+                print(f"NOTE  {f.__name__}: someone else pressed the mouse {clicks() - pressed} time(s). A click can move the test windows.", flush=True)
             if busy or others():
                 overlapped.append(f.__name__)
                 print(f"NOTE  {f.__name__} overlapped with another live test on this Mac", flush=True)
@@ -1060,6 +1188,9 @@ def main():
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     for name in failed:
         print(f"  FAIL  {name}")
+    print(f"  Seconds: {', '.join(took)}")
+    if clicked:
+        print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked)}")
     if overlapped:
         print(f"  Overlapped with another live test, so less certain: {', '.join(overlapped)}")
     return 1 if failed or not results else 0

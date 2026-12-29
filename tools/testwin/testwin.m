@@ -1,7 +1,8 @@
 // hmtestwin: opens plain windows for live tests and logs what the OS does to them.
 //
-// Usage: hmtestwin N [--first K] [--slow MS]
+// Usage: hmtestwin N [--first K] [--slow MS] [--min-size WxH]
 //   --first K   number the windows from K (default 1), so two instances do not share titles
+//   --min-size WxH   refuse to get smaller than this, like apps with a fixed minimum
 //   --slow MS   block the main thread for MS on every resize, like a slow app
 // SIGUSR1 opens one more window. SIGUSR2 closes the newest one. SIGTERM quits.
 // Stdout, one line per event: "open WID TITLE", "close WID", "key WID", "unkey WID".
@@ -9,6 +10,7 @@
 
 static int next_number = 1;
 static useconds_t slow_us = 0;
+static NSSize min_size = {80, 60};
 static NSMutableArray<NSWindow *> *windows;
 
 @interface View : NSView
@@ -56,7 +58,7 @@ static void open_window(void) {
     // The system open and close zoom would show up as motion that hyprmac did not cause.
     w.animationBehavior = NSWindowAnimationBehaviorNone;
     w.tabbingMode = NSWindowTabbingModeDisallowed;
-    w.minSize = NSMakeSize(80, 60);
+    w.minSize = min_size;
     w.title = [NSString stringWithFormat:@"hm-test-%d", i];
     View *v = [View new];
     v.color = [NSColor colorWithHue:fmod(i * 0.381966, 1.0) saturation:0.75 brightness:0.7 alpha:1];
@@ -84,6 +86,7 @@ int main(int argc, char **argv) {
         for (int i = 1; i < argc; i++) {
             if (!strcmp(argv[i], "--first") && i + 1 < argc) next_number = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--slow") && i + 1 < argc) slow_us = (useconds_t)atoi(argv[++i]) * 1000;
+            else if (!strcmp(argv[i], "--min-size") && i + 1 < argc) sscanf(argv[++i], "%lfx%lf", &min_size.width, &min_size.height);
             else count = atoi(argv[i]);
         }
         windows = [NSMutableArray new];
