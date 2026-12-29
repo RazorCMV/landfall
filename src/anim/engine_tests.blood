@@ -298,6 +298,94 @@ test "a reload keeps running animations going" {
     expect_frame(mut e, 700 * MS, goal)
 }
 
+/// Linear 700 ms moves that only change the position.
+priv fn fixed_cfg() -> hm.config.Animations {
+    hm.config.Animations { live_resize: false, rules: linear_cfg().rules.clone() }
+}
+
+test "without live resize only the origin is interpolated" {
+    for kind in [hm.AnimKind.Move, .Open, .Workspace] {
+        let cfg = hm.config.Animations {
+            live_resize: false
+            rules: [rule("windows", 7.0, "linear"), rule("workspaces", 7.0, "linear")]
+        }
+        let e = Engine.new(cfg)
+        // The size of `from` is ignored.
+        e.place(1, box(700.0, 70.0, 400.0, 300.0), .Some(box(0.0, 0.0, 100.0, 100.0)), kind, 0)
+        expect_frame(mut e, 0, box(0.0, 0.0, 400.0, 300.0))
+        expect_frame(mut e, 350 * MS, box(350.0, 35.0, 400.0, 300.0))
+        assert e.active()
+        expect_frame(mut e, 700 * MS, box(700.0, 70.0, 400.0, 300.0))
+        assert !e.active()
+    }
+}
+
+test "without live resize the first frame of a move has the target size" {
+    let e = Engine.new(fixed_cfg())
+    e.sync(1, box(0.0, 0.0, 100.0, 100.0))
+    e.place(1, box(700.0, 0.0, 300.5, 200.25), .None, .Move, 0)
+    expect_frame(mut e, 0, box(0.0, 0.0, 300.5, 200.25))
+    // A fractional size is not rounded, so the last frame keeps it.
+    expect_frame(mut e, 350 * MS, box(350.0, 0.0, 300.5, 200.25))
+    expect_frame(mut e, 700 * MS, box(700.0, 0.0, 300.5, 200.25))
+}
+
+test "without live resize retargeting keeps the position continuous" {
+    let e = Engine.new(fixed_cfg())
+    e.place(1, box(700.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
+    expect_frame(mut e, 350 * MS, box(350.0, 0.0, 100.0, 100.0))
+    e.place(1, box(0.0, 700.0, 200.0, 150.0), .None, .Move, 420 * MS)
+    expect_frame(mut e, 420 * MS, box(420.0, 0.0, 200.0, 150.0))
+    expect_frame(mut e, 770 * MS, box(210.0, 350.0, 200.0, 150.0))
+    expect_frame(mut e, 1120 * MS, box(0.0, 700.0, 200.0, 150.0))
+    assert !e.active()
+}
+
+test "without live resize a change of size alone is one jump" {
+    let e = Engine.new(fixed_cfg())
+    e.sync(1, box(10.0, 20.0, 100.0, 100.0))
+    let goal = box(10.0, 20.0, 500.0, 400.0)
+    e.place(1, goal, .None, .Move, 0)
+    expect_frame(mut e, 0, goal)
+    assert !e.active()
+    expect_silence(mut e, 350 * MS)
+
+    // The same holds when `from` has the target origin.
+    e.place(2, goal, .Some(box(10.0, 20.0, 1.0, 1.0)), .Open, 0)
+    expect_frame(mut e, 0, goal)
+    assert !e.active()
+}
+
+test "without live resize an opening window slides from the popin origin" {
+    let e = Engine.new(fixed_cfg())
+    e.place(1, box(100.0, 100.0, 400.0, 200.0), .None, .Open, 0)
+    expect_frame(mut e, 0, box(140.0, 120.0, 400.0, 200.0))
+    expect_frame(mut e, 350 * MS, box(120.0, 110.0, 400.0, 200.0))
+    expect_frame(mut e, 700 * MS, box(100.0, 100.0, 400.0, 200.0))
+}
+
+test "a reload changes live resize for new animations only" {
+    let e = Engine.new(linear_cfg())
+    let start = box(0.0, 0.0, 100.0, 100.0)
+    let goal = box(700.0, 0.0, 800.0, 100.0)
+    e.place(1, goal, .Some(start), .Move, 0)
+    e.configure(fixed_cfg())
+    expect_frame(mut e, 350 * MS, box(350.0, 0.0, 450.0, 100.0))
+    e.place(2, goal, .Some(start), .Move, 350 * MS)
+    let out = frame(mut e, 350 * MS)
+    assert out.len() == 1
+    assert out[0].rect == box(0.0, 0.0, 800.0, 100.0)
+
+    e.configure(linear_cfg())
+    e.place(3, goal, .Some(start), .Move, 350 * MS)
+    expect_live_start(mut e, 3, 350 * MS, start)
+}
+
+priv fn expect_live_start(mut e: Engine, wid: u32, now_ns: u64, want: hm.Rect) {
+    let _ = frame(mut e, now_ns)
+    assert e.current(wid) == .Some(want)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn tick_without_allocating(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
     e.tick(now_ns, mut out)
@@ -306,6 +394,7 @@ priv fn tick_without_allocating(mut e: Engine, now_ns: u64, mut out: Vec<hm.Plac
 test "a warmed up tick does not allocate" {
     let e = Engine.new(linear_cfg())
     for wid in 0..32 {
+        if wid == 16 { e.configure(fixed_cfg()) }
         e.place(wid.to_u32(), box(700.0, 0.0, 100.0, 100.0), .Some(box(0.0, 0.0, 100.0, 100.0)), .Move, 0)
     }
     let out: Vec<hm.Placement> = []

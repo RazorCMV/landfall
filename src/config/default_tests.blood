@@ -11,6 +11,7 @@ test "the default config loads without errors" {
     assert c.general.col_inactive == 0x595959aa
     assert c.animations.beziers.len() == 1
     assert c.animations.rules.len() == 6
+    assert c.animations.live_resize == hm.config.Animations {}.live_resize
     assert c.binds.len() == 55
     assert c.mouse_binds.len() == 2
     assert c.rules.len() == 2

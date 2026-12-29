@@ -40,6 +40,7 @@ priv fn setting(mut c: Config, path: str, value: str) fails { Bad } {
         // 2 and 3 detach keyboard focus from the mouse, so they count as off.
         "input:follow_mouse" => { c.input.follow_mouse = if whole(value, 3)? == 1 { 1 } else { 0 } }
         "animations:enabled" => { c.animations.enabled = boolean(value)? }
+        "animations:live_resize" => { c.animations.live_resize = boolean(value)? }
         _ => {}
     }
 }
