@@ -175,7 +175,8 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
 /// with the same report. Answering back would never end.
 priv fn is_repeat(mut st: State, w: u64, r: hm.Rect) -> bool {
     let again = r.near(st.wins[w].seen, 1.0) && st.now - st.wins[w].seen_ns < 1_000_000_000
-    st.wins[w].seen = r
+    // Keep the first rect, so that a slow drag in sub-point steps still adds up to a change.
+    if !again { st.wins[w].seen = r }
     st.wins[w].seen_ns = st.now
     again
 }

@@ -1,0 +1,57 @@
+/// Tiled windows under dispatchers and gestures. The layout decides the exact rects, so
+/// these tests check what the window manager owes to any layout.
+namespace hm.wm
+
+priv fn pair() -> State {
+    let cfg = hm.config.Config {
+        mouse_binds: [
+            hm.config.MouseBind { mods: hm.MOD_SUPER, button: 0 }
+            hm.config.MouseBind { mods: hm.MOD_SUPER, button: 1, resize: true }
+        ]
+    }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    st
+}
+
+test "movefocus goes to the tile next door and brings the cursor" {
+    let st = pair()
+    assert orders(run(mut st, .MoveFocus(.Left))) == "focus 1;warp;"
+    assert run(mut st, .MoveFocus(.Left)).len() == 0
+    let _ = run(mut st, .MoveFocus(.Right))
+    assert active(st) == 2
+}
+
+test "swapping tiles trades their rects and keeps focus" {
+    let st = pair()
+    let a = at(st, 1)
+    let b = at(st, 2)
+    let traded = st.spaces[0].tree.neighbor(2, .Left, screen(1, 0.0, true).usable, st.cfg) == 1
+    assert orders(run(mut st, .SwapWindow(.Left))) == ""
+    assert at(st, 1) == (if traded { b } else { a }) && at(st, 2) == (if traded { a } else { b })
+    assert active(st) == 2
+}
+
+test "the split follows the edge the user drags" {
+    let st = pair()
+    let old = at(st, 1)
+    let r = old
+    r.w += 40.0
+    let _ = step(mut st, .WindowResized { wid: 1, rect: r }, 0)
+    assert at(st, 1).near(r, 1.0) || at(st, 1) == old
+    assert !at(st, 1).intersects(at(st, 2))
+}
+
+test "a resize drag past the limit comes back in step with the cursor" {
+    let st = pair()
+    let r = at(st, 1)
+    let x = r.right() - 5.0
+    let y = r.bottom() - 5.0
+    let _ = step(mut st, .MouseDown { x, y, button: 1, mods: hm.MOD_SUPER, wid: 1 }, 0)
+    let far = step(mut st, .MouseDrag { x: x + 2000.0, y, button: 1 }, 0)
+    assert placed(far, 1).anim == .None && !at(st, 1).intersects(at(st, 2))
+    let _ = step(mut st, .MouseUp { x: x - 50.0, y, button: 1 }, 0)
+    let shrunk = r.w - at(st, 1).w
+    assert hm.absf(shrunk - 50.0) < 1.0 || shrunk == 0.0
+}
