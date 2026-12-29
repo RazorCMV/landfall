@@ -1,7 +1,7 @@
 // winpos: what the window server says, independent of hyprmac.
 //
 // Usage: winpos OWNER [--pid PID[,PID]]
-//          Every normal window of that app as a JSON array, front to back.
+//          Every window of that app, on any layer, as a JSON array, front to back.
 //        winpos --serve
 //          For every line "PID[,PID]" on stdin, the same array for those apps on one line.
 //          Saves a caller that polls the cost of starting a process each time.
@@ -32,7 +32,6 @@ static void on_stop(int sig) { stop = 1; }
 static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 static BOOL wanted(NSDictionary *w) {
-    if ([w[(id)kCGWindowLayer] intValue] != 0) return NO;
     if (pids.count) return [pids containsObject:w[(id)kCGWindowOwnerPID]];
     return [w[(id)kCGWindowOwnerName] isEqual:owner];
 }
@@ -79,6 +78,7 @@ static void list(void) {
             @"y" : @(r.origin.y),
             @"w" : @(r.size.width),
             @"h" : @(r.size.height),
+            @"layer" : w[(id)kCGWindowLayer],
             @"onscreen" : @([w[(id)kCGWindowIsOnscreen] boolValue]),
             @"z" : z[wid] ?: @(-1),
         }];
