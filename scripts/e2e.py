@@ -1510,6 +1510,10 @@ def summary():
     path = WORK / "summary.jsonl"
     turns = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
     done, figures, times, clicked_in, shared = (sum((t[i] for t in turns), []) for i in range(5))
+    # A turn that never started must not look like a clean one.
+    planned = (WORK / "planned").read_text().split()
+    ran = {t.split()[0] for t in times}
+    done += [[False, f"{name}: did not run to the end"] for name in planned if name not in ran]
     failed = [name for ok, name in done if not ok]
     print("\nNumbers")
     for name, text in figures:
@@ -1522,6 +1526,7 @@ def summary():
         print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked_in)}")
     if shared:
         print(f"  Overlapped with another live test, so less certain: {', '.join(shared)}")
+    return 1 if failed or not done else 0
 
 
 if __name__ == "__main__":
