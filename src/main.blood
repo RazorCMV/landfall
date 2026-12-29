@@ -17,8 +17,12 @@ priv struct Shell {
     out: Vec<Placement> = []
     frames: Vec<hm.platform.RawFrame> = []
     clock_on: bool = false
-    border_on: bool = false
-    border_rect: Rect = Rect {}
+    /// Windows that carry a border ring now, and which of them has the focused style.
+    rings: Vec<u32> = []
+    ring_want: Vec<u32> = []
+    ring_active: u32 = 0
+    /// The border style changed: every ring is restyled on the next sync.
+    ring_dirty: bool = false
     running: bool = true
     /// `HYPRMAC_ONLY`: when set, only windows of these apps are managed.
     only: str = ""
@@ -88,24 +92,35 @@ priv fn apply_input(cfg: hm.config.Config) needs { hm.platform.Shim, std.sys.Std
     hm.platform.Shim.mouse_follow(if cfg.input.follow_mouse == 1 { 1 } else { 0 })
 }
 
-/// Keeps the border ring on the focused window. Sends nothing when nothing changed.
-priv fn update_border(mut sh: Shell) needs { hm.platform.Shim } {
-    let wid = hm.wm.active(sh.st)
-    let target: Option<Rect> = if wid != 0 && hm.wm.border_visible(sh.st) && sh.cfg.general.border_size > 0.0 {
-        if sh.eng.current(wid) is .Some(r) { .Some(r) } else { hm.wm.rect(sh.st, wid) }
+/// Gives every visible window a border ring and the focused one the active style. The shim
+/// keeps each ring on its window, so this only runs when the set or the focus may have changed,
+/// and it calls the shim only for rings that really change.
+priv fn sync_borders(mut sh: Shell) needs { hm.platform.Shim } {
+    let want = std.mem.take(mut sh.ring_want)
+    if sh.cfg.general.border_size > 0.0 {
+        hm.wm.bordered(sh.st, mut want)
     } else {
-        .None
+        want.clear()
     }
-    if target is .Some(r) {
-        if sh.border_on && r == sh.border_rect { return }
-        let g = sh.cfg.general
-        hm.platform.Shim.border_set(r.x, r.y, r.w, r.h, g.border_size, sh.cfg.decoration.rounding, g.col_active_a, g.col_active_b, g.col_active_angle)
-        sh.border_on = true
-        sh.border_rect = r
-    } else if sh.border_on {
-        hm.platform.Shim.border_set(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0.0)
-        sh.border_on = false
+    let active: u32 = if hm.wm.border_visible(sh.st) { hm.wm.active(sh.st) } else { 0 }
+    for w in sh.rings {
+        if !want.contains(w) { hm.platform.Shim.border_detach(w) }
     }
+    let g = sh.cfg.general
+    let radius = sh.cfg.decoration.rounding
+    for w in want {
+        let is_active = w == active
+        if sh.ring_dirty || !sh.rings.contains(w) || is_active != (w == sh.ring_active) {
+            if is_active {
+                hm.platform.Shim.border_attach(w, g.border_size, radius, g.col_active_a, g.col_active_b, g.col_active_angle)
+            } else {
+                hm.platform.Shim.border_attach(w, g.border_size, radius, g.col_inactive, g.col_inactive, 0.0)
+            }
+        }
+    }
+    sh.ring_want = std.mem.replace(mut sh.rings, want)
+    sh.ring_active = active
+    sh.ring_dirty = false
 }
 
 /// Sends the frames that are due now and runs the frame clock only while something moves.
@@ -125,7 +140,6 @@ priv fn pump(mut sh: Shell, now: u64) needs { hm.platform.Shim } {
         hm.platform.Shim.frame_clock(if active { 1 } else { 0 })
         sh.clock_on = active
     }
-    update_border(mut sh)
 }
 
 priv fn reload(mut sh: Shell, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
@@ -138,8 +152,7 @@ priv fn adopt_config(mut sh: Shell, cfg: hm.config.Config, now: u64) needs { hm.
     apply_input(cfg)
     sh.eng.configure(cfg.animations)
     sh.cfg = cfg.clone()
-    // Force the border to be redrawn with the new style.
-    sh.border_on = false
+    sh.ring_dirty = true
     dispatch(mut sh, .Reload(cfg.clone()), now)
 }
 
@@ -147,7 +160,11 @@ priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { 
     for eff in move effects {
         match eff {
             .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, if now > sh.lead_ns { now - sh.lead_ns } else { now })
-            .Focus(wid) => hm.platform.Shim.focus_window(wid)
+            .Focus(wid) => {
+                hm.platform.Shim.focus_window(wid)
+                // Nothing managed has the keyboard now. The core waits for this confirmation.
+                if wid == 0 { dispatch(mut sh, .WindowFocused(0), now) }
+            }
             .Raise(wid) => hm.platform.Shim.raise_window(wid)
             .Close(wid) => hm.platform.Shim.close_window(wid)
             .Minimize { wid, on } => hm.platform.Shim.minimize_window(wid, if on { 1 } else { 0 })
@@ -242,6 +259,7 @@ priv fn skip_unmanaged(mut sh: Shell, raw: hm.platform.RawEvent, now: u64) -> bo
         // Focus left the managed windows.
         dispatch(mut sh, .WindowFocused(0), now)
         pump(mut sh, now)
+        sync_borders(mut sh)
     }
     true
 }
@@ -274,6 +292,10 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         std.sys.Stdio.eprintln("hyprmac is already running.")
         return 1
     }
+    if hm.platform.Shim.ipc_listen(sock) != 0 {
+        std.sys.Stdio.eprintln("hyprmac is already running, or it cannot create $sock.")
+        return 1
+    }
     if hm.platform.Shim.init() != 0 {
         std.sys.Stdio.eprintln("hyprmac needs Accessibility permission. Open System Settings, Privacy & Security, Accessibility, and allow the app that starts hyprmac.")
         return 1
@@ -291,9 +313,6 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         stats: hm.perf.Stats.new()
     }
     apply_input(cfg)
-    if hm.platform.Shim.ipc_listen(sock) != 0 {
-        std.sys.Stdio.eprintln("hyprmac: cannot listen on $sock. The hyprmac command line will not work.")
-    }
     for cmd in cfg.exec_once {
         hm.platform.Shim.exec(cmd)
     }
@@ -318,10 +337,13 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
             release_held(mut sh, now)
         } else if (k == hm.platform.EV_WINDOW_MOVED || k == hm.platform.EV_WINDOW_RESIZED) && raw.a != 0 {
             hold(mut sh, raw, now)
+        } else if k == hm.platform.EV_WINDOW_MOVED || k == hm.platform.EV_WINDOW_RESIZED {
+            // No button is down, so this is not a drag: the window changed its own frame.
+            let r = Rect { x: raw.x, y: raw.y, w: raw.w, h: raw.h }
+            sh.eng.sync(raw.wid, r)
+            dispatch(mut sh, .WindowAdjusted { wid: raw.wid, rect: r }, now)
         } else {
-            if k == hm.platform.EV_WINDOW_MOVED || k == hm.platform.EV_WINDOW_RESIZED {
-                sh.eng.sync(raw.wid, Rect { x: raw.x, y: raw.y, w: raw.w, h: raw.h })
-            } else if k == hm.platform.EV_WINDOW_DESTROYED {
+            if k == hm.platform.EV_WINDOW_DESTROYED {
                 sh.eng.forget(raw.wid)
                 if sh.holding && sh.held.wid == raw.wid { sh.holding = false }
             }
@@ -332,6 +354,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         }
         // Apply the first frame now instead of waiting for the next display refresh.
         pump(mut sh, now)
+        sync_borders(mut sh)
         let done = hm.platform.Shim.now_ns()
         sh.stats.event(done - now)
         if k == hm.platform.EV_HOTKEY || k == hm.platform.EV_IPC {
@@ -340,7 +363,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
             sh.stats.input(done - start)
         }
     }
-    hm.platform.Shim.border_set(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0.0)
+    hm.platform.Shim.border_clear()
     hm.platform.Shim.shutdown()
     0
 }

@@ -158,7 +158,8 @@ pub fn format(req: Request, snap: hm.Snapshot, json: bool) -> str {
 
 pub fn usage() -> str {
     """
-    Usage: hyprmac [-j] <command>
+    Usage: hyprmac                 Start the window manager.
+           hyprmac [-j] <command>  Talk to the running one.
 
     Commands:
       dispatch <name> [args]  Run a dispatcher. Example: dispatch workspace 3
@@ -173,6 +174,7 @@ pub fn usage() -> str {
       reload                  Read the config file again.
       kill                    Stop hyprmac.
       version                 Show the version.
+      stats                   Show latency and frame timing. `stats reset` clears it.
 
     Options:
       -j                      Print JSON.
