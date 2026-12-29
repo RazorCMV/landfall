@@ -30,9 +30,11 @@ priv struct Win {
     seen_ns: u64 = 0
 }
 
-/// One workspace. Its index in `State.spaces` is `id - 1`.
+/// One workspace. Special ones have ids from `SPECIAL_BASE` up. See `space_index`.
 priv struct Space {
     id: u32
+    /// Name of a special workspace.
+    name: str = ""
     monitor: u32 = 0
     tree: hm.layout.Tree
     /// Windows present on the workspace, least recently focused first.
@@ -50,6 +52,8 @@ priv struct Mon {
     /// Visible workspace, and the one before it (0 if none).
     ws: u32
     prev: u32 = 0
+    /// Special workspace on show above `ws`, 0 if none.
+    special: u32 = 0
 }
 
 /// A `bindm` gesture in progress. `wid` is 0 when there is none.
@@ -71,6 +75,8 @@ pub struct State {
     priv rules: Vec<Rule> = []
     priv wins: Vec<Win> = []
     priv spaces: Vec<Space> = []
+    /// How many of `spaces` are normal, numbered ones.
+    priv numbered: u32 = 0
     /// Never empty.
     priv mons: Vec<Mon> = []
     /// Index into `mons`.
@@ -78,6 +84,10 @@ pub struct State {
     priv focused: u32 = 0
     /// Last window the OS reported as focused, even if it is out of the layout.
     priv os_focus: u32 = 0
+    /// `Focus(0)` went out and the OS has not confirmed it yet.
+    priv clearing: bool = false
+    /// Every window that had focus, most recent last. Spans workspaces.
+    priv history: Vec<u32> = []
     /// Windows that an `unmanaged` rule told us to leave alone.
     priv unmanaged: Vec<u32> = []
     priv drag: Drag = Drag {}
@@ -94,6 +104,12 @@ pub struct State {
 /// Highest workspace id that a dispatcher or rule may create.
 const MAX_SPACES: u32 = 100
 
+/// Id of the special workspace named `special`. Other names count up from here.
+const SPECIAL_BASE: u32 = 1000
+
+/// hyprctl numbers special workspaces from -99 to -1.
+const MAX_SPECIALS: u32 = 99
+
 pub fn State.new(cfg: hm.config.Config, monitors: Vec<hm.Monitor>) -> State {
     let st = State { cfg: cfg.clone(), rules: compile_rules(cfg.rules) }
     if monitors.len() == 0 {
@@ -108,7 +124,7 @@ pub fn State.new(cfg: hm.config.Config, monitors: Vec<hm.Monitor>) -> State {
     let count = st.mons.len().to_u32()
     ensure_spaces(mut st, if cfg.workspaces > count { cfg.workspaces } else { count })
     for i in 0..st.mons.len() {
-        let s = space_index(st.mons[i].ws)
+        let s = space_index(st, st.mons[i].ws)
         st.spaces[s].monitor = st.mons[i].info.id
     }
     let active = active_space(st)
@@ -133,8 +149,21 @@ pub fn rect(st: State, wid: u32) -> Option<hm.Rect> {
 pub fn border_visible(st: State) -> bool {
     let .Some(w) = win_index(st, st.focused) else { return false }
     if !present(st.wins[w]) || !is_visible(st, st.wins[w].ws) { return false }
-    let s = space_index(st.wins[w].ws)
+    let s = space_index(st, st.wins[w].ws)
     !(st.spaces[s].fs == st.focused && st.spaces[s].fs_mode == 0)
+}
+
+/// Clears `out`, then pushes every window that should show a border now: on screen, and not
+/// covering the whole monitor. It runs after every step, so it only scans.
+pub fn bordered(st: State, mut out: Vec<u32>) {
+    out.clear()
+    for i in 0..st.wins.len() {
+        let ws = st.wins[i].ws
+        if !present(st.wins[i]) || !is_visible(st, ws) { continue }
+        let s = space_index(st, ws)
+        if st.spaces[s].fs == st.wins[i].wid && st.spaces[s].fs_mode == 0 { continue }
+        out.push(st.wins[i].wid)
+    }
 }
 
 priv fn win_index(st: State, wid: u32) -> Option<u64> {
@@ -148,7 +177,17 @@ priv fn win_index(st: State, wid: u32) -> Option<u64> {
 /// In the layout: not minimized, not hidden with its app, not in native fullscreen.
 priv fn present(w: Win) -> bool { !w.minimized && !w.hidden && !w.native_fs }
 
-priv fn space_index(id: u32) -> u64 { (id - 1).to_u64() }
+priv fn is_special(ws: u32) -> bool { ws >= SPECIAL_BASE }
+
+/// Index of a workspace in `spaces`. Normal ones usually sit at `id - 1`.
+priv fn space_index(st: State, id: u32) -> u64 {
+    let guess = (id - 1).to_u64()
+    if guess < st.spaces.len() && st.spaces[guess].id == id { return guess }
+    for i in 0..st.spaces.len() {
+        if st.spaces[i].id == id { return i }
+    }
+    0
+}
 
 /// Index of the monitor with this id. Falls back to the first one.
 priv fn mon_index(st: State, id: u32) -> u64 {
@@ -159,11 +198,35 @@ priv fn mon_index(st: State, id: u32) -> u64 {
 }
 
 /// Index of the monitor that owns workspace `ws`.
-priv fn mon_of(st: State, ws: u32) -> u64 { mon_index(st, st.spaces[space_index(ws)].monitor) }
+priv fn mon_of(st: State, ws: u32) -> u64 { mon_index(st, st.spaces[space_index(st, ws)].monitor) }
 
 priv fn active_space(st: State) -> u32 { st.mons[st.active_mon].ws }
 
-priv fn is_visible(st: State, ws: u32) -> bool { st.mons[mon_of(st, ws)].ws == ws }
+priv fn is_visible(st: State, ws: u32) -> bool {
+    let m = mon_of(st, ws)
+    if is_special(ws) { st.mons[m].special == ws } else { st.mons[m].ws == ws }
+}
+
+/// The workspace that takes input on a monitor: the special one while it covers the normal one.
+priv fn front_space(st: State, m: u64) -> u32 {
+    let sp = st.mons[m].special
+    if sp != 0 && st.spaces[space_index(st, sp)].order.len() > 0 { sp } else { st.mons[m].ws }
+}
+
+/// The workspace where a new window opens: a special one that is on show, even an empty one.
+priv fn open_space(st: State, m: u64) -> u32 {
+    if st.mons[m].special != 0 { st.mons[m].special } else { st.mons[m].ws }
+}
+
+/// The part of the monitor that a workspace tiles. A special one is scaled down, so that
+/// the workspace below stays visible around it.
+priv fn area_of(st: State, ws: u32) -> hm.Rect {
+    let usable = st.mons[mon_of(st, ws)].info.usable
+    if !is_special(ws) { return usable }
+    let master = st.spaces[space_index(st, ws)].tree.kind() == "master"
+    let k = if master { st.cfg.master.special_scale_factor } else { st.cfg.dwindle.special_scale_factor }
+    hm.Rect { w: usable.w * k, h: usable.h * k }.centered_in(usable)
+}
 
 priv fn mon_at(st: State, x: f64, y: f64) -> Option<u64> {
     for i in 0..st.mons.len() {
@@ -172,12 +235,33 @@ priv fn mon_at(st: State, x: f64, y: f64) -> Option<u64> {
     .None
 }
 
+/// Id of the special workspace with this name, created on first use. 0 if there are too many.
+priv fn special_space(mut st: State, name: str) -> u32 {
+    let last = SPECIAL_BASE
+    for s in st.spaces {
+        if !is_special(s.id) { continue }
+        if s.name == name { return s.id }
+        last = std.num.max(last, s.id)
+    }
+    let id = if name == "special" { SPECIAL_BASE } else { last + 1 }
+    if id - SPECIAL_BASE >= MAX_SPECIALS { return 0 }
+    let owner = st.mons[st.active_mon].info.id
+    st.spaces.push(Space {
+        id
+        name: name.clone()
+        monitor: owner
+        tree: hm.layout.Tree.new(st.cfg.general.layout)
+    })
+    id
+}
+
 /// Creates workspaces up to id `count`. New ones belong to the active monitor.
 priv fn ensure_spaces(mut st: State, count: u32) {
-    while st.spaces.len() < count.to_u64() {
+    while st.numbered < count {
+        st.numbered += 1
         let owner = st.mons[st.active_mon].info.id
         st.spaces.push(Space {
-            id: st.spaces.len().to_u32() + 1
+            id: st.numbered
             monitor: owner
             tree: hm.layout.Tree.new(st.cfg.general.layout)
         })
@@ -186,14 +270,14 @@ priv fn ensure_spaces(mut st: State, count: u32) {
 
 /// Most recently focused window of a workspace, 0 if it is empty.
 priv fn top_window(st: State, ws: u32) -> u32 {
-    let s = space_index(ws)
+    let s = space_index(st, ws)
     let n = st.spaces[s].order.len()
     if n == 0 { 0 } else { st.spaces[s].order[n - 1] }
 }
 
 /// Most recently focused tiled window of a workspace other than `skip`, 0 if none.
 priv fn top_tiled(st: State, ws: u32, skip: u32) -> u32 {
-    let s = space_index(ws)
+    let s = space_index(st, ws)
     let i = st.spaces[s].order.len()
     while i > 0 {
         i -= 1
@@ -219,7 +303,7 @@ priv fn drop_value(mut xs: Vec<u32>, x: u32) {
 priv fn attach(mut st: State, w: u64, top: bool) {
     let wid = st.wins[w].wid
     let ws = st.wins[w].ws
-    let s = space_index(ws)
+    let s = space_index(st, ws)
     if !st.wins[w].floating { tile(mut st, wid, ws) }
     st.spaces[s].order.push(wid)
     if !top {
@@ -235,17 +319,21 @@ priv fn attach(mut st: State, w: u64, top: bool) {
 /// Inserts a window into the tree next to the last focused tiled window.
 priv fn tile(mut st: State, wid: u32, ws: u32) {
     let near = top_tiled(st, ws, wid)
-    let area = st.mons[mon_of(st, ws)].info.usable
-    st.spaces[space_index(ws)].tree.insert(wid, near, area, st.cfg)
+    let area = area_of(st, ws)
+    st.spaces[space_index(st, ws)].tree.insert(wid, near, area, st.cfg)
 }
 
-/// Takes a window out of its workspace. The caller re-places the rest.
+/// Takes a window out of its workspace. The caller re-places the rest. A special
+/// workspace closes when its last window leaves.
 priv fn detach(mut st: State, w: u64) {
     let wid = st.wins[w].wid
-    let s = space_index(st.wins[w].ws)
+    let ws = st.wins[w].ws
+    let s = space_index(st, ws)
     st.spaces[s].tree.remove(wid)
     drop_value(mut st.spaces[s].order, wid)
     if st.spaces[s].fs == wid { st.spaces[s].fs = 0 }
     if st.drag.wid == wid { st.drag = Drag {} }
     if st.hover == wid { st.hover = 0 }
+    let m = mon_of(st, ws)
+    if st.mons[m].special == ws && st.spaces[s].order.len() == 0 { st.mons[m].special = 0 }
 }

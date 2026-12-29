@@ -66,6 +66,9 @@ pub enum Event {
     /// The user (not hyprmac) moved or resized a window.
     WindowMoved { wid: u32, rect: Rect }
     WindowResized { wid: u32, rect: Rect }
+    /// A window changed its frame by itself, not by a user drag: an app that enforces its
+    /// minimum size, the zoom button, an app that resizes its own window.
+    WindowAdjusted { wid: u32, rect: Rect }
     WindowMinimized(u32)
     WindowDeminimized(u32)
     AppHidden(i32)
@@ -133,7 +136,10 @@ pub struct WindowView {
     app_name: str = ""
     title: str = ""
     rect: Rect = Rect {}
-    workspace: u32 = 1
+    /// Negative for a special workspace, as in hyprctl.
+    workspace: i32 = 1
+    /// Name of the special workspace, without `special:`. Empty on a normal one.
+    special: str = ""
     monitor: u32 = 0
     floating: bool = false
     fullscreen: bool = false
@@ -141,7 +147,10 @@ pub struct WindowView {
 }
 
 pub struct WorkspaceView {
-    id: u32
+    /// Negative for a special workspace, as in hyprctl.
+    id: i32
+    /// Name of the special workspace, without `special:`. Empty on a normal one.
+    special: str = ""
     monitor: u32 = 0
     windows: u64 = 0
     active: bool = false
@@ -153,5 +162,6 @@ pub struct Snapshot {
     workspaces: Vec<WorkspaceView> = []
     monitors: Vec<Monitor> = []
     active_window: u32 = 0
-    active_workspace: u32 = 1
+    /// The normal workspace, even while a special one covers it.
+    active_workspace: i32 = 1
 }

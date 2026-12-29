@@ -30,8 +30,23 @@ priv fn dispatcher(name: str, args: str) -> Dispatch fails { Bad } {
         }
         "swapwindow" => .SwapWindow(direction(arg)?)
         "workspace" => .Workspace(target(arg)?)
-        "movetoworkspace" => .MoveToWorkspace(target(arg)?)
-        "movetoworkspacesilent" => .MoveToWorkspaceSilent(target(arg)?)
+        "movetoworkspace" => {
+            if is_special(arg) {
+                .MoveToSpecial { name: special_name(raw)?, silent: false }
+            } else {
+                .MoveToWorkspace(target(arg)?)
+            }
+        }
+        "movetoworkspacesilent" => {
+            if is_special(arg) {
+                .MoveToSpecial { name: special_name(raw)?, silent: true }
+            } else {
+                .MoveToWorkspaceSilent(target(arg)?)
+            }
+        }
+        "togglespecialworkspace" => .ToggleSpecial(if raw.is_empty() { "special" } else { raw.clone() })
+        "focuswindow" => .FocusWindow(window_match(raw)?)
+        "focuscurrentorlast" | "focusurgentorlast" => .FocusLast
         "togglefloating" => .ToggleFloating
         "fullscreen" => .Fullscreen(if arg.is_empty() { 0 } else { whole(arg, 1)? })
         "togglesplit" => .ToggleSplit
@@ -66,6 +81,47 @@ priv fn direction(s: str) -> hm.Dir fails { Bad } {
         "d" | "down" => .Down
         _ => { fail Bad { why: "expected l, r, u or d, got '$s'" } }
     }
+}
+
+/// `arg` is lowercased.
+priv fn is_special(arg: str) -> bool { arg == "special" || arg.starts_with("special:") }
+
+/// The name in `special:name`. Plain `special` is the workspace named `special`.
+priv fn special_name(raw: str) -> str fails { Bad } {
+    if raw.len() <= 7 { return "special" }
+    let name = raw[8..].trim()
+    if name.is_empty() { fail Bad { why: "special: needs a name" } }
+    name
+}
+
+/// `class:REGEX`, `title:REGEX` or `address:0xHEX`. Plain text is a class.
+priv fn window_match(raw: str) -> WindowMatch fails { Bad } {
+    let lower = std.text.ascii_lower_str(raw)
+    if lower.starts_with("address:") { return .Address(address(lower[8..].trim())?) }
+    let title = lower.starts_with("title:") || lower.starts_with("initialtitle:")
+    let prefixed = title || lower.starts_with("class:") || lower.starts_with("initialclass:")
+    let from = if prefixed { (raw.find(":") ?? 0) + 1 } else { 0 }
+    let pattern = raw[from..].trim()
+    if pattern.is_empty() { fail Bad { why: "focuswindow needs class:, title: or address:" } }
+    let _ok = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch {
+        regex.Refused { .. } => { fail Bad { why: "bad regex '$pattern'" } }
+    }
+    if title { .Title(pattern) } else { .Class(pattern) }
+}
+
+/// `0x1a2b`, up to 32 bits.
+priv fn address(s: str) -> u32 fails { Bad } {
+    let n: u64 = 0
+    let digits = if s.starts_with("0x") { s[2..].trim() } else { "" }
+    let ok = !digits.is_empty() && digits.len() <= 8
+    for i in 0..digits.len() {
+        let c = digits.byte(i)
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { 16 }
+        if d > 15 { ok = false }
+        if ok { n = n * 16 + d.to_u64() }
+    }
+    if !ok || n == 0 { fail Bad { why: "bad window address '$s'" } }
+    n.to_u32()
 }
 
 priv fn target(s: str) -> WsTarget fails { Bad } {

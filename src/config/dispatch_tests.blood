@@ -84,16 +84,65 @@ test "cyclenext, layoutmsg and setlayout" {
 }
 
 test "unknown names and bad arguments give none" {
-    assert parse_dispatch("togglespecialworkspace", "magic").is_none()
+    assert parse_dispatch("swapactiveworkspaces", "1 2").is_none()
     assert parse_dispatch("exec", "").is_none()
     assert parse_dispatch("movefocus", "").is_none()
     assert parse_dispatch("movewindow", "mon:DP-1").is_none()
     assert parse_dispatch("workspace", "0").is_none()
     assert parse_dispatch("workspace", "+2").is_none()
-    assert parse_dispatch("movetoworkspace", "special:magic").is_none()
+    assert parse_dispatch("movetoworkspace", "special:").is_none()
+    assert parse_dispatch("movetoworkspace", "specialist").is_none()
+    assert parse_dispatch("focuswindow", "").is_none()
+    assert parse_dispatch("focuswindow", "class:").is_none()
+    assert parse_dispatch("focuswindow", "title:(").is_none()
+    assert parse_dispatch("focuswindow", "address:12").is_none()
+    assert parse_dispatch("focuswindow", "address:0xzz").is_none()
+    assert parse_dispatch("focuswindow", "address:0x123456789").is_none()
     assert parse_dispatch("fullscreen", "2").is_none()
     assert parse_dispatch("resizeactive", "40").is_none()
     assert parse_dispatch("resizeactive", "exact 40 40").is_none()
     assert parse_dispatch("layoutmsg", "").is_none()
     assert parse_dispatch("setlayout", "spiral").is_none()
+}
+
+priv fn special(name: str, args: str) -> str {
+    match run(name, args) {
+        .ToggleSpecial(n) => "toggle $n"
+        .MoveToSpecial { name: n, silent } => "move $n $silent"
+        _ => "other"
+    }
+}
+
+test "special workspaces" {
+    assert special("togglespecialworkspace", "") == "toggle special"
+    assert special("togglespecialworkspace", "Magic") == "toggle Magic"
+    assert special("movetoworkspace", "special") == "move special false"
+    assert special("movetoworkspace", "special:Magic") == "move Magic false"
+    assert special("movetoworkspacesilent", "special:magic") == "move magic true"
+}
+
+priv fn wanted(args: str) -> str {
+    match run("focuswindow", args) {
+        .FocusWindow(m) => match m {
+            .Class(p) => "class $p"
+            .Title(p) => "title $p"
+            .Address(n) => "address $n"
+        }
+        _ => "other"
+    }
+}
+
+test "focuswindow and focus history" {
+    assert wanted("class:^(com\\.apple\\.Terminal)$") == "class ^(com\\.apple\\.Terminal)$"
+    assert wanted("title:Inbox, all") == "title Inbox, all"
+    assert wanted("firefox") == "class firefox"
+    assert wanted("address:0x1A2b") == "address 6699"
+    assert run("focuscurrentorlast", "") is .FocusLast
+    assert run("focusurgentorlast", "") is .FocusLast
+}
+
+test "special workspace scale" {
+    let p = parse("dwindle:special_scale_factor = 0.9\nmaster:special_scale_factor = 2")
+    assert p.config.dwindle.special_scale_factor == 0.9
+    assert p.config.master.special_scale_factor == 0.8 && p.errors.len() == 1
 }
