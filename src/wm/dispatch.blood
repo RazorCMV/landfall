@@ -59,16 +59,20 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
                 push_to_edge(mut st, w, dir, mut out)
                 return
             }
-            if st.spaces[s].tree.neighbor(wid, dir, area, st.cfg) == 0 {
+            // Leaving a shared column comes before leaving the monitor.
+            let splits = (dir is .Left | .Right) && st.spaces[s].tree.is_stacked(wid)
+            if !splits && st.spaces[s].tree.neighbor(wid, dir, area, st.cfg) == 0 {
                 if send_toward(mut st, w, dir, mut out) { return }
             }
             st.spaces[s].tree.move_window(wid, dir, area, st.cfg)
+            bring(mut st, w)
             relayout(mut st, ws, .Move, mut out)
         }
         .SwapWindow(dir) => {
             let other = st.spaces[s].tree.neighbor(wid, dir, area, st.cfg)
             if other == 0 { return }
             st.spaces[s].tree.swap(wid, other)
+            bring(mut st, w)
             relayout(mut st, ws, .Move, mut out)
         }
         .ToggleFloating => {
@@ -78,6 +82,7 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
                 // As a tile it lies below a fullscreen window, so that one has to give way.
                 st.spaces[s].fs = 0
                 tile(mut st, wid, ws)
+                bring(mut st, w)
             } else {
                 st.spaces[s].tree.remove(wid)
                 st.wins[w].float_rect = sensible_float(st.wins[w].float_rect, area)
@@ -100,6 +105,10 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
             relayout(mut st, ws, .Move, mut out)
         }
         .LayoutMsg(msg) => {
+            if st.spaces[s].tree.scrolls() {
+                strip_message(mut st, w, msg, mut out)
+                return
+            }
             st.spaces[s].tree.message(wid, msg)
             relayout(mut st, ws, .Move, mut out)
         }
@@ -116,6 +125,7 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
                 set_pseudo_size(mut st, w, if dx != 0.0 { r.w + dx } else { own.w }, if dy != 0.0 { r.h + dy } else { own.h })
             } else {
                 st.spaces[s].tree.resize(wid, dx, dy, area, st.cfg)
+                bring(mut st, w)
             }
             relayout(mut st, ws, .Move, mut out)
         }
@@ -131,6 +141,23 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
         }
         _ => {}
     }
+}
+
+/// `layoutmsg` in the scrolling layout. The message decides about the view and the focus.
+priv fn strip_message(mut st: State, w: u64, msg: str, mut out: Vec<hm.Effect>) {
+    if st.wins[w].floating { return }
+    let wid = st.wins[w].wid
+    let ws = st.wins[w].ws
+    let area = area_of(st, ws)
+    let to = st.spaces[space_index(st, ws)].tree.command(wid, msg, area, st.cfg)
+    if to != wid && win_index(st, to) is .Some(t) {
+        focus_scroll(mut st, t, false, false, mut out)
+        let r = st.wins[t].target
+        warp_to(mut st, r, mut out)
+        return
+    }
+    relayout(mut st, ws, .Move, mut out)
+    st.hover = window_at(st, st.mouse_x, st.mouse_y)
 }
 
 /// Gives a floating window a new rect. A fullscreen one keeps covering.
@@ -196,6 +223,7 @@ priv fn nearest(st: State, w: u64, dir: hm.Dir) -> u32 {
     for wid in st.spaces[space_index(st, st.wins[w].ws)].order {
         if wid == st.wins[w].wid { continue }
         let .Some(i) = win_index(st, wid) else { continue }
+        if !st.wins[i].shown { continue }
         let d = distance(st.wins[w].target, st.wins[i].target, dir)
         if d >= 0.0 && (best == 0 || d < best_d) {
             best = wid
@@ -221,7 +249,7 @@ priv fn cycle(mut st: State, prev: bool, mut out: Vec<hm.Effect>) {
 }
 
 priv fn set_layout(mut st: State, kind: str, mut out: Vec<hm.Effect>) {
-    if kind != "dwindle" && kind != "master" { return }
+    if kind != "dwindle" && kind != "master" && kind != "scrolling" { return }
     st.cfg.general.layout = kind.clone()
     apply_layout(mut st)
     relayout_all(mut st, .Move, mut out)

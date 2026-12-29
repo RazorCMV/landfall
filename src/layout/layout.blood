@@ -1,6 +1,6 @@
-/// Tiling layouts: Hyprland's dwindle and master.
+/// Tiling layouts: Hyprland's dwindle, master and scrolling.
 ///
-/// A layout first cuts the area into whole-point cells that tile it exactly.
+/// Dwindle and master first cut the area into whole-point cells that tile it exactly.
 /// `arrange` then insets every cell by its gaps and border.
 namespace hm.layout
 
@@ -8,28 +8,35 @@ namespace hm.layout
 /// Only the state of the current kind holds windows.
 pub struct Tree {
     priv is_master: bool = false
+    priv is_strip: bool = false
     priv nodes: Vec<Node> = []
     priv master: MasterState = MasterState {}
+    priv strip: Strip = Strip {}
 }
 
-/// `kind` is `dwindle` or `master`. Anything else gives `dwindle`.
+/// `kind` is `dwindle`, `master` or `scrolling`. Anything else gives `dwindle`.
 pub fn Tree.new(kind: str) -> Tree {
-    Tree { is_master: kind == "master" }
+    Tree { is_master: kind == "master", is_strip: kind == "scrolling" }
 }
 
 pub fn Tree.kind(t: Tree) -> str {
-    if t.is_master { "master" } else { "dwindle" }
+    if t.is_strip { "scrolling" } else if t.is_master { "master" } else { "dwindle" }
 }
 
 /// Switches layout, keeping the windows and their order.
 pub fn Tree.set_kind(mut t: Tree, kind: str) {
     let to_master = kind == "master"
-    if to_master == t.is_master { return }
+    let to_strip = kind == "scrolling"
+    if to_master == t.is_master && to_strip == t.is_strip { return }
     let wids = t.windows()
     t.is_master = to_master
+    t.is_strip = to_strip
     t.nodes.clear()
     t.master.slots.clear()
-    if to_master {
+    t.strip = Strip {}
+    if to_strip {
+        for wid in wids { t.strip.cols.push(single_column(wid)) }
+    } else if to_master {
         for wid in wids { t.master.slots.push(Slot { wid: wid }) }
         clamp_masters(mut t.master)
     } else {
@@ -38,17 +45,19 @@ pub fn Tree.set_kind(mut t: Tree, kind: str) {
 }
 
 pub fn Tree.len(t: Tree) -> u64 {
-    if t.is_master { t.master.slots.len() } else { (t.nodes.len() + 1) / 2 }
+    if t.is_strip { strip_len(t.strip) } else if t.is_master { t.master.slots.len() } else { (t.nodes.len() + 1) / 2 }
 }
 
 pub fn Tree.contains(t: Tree, wid: u32) -> bool {
-    if t.is_master { find_slot(t.master, wid) != NIL } else { find_leaf(t.nodes, wid) != NIL }
+    if t.is_strip { strip_find(t.strip, wid).is_some() } else if t.is_master { find_slot(t.master, wid) != NIL } else { find_leaf(t.nodes, wid) != NIL }
 }
 
 /// Tiled windows in layout order.
 pub fn Tree.windows(t: Tree) -> Vec<u32> {
     let out = Vec.with_capacity<u32>(t.len())
-    if t.is_master {
+    if t.is_strip {
+        for c in t.strip.cols { for w in c.wins { out.push(w.wid) } }
+    } else if t.is_master {
         for slot in t.master.slots { out.push(slot.wid) }
     } else if !t.nodes.is_empty() {
         push_leaves(t.nodes, 0, mut out)
@@ -60,7 +69,9 @@ pub fn Tree.windows(t: Tree) -> Vec<u32> {
 /// monitor's usable rect, needed to pick the split direction.
 pub fn Tree.insert(mut t: Tree, wid: u32, near: u32, area: hm.Rect, cfg: hm.config.Config) {
     if wid == 0 || t.contains(wid) { return }
-    if t.is_master {
+    if t.is_strip {
+        strip_insert(mut t.strip, wid, near, cfg.scrolling)
+    } else if t.is_master {
         master_insert(mut t.master, wid, cfg.master)
     } else {
         dwindle_insert(mut t.nodes, wid, near, whole(area), cfg.dwindle)
@@ -68,17 +79,26 @@ pub fn Tree.insert(mut t: Tree, wid: u32, near: u32, area: hm.Rect, cfg: hm.conf
 }
 
 pub fn Tree.remove(mut t: Tree, wid: u32) {
-    if t.is_master { master_remove(mut t.master, wid) } else { dwindle_remove(mut t.nodes, wid) }
+    if t.is_strip { strip_remove(mut t.strip, wid) } else if t.is_master { master_remove(mut t.master, wid) } else { dwindle_remove(mut t.nodes, wid) }
 }
 
 /// Final rects for every tiled window inside `area`, in layout order. `gaps_out`, `gaps_in`
-/// and room for the border ring are already taken off.
+/// and room for the border ring are already taken off. In the scrolling layout, rects can
+/// lie outside `area`: that is their place on the strip.
 pub fn Tree.arrange(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Placement> {
     let out = cells(t, area, cfg)
     let bounds = whole(area)
-    let border = std.f64.max(cfg.general.border_size, 0.0)
-    let inner = (std.f64.max(cfg.general.gaps_in, 0.0) + border).ceil()
-    let outer = (std.f64.max(cfg.general.gaps_out, 0.0) + border).ceil()
+    let gaps = insets(cfg)
+    let inner = gaps.0
+    let outer = gaps.1
+    if t.is_strip {
+        for p in mut out {
+            let x = shrink(p.rect.x, p.rect.w, inner, inner)
+            let y = shrink(p.rect.y, p.rect.h, inner, inner)
+            p.rect = hm.Rect { x: x.0, y: y.0, w: x.1, h: y.1 }
+        }
+        return out
+    }
     for p in mut out {
         let c = p.rect
         let x = shrink(c.x, c.w, if c.x == bounds.x { outer } else { inner }, if c.right() == bounds.right() { outer } else { inner })
@@ -91,7 +111,7 @@ pub fn Tree.arrange(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Pla
 /// The rect a window gets when it is the only one in `area`. Same as `arrange` gives it.
 pub fn single(area: hm.Rect, cfg: hm.config.Config) -> hm.Rect {
     let bounds = whole(area)
-    let outer = (std.f64.max(cfg.general.gaps_out, 0.0) + std.f64.max(cfg.general.border_size, 0.0)).ceil()
+    let outer = insets(cfg).1
     let x = shrink(bounds.x, bounds.w, outer, outer)
     let y = shrink(bounds.y, bounds.h, outer, outer)
     hm.Rect { x: x.0, y: y.0, w: x.1, h: y.1 }
@@ -100,6 +120,7 @@ pub fn single(area: hm.Rect, cfg: hm.config.Config) -> hm.Rect {
 /// The tiled window next to `wid` in direction `dir`, or `0`. It shares an edge with `wid`.
 /// The longest shared edge wins. On a tie it is the center nearest to the center of `wid`.
 pub fn Tree.neighbor(t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) -> u32 {
+    if t.is_strip { return strip_neighbor(t.strip, wid, dir) }
     let all = cells(t, area, cfg)
     let .Some(at) = all.find_index { p => p.wid == wid } else { return 0 }
     let me = all[at].rect
@@ -135,7 +156,9 @@ pub fn Tree.neighbor(t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.conf
 
 /// Swaps the positions of two tiled windows.
 pub fn Tree.swap(mut t: Tree, a: u32, b: u32) {
-    if t.is_master {
+    if t.is_strip {
+        strip_swap(mut t.strip, a, b)
+    } else if t.is_master {
         let i = find_slot(t.master, a)
         let j = find_slot(t.master, b)
         if i == NIL || j == NIL { return }
@@ -150,8 +173,16 @@ pub fn Tree.swap(mut t: Tree, a: u32, b: u32) {
     }
 }
 
-/// `movewindow`: moves `wid` one step in `dir` by swapping it with its neighbor there.
+/// `movewindow`: moves `wid` one step in `dir` by swapping it with its neighbor there. In
+/// the scrolling layout it moves between and inside columns.
 pub fn Tree.move_window(mut t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) {
+    if t.is_strip {
+        let span = viewport(area, cfg).w
+        let x = origin(t.strip, span, cfg.scrolling)
+        strip_move(mut t.strip, wid, dir)
+        if t.strip.cols.len() > 0 { pin(mut t.strip, 0, x, span) }
+        return
+    }
     let other = t.neighbor(wid, dir, area, cfg)
     if other != 0 { t.swap(wid, other) }
 }
@@ -159,7 +190,13 @@ pub fn Tree.move_window(mut t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: 
 /// `resizeactive`: grows `wid` by `dx`, `dy` points by moving its split ratios.
 pub fn Tree.resize(mut t: Tree, wid: u32, dx: f64, dy: f64, area: hm.Rect, cfg: hm.config.Config) {
     if !dx.is_finite() || !dy.is_finite() { return }
-    if t.is_master {
+    if t.is_strip {
+        let view = viewport(area, cfg)
+        if strip_find(t.strip, wid) is .Some(at) {
+            grow_width(mut t.strip, at.col, dx, view.w, cfg.scrolling)
+            grow_height(mut t.strip, at, dy, view.h, false)
+        }
+    } else if t.is_master {
         master_resize(mut t.master, wid, dx, dy, whole(area), cfg.master, false)
     } else {
         dwindle_resize(mut t.nodes, wid, dx, dy, whole(area), cfg.dwindle.preserve_split)
@@ -184,6 +221,10 @@ pub fn Tree.reshape(mut t: Tree, wid: u32, want: hm.Rect, edges: Edges, area: hm
     let now = all[at].rect
     let dw = want.w - now.w
     let dh = want.h - now.h
+    if t.is_strip {
+        strip_drag(mut t.strip, wid, dw, dh, edges, viewport(area, cfg), cfg.scrolling)
+        return
+    }
     if edges.right { drag_side(mut t, wid, want.right() - now.right(), dw, true, true, area, cfg) }
     if edges.left { drag_side(mut t, wid, now.x - want.x, dw, true, false, area, cfg) }
     if edges.bottom { drag_side(mut t, wid, want.bottom() - now.bottom(), dh, false, true, area, cfg) }
@@ -202,7 +243,7 @@ priv fn drag_side(mut t: Tree, wid: u32, edge: f64, size: f64, horizontal: bool,
 /// `set_kind` does not know the area, so its dwindle spiral can run out of room. This
 /// builds the tree again with roomier splits when it did.
 pub fn Tree.loosen(mut t: Tree, area: hm.Rect, cfg: hm.config.Config) {
-    if t.is_master || !cells(t, area, cfg).any({ p => p.rect.w < MIN_CELL || p.rect.h < MIN_CELL }) { return }
+    if t.is_master || t.is_strip || !cells(t, area, cfg).any({ p => p.rect.w < MIN_CELL || p.rect.h < MIN_CELL }) { return }
     let wids = t.windows()
     // New windows go last, which keeps the order.
     let rules = hm.config.Dwindle { force_split: 2, ..cfg.dwindle }
@@ -217,18 +258,60 @@ pub fn Tree.loosen(mut t: Tree, area: hm.Rect, cfg: hm.config.Config) {
 /// `togglesplit` (dwindle): flips the split that holds `wid`. As in Hyprland, this only
 /// shows with `preserve_split` on.
 pub fn Tree.toggle_split(mut t: Tree, wid: u32) {
-    if !t.is_master { dwindle_toggle(mut t.nodes, wid) }
+    if !t.is_master && !t.is_strip { dwindle_toggle(mut t.nodes, wid) }
 }
 
 /// `layoutmsg`: `swapwithmaster`, `addmaster`, `removemaster`, `orientationnext`, `mfact 0.6`...
-/// Messages for the other layout are ignored.
+/// Messages for another layout are ignored. The scrolling layout has `Tree.command`.
 pub fn Tree.message(mut t: Tree, wid: u32, msg: str) {
     let text = msg.trim()
+    if t.is_strip { return }
     if t.is_master {
         master_message(mut t.master, wid, text)
     } else if text == "togglesplit" {
         dwindle_toggle(mut t.nodes, wid)
     }
+}
+
+/// True for the scrolling layout, where windows can be outside the area.
+pub fn Tree.scrolls(t: Tree) -> bool { t.is_strip }
+
+/// Scrolling: moves the view so that the column of `wid` is in it, as `focus_fit_method`
+/// says, and remembers `wid` as the one to focus in its column.
+pub fn Tree.reveal(mut t: Tree, wid: u32, area: hm.Rect, cfg: hm.config.Config) {
+    if t.is_strip { strip_reveal(mut t.strip, wid, viewport(area, cfg).w, cfg.scrolling) }
+}
+
+/// Scrolling: remembers `wid` as the one to focus in its column. The view stays.
+pub fn Tree.mark(mut t: Tree, wid: u32) {
+    if strip_find(t.strip, wid) is .Some(at) { t.strip.cols[at.col].last = wid }
+}
+
+/// Scrolling: `inhibit_scroll` is on.
+pub fn Tree.is_still(t: Tree) -> bool { t.strip.still }
+
+/// Scrolling: `wid` shares its column with other windows.
+pub fn Tree.is_stacked(t: Tree, wid: u32) -> bool {
+    if strip_find(t.strip, wid) is .Some(at) { t.strip.cols[at.col].wins.len() > 1 } else { false }
+}
+
+/// Scrolling: runs a `layoutmsg` for `wid`. The view is in place afterwards. Returns the
+/// window that should have focus.
+pub fn Tree.command(mut t: Tree, wid: u32, msg: str, area: hm.Rect, cfg: hm.config.Config) -> u32 {
+    if !t.is_strip { return wid }
+    strip_command(mut t.strip, wid, msg.trim(), viewport(area, cfg).w, cfg.scrolling)
+}
+
+/// Scrolling: starting width of the column of `wid`.
+pub fn Tree.set_width(mut t: Tree, wid: u32, width: f64) {
+    if strip_find(t.strip, wid) is .Some(at) { t.strip.cols[at.col].width = .Some(std.f64.clamp(width, WIDTH_MIN, 1.0)) }
+}
+
+/// Scrolling: the user drops `wid` on window `onto`, in its upper or lower half.
+pub fn Tree.drop_on(mut t: Tree, wid: u32, onto: u32, below: bool) {
+    let .Some(at) = strip_find(t.strip, wid) else { return }
+    let .Some(to) = strip_find(t.strip, onto) else { return }
+    if wid != onto { into_column(mut t.strip, at, to.col, if below { to.row + 1 } else { to.row }) }
 }
 
 /// The largest rect on whole points inside `r`.
@@ -240,6 +323,7 @@ priv fn whole(r: hm.Rect) -> hm.Rect {
 
 /// Every window with its cell, in layout order. Cells tile the area exactly.
 priv fn cells(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Placement> {
+    if t.is_strip { return strip_cells(t.strip, viewport(area, cfg), cfg.scrolling) }
     let bounds = whole(area)
     if t.is_master { return master_cells(t.master, bounds, cfg.master) }
     let out = Vec.with_capacity<hm.Placement>(t.len())

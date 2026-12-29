@@ -13,7 +13,7 @@ priv fn setting(mut c: Config, path: str, value: str) fails { Bad } {
             c.general.col_active_angle = g.angle
         }
         "general:col.inactive_border" => { c.general.col_inactive = gradient(value)?.first }
-        "general:layout" => { c.general.layout = one_of(value, ["dwindle", "master"])? }
+        "general:layout" => { c.general.layout = one_of(value, ["dwindle", "master", "scrolling"])? }
         "general:resize_on_border" => { c.general.resize_on_border = boolean(value)? }
         "decoration:rounding" => { c.decoration.rounding = size(value)? }
         "dwindle:preserve_split" => { c.dwindle.preserve_split = boolean(value)? }
@@ -39,12 +39,38 @@ priv fn setting(mut c: Config, path: str, value: str) fails { Bad } {
         "master:orientation" => {
             c.master.orientation = one_of(value, ["left", "right", "top", "bottom", "center"])?
         }
+        "scrolling:fullscreen_on_one_column" => { c.scrolling.fullscreen_on_one_column = boolean(value)? }
+        "scrolling:column_width" => { c.scrolling.column_width = column_width(value)? }
+        "scrolling:focus_fit_method" => { c.scrolling.focus_fit_method = whole(value, 2)? }
+        "scrolling:follow_focus" => {
+            // It was a yes or no option in older versions of Hyprland.
+            c.scrolling.follow_focus = whole(value, 2) catch { Bad { .. } => if boolean(value)? { 1 } else { 0 } }
+        }
+        "scrolling:follow_min_visible" => {
+            let f = number(value)?
+            if f < 0.0 || f > 1.0 { fail Bad { why: "follow_min_visible must be from 0 to 1" } }
+            c.scrolling.follow_min_visible = f
+        }
+        "scrolling:explicit_column_widths" => {
+            let list: Vec<f64> = []
+            for w in fields(value.replace("\"", "")) { list.push(column_width(w)?) }
+            c.scrolling.explicit_column_widths = list
+        }
+        "scrolling:wrap_focus" => { c.scrolling.wrap_focus = boolean(value)? }
+        "scrolling:wrap_swapcol" => { c.scrolling.wrap_swapcol = boolean(value)? }
+        "scrolling:direction" => { c.scrolling.direction = one_of(value, ["right", "left", "down", "up"])? }
         // 2 and 3 detach keyboard focus from the mouse, so they count as off.
         "input:follow_mouse" => { c.input.follow_mouse = if whole(value, 3)? == 1 { 1 } else { 0 } }
         "animations:enabled" => { c.animations.enabled = boolean(value)? }
         "animations:live_resize" => { c.animations.live_resize = boolean(value)? }
         _ => {}
     }
+}
+
+priv fn column_width(value: str) -> f64 fails { Bad } {
+    let f = number(value)?
+    if f < 0.1 || f > 1.0 { fail Bad { why: "column width must be from 0.1 to 1" } }
+    f
 }
 
 priv fn scale(value: str) -> f64 fails { Bad } {

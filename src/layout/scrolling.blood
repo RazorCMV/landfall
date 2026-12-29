@@ -1,0 +1,493 @@
+/// Scrolling: columns on an endless strip that slides below the monitor.
+///
+/// The viewport is the area, trimmed so that a column which touches its edge gets `gaps_out`
+/// there and `gaps_in` everywhere else. That way a column keeps its size while it scrolls.
+/// Widths and the scroll position are fractions of the viewport, so they survive a change
+/// of monitor.
+namespace hm.layout
+
+priv const WIDTH_MIN: f64 = 0.1
+
+/// macOS keeps this much of a window on screen. A column that shows less cannot stay at its
+/// place on the strip.
+pub const MIN_PEEK: f64 = 40.0
+
+priv struct Column {
+    /// `.None` follows `scrolling:column_width`.
+    width: Option<f64> = .None
+    /// Top to bottom. Never empty.
+    wins: Vec<Slot> = []
+    /// The window that had focus last.
+    last: u32 = 0
+}
+
+priv struct Strip {
+    cols: Vec<Column> = []
+    /// The column of window `anchor` starts at `pos`, a fraction of the viewport. Changes to
+    /// other columns then leave the view where it is.
+    anchor: u32 = 0
+    pos: f64 = 0.0
+    /// Set by `move N`, which may scroll beyond the ends, so that moving back undoes it. The
+    /// next change of focus ends it.
+    loose: bool = false
+    /// `inhibit_scroll`
+    still: bool = false
+}
+
+/// Where a window is: its column and its row.
+@derive(Copy)
+priv struct Spot {
+    col: u64
+    row: u64
+}
+
+priv fn strip_find(s: Strip, wid: u32) -> Option<Spot> {
+    if wid == 0 { return .None }
+    for c in 0..s.cols.len() {
+        for r in 0..s.cols[c].wins.len() {
+            if s.cols[c].wins[r].wid == wid { return .Some(Spot { col: c, row: r }) }
+        }
+    }
+    .None
+}
+
+priv fn strip_len(s: Strip) -> u64 {
+    let n: u64 = 0
+    for c in s.cols { n += c.wins.len() }
+    n
+}
+
+priv fn single_column(wid: u32) -> Column { Column { wins: [Slot { wid: wid }], last: wid } }
+
+/// Gaps plus border: between windows, and at the edge of the area.
+priv fn insets(cfg: hm.config.Config) -> (f64, f64) {
+    let border = std.f64.max(cfg.general.border_size, 0.0)
+    ((std.f64.max(cfg.general.gaps_in, 0.0) + border).ceil(), (std.f64.max(cfg.general.gaps_out, 0.0) + border).ceil())
+}
+
+priv fn viewport(area: hm.Rect, cfg: hm.config.Config) -> hm.Rect {
+    let gaps = insets(cfg)
+    whole(area).inset(gaps.1 - gaps.0)
+}
+
+/// True when the strip grows to the right. With `direction = left`, new columns open on the
+/// left, and "next" means left. Vertical directions are not supported and count as right.
+priv fn grows_right(cfg: hm.config.Scrolling) -> bool { cfg.direction != "left" }
+
+priv fn width_of(s: Strip, c: u64, cfg: hm.config.Scrolling) -> f64 {
+    if s.cols.len() == 1 && cfg.fullscreen_on_one_column { return 1.0 }
+    std.f64.clamp(s.cols[c].width ?? cfg.column_width, WIDTH_MIN, 1.0)
+}
+
+/// Distance from the start of the strip to column `c`, or to its end for the column count.
+priv fn start_of(s: Strip, c: u64, span: f64, cfg: hm.config.Scrolling) -> f64 {
+    let sum = 0.0
+    for i in 0..c { sum += width_of(s, i, cfg) }
+    (sum * span).round()
+}
+
+/// Where the first column starts, from the left of the viewport.
+priv fn origin(s: Strip, span: f64, cfg: hm.config.Scrolling) -> f64 {
+    let n = s.cols.len()
+    if n == 0 { return 0.0 }
+    let total = start_of(s, n, span, cfg)
+    if s.loose {
+        if strip_find(s, s.anchor) is .Some(at) {
+            let x = (s.pos * span).round() - start_of(s, at.col, span, cfg)
+            return std.f64.clamp(x, (span / 2.0).round() - total, (span / 2.0).round())
+        }
+    }
+    let center = cfg.focus_fit_method == 0
+    if total <= span && !center { return ((span - total) / 2.0).round() }
+    let raw = if strip_find(s, s.anchor) is .Some(at) { (s.pos * span).round() - start_of(s, at.col, span, cfg) } else { 0.0 }
+    let lo = span - total
+    let hi = 0.0
+    if center {
+        // The first and the last column can be centered too.
+        let last = start_of(s, n - 1, span, cfg)
+        lo = std.f64.min(lo, ((span - (total - last)) / 2.0).round() - last)
+        hi = std.f64.max(hi, ((span - start_of(s, 1, span, cfg)) / 2.0).round())
+    }
+    std.f64.clamp(raw, lo, hi)
+}
+
+/// Fixes the scroll position: column `c` starts at `x`.
+priv fn pin(mut s: Strip, c: u64, x: f64, span: f64) {
+    s.anchor = s.cols[c].wins[0].wid
+    s.pos = x / span
+    s.loose = false
+}
+
+/// Brings column `c` into view. `method`: 0 centers it, 1 scrolls as little as possible,
+/// 2 centers it without showing space beyond the ends of the strip.
+priv fn show_column(mut s: Strip, c: u64, method: u32, span: f64, cfg: hm.config.Scrolling) {
+    let from = start_of(s, c, span, cfg)
+    let w = start_of(s, c + 1, span, cfg) - from
+    let x = origin(s, span, cfg) + from
+    let to = if method == 1 { std.f64.max(std.f64.min(x, span - w), 0.0) } else { ((span - w) / 2.0).round() }
+    pin(mut s, c, to, span)
+}
+
+priv fn strip_reveal(mut s: Strip, wid: u32, span: f64, cfg: hm.config.Scrolling) {
+    let .Some(at) = strip_find(s, wid) else { return }
+    s.cols[at.col].last = wid
+    show_column(mut s, at.col, cfg.focus_fit_method, span, cfg)
+}
+
+priv fn strip_cells(s: Strip, view: hm.Rect, cfg: hm.config.Scrolling) -> Vec<hm.Placement> {
+    let out = Vec.with_capacity<hm.Placement>(strip_len(s))
+    let x = view.x + origin(s, view.w, cfg)
+    let from = 0.0
+    for c in 0..s.cols.len() {
+        let to = start_of(s, c + 1, view.w, cfg)
+        let sum = 0.0
+        for w in s.cols[c].wins { sum += w.share }
+        let used = 0.0
+        let top = 0.0
+        let n = s.cols[c].wins.len()
+        for r in 0..n {
+            used += s.cols[c].wins[r].share
+            let bottom = if r + 1 == n { view.h } else { std.f64.clamp((view.h * used / sum).round(), top, view.h) }
+            out.push(hm.Placement {
+                wid: s.cols[c].wins[r].wid
+                rect: hm.Rect { x: x + from, y: view.y + top, w: to - from, h: bottom - top }
+            })
+            top = bottom
+        }
+        from = to
+    }
+    out
+}
+
+priv fn strip_insert(mut s: Strip, wid: u32, near: u32, cfg: hm.config.Scrolling) {
+    let right = grows_right(cfg)
+    let at = if strip_find(s, near) is .Some(n) {
+        if right { n.col + 1 } else { n.col }
+    } else {
+        if right { s.cols.len() } else { 0 }
+    }
+    let _ = try s.cols.insert(at, single_column(wid))
+}
+
+/// Takes a window out, and its column with it when that is empty. True if the column went.
+priv fn take_out(mut s: Strip, at: Spot) -> bool {
+    let wid = s.cols[at.col].wins[at.row].wid
+    let _ = try s.cols[at.col].wins.remove(at.row)
+    let n = s.cols[at.col].wins.len()
+    if n == 0 {
+        let _ = try s.cols.remove(at.col)
+        return true
+    }
+    if s.cols[at.col].last == wid { s.cols[at.col].last = s.cols[at.col].wins[std.num.min(at.row, n - 1)].wid }
+    false
+}
+
+/// The view stays where it is: what comes next moves into the place of a closed column.
+priv fn strip_remove(mut s: Strip, wid: u32) {
+    let .Some(at) = strip_find(s, wid) else { return }
+    let was_anchor = s.anchor == wid
+    let _gone = take_out(mut s, at)
+    if !was_anchor { return }
+    let n = s.cols.len()
+    s.anchor = if n == 0 { 0 } else { s.cols[std.num.min(at.col, n - 1)].wins[0].wid }
+}
+
+priv fn strip_neighbor(s: Strip, wid: u32, dir: hm.Dir) -> u32 {
+    let .Some(at) = strip_find(s, wid) else { return 0 }
+    match dir {
+        .Left => if at.col == 0 { 0 } else { s.cols[at.col - 1].last }
+        .Right => if at.col + 1 == s.cols.len() { 0 } else { s.cols[at.col + 1].last }
+        .Up => if at.row == 0 { 0 } else { s.cols[at.col].wins[at.row - 1].wid }
+        .Down => if at.row + 1 == s.cols[at.col].wins.len() { 0 } else { s.cols[at.col].wins[at.row + 1].wid }
+    }
+}
+
+priv fn strip_swap(mut s: Strip, a: u32, b: u32) {
+    let .Some(i) = strip_find(s, a) else { return }
+    let .Some(j) = strip_find(s, b) else { return }
+    s.cols[i.col].wins[i.row].wid = b
+    s.cols[j.col].wins[j.row].wid = a
+    if i.col != j.col {
+        if s.cols[i.col].last == a { s.cols[i.col].last = b }
+        if s.cols[j.col].last == b { s.cols[j.col].last = a }
+    }
+    if s.anchor == a { s.anchor = b } else if s.anchor == b { s.anchor = a }
+}
+
+/// Moves a window to row `row` of column `col`. Both count from before the move.
+priv fn into_column(mut s: Strip, at: Spot, col: u64, row: u64) {
+    let wid = s.cols[at.col].wins[at.row].wid
+    let to = row
+    if at.col == col && at.row < row { to -= 1 }
+    if at.col == col {
+        let slot = s.cols[col].wins[at.row]
+        let _ = try s.cols[col].wins.remove(at.row)
+        let _ = try s.cols[col].wins.insert(to, slot)
+    } else {
+        let gone = take_out(mut s, at)
+        let c = if gone && at.col < col { col - 1 } else { col }
+        let _ = try s.cols[c].wins.insert(to, Slot { wid: wid })
+        s.cols[c].last = wid
+    }
+}
+
+/// Gives a stacked window a column of its own, before or after the one it leaves.
+priv fn split_off(mut s: Strip, at: Spot, after: bool) {
+    if s.cols[at.col].wins.len() < 2 { return }
+    let wid = s.cols[at.col].wins[at.row].wid
+    let width = s.cols[at.col].width
+    let _gone = take_out(mut s, at)
+    let col = single_column(wid)
+    col.width = width
+    let _ = try s.cols.insert(if after { at.col + 1 } else { at.col }, col)
+}
+
+/// `movewindow`: into the next column, or out of the outermost one into a new column.
+priv fn strip_move(mut s: Strip, wid: u32, dir: hm.Dir) {
+    let .Some(at) = strip_find(s, wid) else { return }
+    match dir {
+        .Left | .Right => {
+            let after = dir == .Right
+            let edge = if after { at.col + 1 == s.cols.len() } else { at.col == 0 }
+            if edge {
+                split_off(mut s, at, after)
+            } else {
+                let to = if after { at.col + 1 } else { at.col - 1 }
+                let row = s.cols[to].wins.len()
+                into_column(mut s, at, to, row)
+            }
+        }
+        .Up => { if at.row > 0 { s.cols[at.col].wins.swap(at.row, at.row - 1) } }
+        .Down => { if at.row + 1 < s.cols[at.col].wins.len() { s.cols[at.col].wins.swap(at.row, at.row + 1) } }
+    }
+}
+
+/// Changes a column width by `d` points. A lone column that fills the screen keeps its width.
+priv fn grow_width(mut s: Strip, c: u64, d: f64, span: f64, cfg: hm.config.Scrolling) {
+    if d == 0.0 || span < 1.0 || (s.cols.len() == 1 && cfg.fullscreen_on_one_column) { return }
+    let w = std.f64.clamp(width_of(s, c, cfg) + d / span, WIDTH_MIN, 1.0)
+    s.cols[c].width = .Some(w)
+}
+
+/// Trades height with the window below, or the one above with `before`, if there is one.
+priv fn grow_height(mut s: Strip, at: Spot, d: f64, height: f64, before: bool) {
+    let n = s.cols[at.col].wins.len()
+    if d == 0.0 || n < 2 || height < 1.0 { return }
+    let other = if (before && at.row > 0) || at.row + 1 == n { at.row - 1 } else { at.row + 1 }
+    let sum = 0.0
+    for w in s.cols[at.col].wins { sum += w.share }
+    let pair = s.cols[at.col].wins[at.row].share + s.cols[at.col].wins[other].share
+    let least = std.f64.min(0.1 * sum / n.to_f64(), pair / 2.0)
+    let share = std.f64.clamp(s.cols[at.col].wins[at.row].share + d / height * sum, least, pair - least)
+    s.cols[at.col].wins[at.row].share = share
+    s.cols[at.col].wins[other].share = pair - share
+}
+
+/// A resize by the user, `dw` and `dh` bigger. The side that is not dragged stays in place,
+/// unless the end of the strip gets in the way.
+priv fn strip_drag(mut s: Strip, wid: u32, dw: f64, dh: f64, edges: Edges, view: hm.Rect, cfg: hm.config.Scrolling) {
+    let .Some(at) = strip_find(s, wid) else { return }
+    if edges.left || edges.right {
+        let x = origin(s, view.w, cfg) + start_of(s, at.col, view.w, cfg)
+        let right = x + start_of(s, at.col + 1, view.w, cfg) - start_of(s, at.col, view.w, cfg)
+        grow_width(mut s, at.col, dw, view.w, cfg)
+        let w = start_of(s, at.col + 1, view.w, cfg) - start_of(s, at.col, view.w, cfg)
+        pin(mut s, at.col, if edges.left && !edges.right { right - w } else { x }, view.w)
+    }
+    if edges.top || edges.bottom { grow_height(mut s, at, dh, view.h, edges.top && !edges.bottom) }
+}
+
+/// The next preset width up or down, around the ends.
+priv fn preset(now: f64, presets: Vec<f64>, up: bool) -> f64 {
+    let best: Option<f64> = .None
+    let wrap = now
+    for p in presets {
+        if up {
+            if p > now + 0.001 && p < (best ?? 10.0) { best = .Some(p) }
+            wrap = std.f64.min(wrap, p)
+        } else {
+            if p < now - 0.001 && p > (best ?? 0.0) { best = .Some(p) }
+            wrap = std.f64.max(wrap, p)
+        }
+    }
+    best ?? wrap
+}
+
+priv fn strip_colresize(mut s: Strip, c: u64, arg: str, cfg: hm.config.Scrolling) {
+    if arg == "+conf" || arg == "-conf" {
+        let now = std.f64.clamp(s.cols[c].width ?? cfg.column_width, WIDTH_MIN, 1.0)
+        s.cols[c].width = .Some(preset(now, cfg.explicit_column_widths, arg == "+conf"))
+        return
+    }
+    let all = arg.starts_with("all ")
+    let text = if all { arg[4..].trim() } else { arg.clone() }
+    let .Some(v) = signed(text) else { return }
+    let relative = text.starts_with("+") || text.starts_with("-")
+    for i in 0..s.cols.len() {
+        if !all && i != c { continue }
+        let now = std.f64.clamp(s.cols[i].width ?? cfg.column_width, WIDTH_MIN, 1.0)
+        s.cols[i].width = .Some(std.f64.clamp(if relative { now + v } else { v }, WIDTH_MIN, 1.0))
+    }
+}
+
+/// `0.5`, `+0.2`, `-200`
+priv fn signed(text: str) -> Option<f64> {
+    let digits = if text.starts_with("+") { text[1..].trim() } else { text.clone() }
+    let v = std.num.parse_f64(digits) ?? std.f64.NAN
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+/// Points of column `c` inside the viewport.
+priv fn shown_part(s: Strip, c: u64, span: f64, cfg: hm.config.Scrolling) -> f64 {
+    let x = origin(s, span, cfg)
+    let from = x + start_of(s, c, span, cfg)
+    let to = x + start_of(s, c + 1, span, cfg)
+    std.f64.max(std.f64.min(to, span) - std.f64.max(from, 0.0), 0.0)
+}
+
+/// `fit`: gives columns the width that makes them fill the viewport together.
+priv fn strip_fit(mut s: Strip, c: u64, mode: str, span: f64, cfg: hm.config.Scrolling) {
+    let n = s.cols.len()
+    let first = c
+    let end = c + 1
+    // The end of the strip is where it grows.
+    let what: str = if grows_right(cfg) { mode.clone() } else if mode == "toend" { "tobeg" } else if mode == "tobeg" { "toend" } else { mode.clone() }
+    match what {
+        "active" => {}
+        "all" => {
+            first = 0
+            end = n
+        }
+        "toend" => { end = n }
+        "tobeg" => { first = 0 }
+        "visible" => {
+            while first > 0 && shown_part(s, first - 1, span, cfg) >= MIN_PEEK { first -= 1 }
+            while end < n && shown_part(s, end, span, cfg) >= MIN_PEEK { end += 1 }
+        }
+        "expand" => {
+            let free = 1.0
+            for i in 0..n {
+                let w = start_of(s, i + 1, span, cfg) - start_of(s, i, span, cfg)
+                if i != c && shown_part(s, i, span, cfg) >= w { free -= width_of(s, i, cfg) }
+                if i != c && i < first && shown_part(s, i, span, cfg) >= w { first = i }
+            }
+            s.cols[c].width = .Some(std.f64.clamp(free, WIDTH_MIN, 1.0))
+            pin(mut s, first, 0.0, span)
+            return
+        }
+        _ => { return }
+    }
+    for i in first..end { s.cols[i].width = .Some(std.f64.max(1.0 / (end - first).to_f64(), WIDTH_MIN)) }
+    pin(mut s, first, 0.0, span)
+}
+
+/// The column whose middle is nearest to the middle of the viewport.
+priv fn middle_column(s: Strip, span: f64, cfg: hm.config.Scrolling) -> u64 {
+    let x = origin(s, span, cfg)
+    let best: u64 = 0
+    let best_d = std.f64.MAX
+    for c in 0..s.cols.len() {
+        let mid = x + (start_of(s, c, span, cfg) + start_of(s, c + 1, span, cfg)) / 2.0
+        let d = hm.absf(mid - span / 2.0)
+        if d < best_d {
+            best = c
+            best_d = d
+        }
+    }
+    best
+}
+
+/// `layoutmsg`. Returns the window that should have focus, with the view already in place.
+priv fn strip_command(mut s: Strip, wid: u32, msg: str, span: f64, cfg: hm.config.Scrolling) -> u32 {
+    let .Some(at) = strip_find(s, wid) else { return wid }
+    let cut = msg.find(" ") ?? msg.len()
+    let verb = msg[0..cut].clone()
+    let arg = msg[cut..].trim()
+    let n = s.cols.len()
+    let stays = origin(s, span, cfg)
+    let right = grows_right(cfg)
+    match verb {
+        "move" => {
+            if arg == "+col" || arg == "-col" {
+                let up = (arg == "+col") == right
+                if (if up { at.col + 1 == n } else { at.col == 0 }) { return wid }
+                let to = s.cols[if up { at.col + 1 } else { at.col - 1 }].last
+                strip_reveal(mut s, to, span, cfg)
+                return to
+            }
+            let .Some(d) = signed(arg) else { return wid }
+            pin(mut s, 0, if right { stays - d } else { stays + d }, span)
+            s.loose = true
+            let x = origin(s, span, cfg)
+            pin(mut s, 0, x, span)
+            s.loose = true
+            let w = start_of(s, at.col + 1, span, cfg) - start_of(s, at.col, span, cfg)
+            if shown_part(s, at.col, span, cfg) >= w { return wid }
+            return s.cols[middle_column(s, span, cfg)].last
+        }
+        "focus" => {
+            let dir: hm.Dir = match arg {
+                "l" | "left" => .Left
+                "r" | "right" => .Right
+                "u" | "up" => .Up
+                "d" | "down" => .Down
+                _ => { return wid }
+            }
+            let to = strip_neighbor(s, wid, dir)
+            if to == 0 && cfg.wrap_focus && dir == .Left { to = s.cols[n - 1].last }
+            if to == 0 && cfg.wrap_focus && dir == .Right { to = s.cols[0].last }
+            if to == 0 { return wid }
+            strip_reveal(mut s, to, span, cfg)
+            return to
+        }
+        "center" => {
+            show_column(mut s, at.col, 0, span, cfg)
+            return wid
+        }
+        "fit_into_view" => {
+            show_column(mut s, at.col, 1, span, cfg)
+            return wid
+        }
+        "fit" => {
+            strip_fit(mut s, at.col, arg, span, cfg)
+            return wid
+        }
+        "inhibit_scroll" => {
+            s.still = match arg {
+                "" => !s.still
+                "1" | "true" | "on" | "yes" => true
+                "0" | "false" | "off" | "no" => false
+                _ => s.still
+            }
+            return wid
+        }
+        "colresize" => strip_colresize(mut s, at.col, arg, cfg)
+        "promote" => split_off(mut s, at, right)
+        // Backward from the top half of the screen, forward from the bottom half.
+        "expel" => split_off(mut s, at, (at.row * 2 + 1 >= s.cols[at.col].wins.len()) == right)
+        "consume" => {
+            if (if right { at.col > 0 } else { at.col + 1 < n }) { strip_move(mut s, wid, if right { .Left } else { .Right }) }
+        }
+        "consume_or_expel" => {
+            if arg != "prev" && arg != "next" { return wid }
+            let after = (arg == "next") == right
+            if s.cols[at.col].wins.len() > 1 {
+                split_off(mut s, at, after)
+            } else if (if after { at.col + 1 < n } else { at.col > 0 }) {
+                strip_move(mut s, wid, if after { .Right } else { .Left })
+            }
+        }
+        "swapcol" => {
+            if n < 2 || (arg != "l" && arg != "r") { return wid }
+            let edge = if arg == "r" { at.col + 1 == n } else { at.col == 0 }
+            if edge && !cfg.wrap_swapcol { return wid }
+            let to = if arg == "r" { (at.col + 1) % n } else { (at.col + n - 1) % n }
+            s.cols.swap(at.col, to)
+        }
+        _ => { return wid }
+    }
+    // The strip stays in place, then moves only as far as the window needs it.
+    pin(mut s, 0, stays, span)
+    strip_reveal(mut s, wid, span, cfg)
+    wid
+}

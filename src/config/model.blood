@@ -58,7 +58,7 @@ pub enum Dispatch {
     MoveWindowToMonitor(hm.Dir)
     /// `layoutmsg, swapwithmaster` and friends. Raw argument text.
     LayoutMsg(str)
-    /// `setlayout, dwindle|master` (hyprmac extension, same as `keyword general:layout`).
+    /// `setlayout, dwindle|master|scrolling` (hyprmac extension, same as `keyword general:layout`).
     SetLayout(str)
     Reload
     Exit
@@ -96,7 +96,7 @@ pub struct General {
     col_active_b: u32 = 0x00ff99ee
     col_active_angle: f64 = 45.0
     col_inactive: u32 = 0x595959aa
-    /// `dwindle` or `master`.
+    /// `dwindle`, `master` or `scrolling`.
     layout: str = "dwindle"
     resize_on_border: bool = false
 }
@@ -125,6 +125,28 @@ pub struct Master {
     orientation: str = "left"
     /// Size of a special workspace, as a part of the usable area.
     special_scale_factor: f64 = 0.8
+}
+
+/// Columns on an endless strip. Names and defaults follow Hyprland.
+pub struct Scrolling {
+    /// A lone column fills the screen.
+    fullscreen_on_one_column: bool = true
+    /// Default column width, as a part of the usable width. From 0.1 to 1.
+    column_width: f64 = 0.5
+    /// How the focused column comes into view: 0 centers it, 1 scrolls just enough, 2 centers
+    /// it but stops at the ends of the strip.
+    focus_fit_method: u32 = 1
+    /// 0: focus does not scroll. 1 and 2: it does.
+    follow_focus: u32 = 1
+    /// Focus that follows the mouse needs this part of the window to be visible.
+    follow_min_visible: f64 = 0.4
+    /// Widths that `layoutmsg colresize +conf` steps through.
+    explicit_column_widths: Vec<f64> = [0.333, 0.5, 0.667, 1.0]
+    /// `layoutmsg focus l` goes from the first column to the last one.
+    wrap_focus: bool = true
+    wrap_swapcol: bool = true
+    /// Side where new columns open: `right` or `left`. `down` and `up` count as `right`.
+    direction: str = "right"
 }
 
 @derive(Copy)
@@ -169,7 +191,7 @@ pub struct Animations {
 /// `windowrule = float, class:^(com.apple.finder)$` and `windowrulev2` forms.
 pub struct WindowRule {
     /// `float`, `tile`, `workspace 3`, `size 800 600`, `move 100 100`, `center`,
-    /// `fullscreen`, `pseudo`, `unmanaged` (hyprmac extension: leave the window alone).
+    /// `scrolling_width 0.5`, `fullscreen`, `pseudo`, `unmanaged` (hyprmac extension: leave the window alone).
     action: str
     /// Regex on the bundle id or app name (Hyprland `class`). Empty matches anything.
     class: str = ""
@@ -182,6 +204,7 @@ pub struct Config {
     decoration: Decoration = Decoration {}
     dwindle: Dwindle = Dwindle {}
     master: Master = Master {}
+    scrolling: Scrolling = Scrolling {}
     input: Input = Input {}
     animations: Animations = Animations {}
     binds: Vec<Bind> = []

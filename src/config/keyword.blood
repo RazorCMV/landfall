@@ -79,6 +79,19 @@ pub fn get_option(cfg: Config, name: str) -> Option<str> {
         "master:mfact" => opt_fixed(cfg.master.mfact)
         "master:new_status" => cfg.master.new_status.clone()
         "master:orientation" => cfg.master.orientation.clone()
+        "scrolling:fullscreen_on_one_column" => opt_bool(cfg.scrolling.fullscreen_on_one_column)
+        "scrolling:column_width" => opt_fixed(cfg.scrolling.column_width)
+        "scrolling:focus_fit_method" => "${cfg.scrolling.focus_fit_method}"
+        "scrolling:follow_focus" => "${cfg.scrolling.follow_focus}"
+        "scrolling:follow_min_visible" => opt_fixed(cfg.scrolling.follow_min_visible)
+        "scrolling:explicit_column_widths" => {
+            let list: Vec<str> = []
+            for w in cfg.scrolling.explicit_column_widths { list.push(opt_number(w)) }
+            std.text.join(list, ", ")
+        }
+        "scrolling:wrap_focus" => opt_bool(cfg.scrolling.wrap_focus)
+        "scrolling:wrap_swapcol" => opt_bool(cfg.scrolling.wrap_swapcol)
+        "scrolling:direction" => cfg.scrolling.direction.clone()
         "input:follow_mouse" => "${cfg.input.follow_mouse}"
         "animations:enabled" => opt_bool(cfg.animations.enabled)
         "animations:live_resize" => opt_bool(cfg.animations.live_resize)

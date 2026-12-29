@@ -12,7 +12,7 @@ test "the default config loads without errors" {
     assert c.animations.beziers.len() == 1
     assert c.animations.rules.len() == 6
     assert c.animations.live_resize == hm.config.Animations {}.live_resize
-    assert c.binds.len() == 57
+    assert c.binds.len() == 60
     assert c.mouse_binds.len() == 2
     assert c.rules.len() == 2
     for b in c.binds {

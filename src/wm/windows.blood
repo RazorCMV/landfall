@@ -49,6 +49,7 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
     if !present(st.wins[w]) { return }
     attach(mut st, w, !wish.silent)
     let s = space_index(st, ws)
+    if wish.width > 0.0 { st.spaces[s].tree.set_width(info.wid, wish.width) }
     if wish.fullscreen {
         st.spaces[s].fs = info.wid
         st.spaces[s].fs_mode = 0
@@ -61,6 +62,7 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
         return
     }
     if !floating && st.spaces[s].fs != info.wid { st.spaces[s].fs = 0 }
+    bring(mut st, w)
     show_space(mut st, ws, mut out)
     relayout(mut st, ws, .Move, mut out)
     focus_window(mut st, w, false, mut out)
@@ -76,6 +78,7 @@ priv fn destroyed(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
     if was { detach(mut st, w) }
     st.wins.retain { x => x.wid != wid }
     if !was { return }
+    if st.focused == wid { bring_top(mut st, ws) }
     relayout(mut st, ws, .Move, mut out)
     refocus_after(mut st, wid, ws, mut out)
 }
@@ -106,6 +109,7 @@ priv fn set_absent(mut st: State, w: u64, why: Absence, on: bool, mut out: Vec<h
     let ws = st.wins[w].ws
     if was {
         detach(mut st, w)
+        if st.focused == wid { bring_top(mut st, ws) }
         relayout(mut st, ws, .Move, mut out)
         if why is .NativeFs && st.focused == wid && top_window(st, front_space(st, mon_of(st, ws))) == 0 {
             // It still has the keyboard, on a macOS space of its own.
@@ -144,6 +148,10 @@ priv fn app_hidden(mut st: State, pid: i32, on: bool, mut out: Vec<hm.Effect>) {
         }
         if !touched.contains(st.wins[w].ws) { touched.push(st.wins[w].ws) }
     }
+    if win_index(st, lost) is .Some(w) {
+        let ws = st.wins[w].ws
+        bring_top(mut st, ws)
+    }
     for ws in touched { relayout(mut st, ws, .Move, mut out) }
     if on {
         if win_index(st, lost) is .Some(w) {
@@ -166,8 +174,8 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
     let .Some(w) = win_index(st, wid) else { return }
     let ws = st.wins[w].ws
     if !present(st.wins[w]) || st.drag.wid == wid { return }
-    if !is_visible(st, ws) {
-        // The workspace changed during the drag, so the window has to go back to its corner.
+    if !on_screen(st, w) {
+        // It was parked during the drag, so the window has to go back to its corner.
         if is_near_park(st.wins[w], r) { return }
         st.wins[w].dirty = true
         relayout(mut st, ws, .None, mut out)
@@ -200,6 +208,7 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
                 }
                 let area = area_of(st, ws)
                 st.spaces[space_index(st, ws)].tree.reshape(wid, r, edges, area, st.cfg)
+                bring(mut st, w)
             }
         } else {
             if drop_tiled(mut st, w, r.center_x(), r.center_y(), mut out) { return }
@@ -213,7 +222,7 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
 priv fn adjusted(mut st: State, wid: u32, r: hm.Rect, mut out: Vec<hm.Effect>) {
     let .Some(w) = win_index(st, wid) else { return }
     let ws = st.wins[w].ws
-    if !present(st.wins[w]) || !is_visible(st, ws) || st.drag.wid == wid { return }
+    if !on_screen(st, w) || st.drag.wid == wid { return }
     if r.near(st.wins[w].target, 1.0) {
         // It obeyed, so the same change later is a new one.
         st.wins[w].seen = hm.Rect {}
@@ -314,7 +323,7 @@ priv fn rehome_float(mut st: State, w: u64) {
 }
 
 /// Drops a tiled window at a point: swaps it with the tiled window there, or moves it to
-/// the monitor there. False when there is nothing to do.
+/// the monitor there. In the scrolling layout it joins the column there. False when there is nothing to do.
 priv fn drop_tiled(mut st: State, w: u64, x: f64, y: f64, mut out: Vec<hm.Effect>) -> bool {
     let wid = st.wins[w].wid
     let ws = st.wins[w].ws
@@ -326,7 +335,14 @@ priv fn drop_tiled(mut st: State, w: u64, x: f64, y: f64, mut out: Vec<hm.Effect
     }
     let other = tiled_at(st, ws, x, y, wid)
     if other == 0 { return false }
-    st.spaces[space_index(st, ws)].tree.swap(wid, other)
+    let s = space_index(st, ws)
+    if st.spaces[s].tree.scrolls() {
+        let below = if win_index(st, other) is .Some(o) { y > st.wins[o].target.center_y() } else { true }
+        st.spaces[s].tree.drop_on(wid, other, below)
+        bring(mut st, w)
+    } else {
+        st.spaces[s].tree.swap(wid, other)
+    }
     relayout(mut st, ws, .Move, mut out)
     true
 }
