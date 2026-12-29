@@ -25,18 +25,23 @@ mkdir -p "$dir"
 
 # The turn is a directory, because mkdir is atomic. It holds the owner's pid, so a turn
 # left behind by a killed test is taken over instead of blocking everyone.
-waited=0
-while ! mkdir "$turn" 2>/dev/null; do
+# Removes the turn if its owner is dead. Only one waiter may judge and remove at a time,
+# or a slow one could delete the turn a faster one has just taken.
+take_over_dead_turn() {
+    mkdir "$dir/takeover" 2>/dev/null || return 0
     owner=$(cat "$turn/pid" 2>/dev/null)
     if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
         rm -rf "$turn"
-        continue
-    fi
-    # No pid yet means the owner is between mkdir and writing it. Give it a moment.
-    if [ -z "$owner" ] && [ "$waited" -gt 25 ]; then
+    elif [ -z "$owner" ] && [ "$1" -gt 25 ]; then
+        # No pid for five seconds: the owner died between mkdir and writing it.
         rm -rf "$turn"
-        continue
     fi
+    rmdir "$dir/takeover" 2>/dev/null
+}
+
+waited=0
+while ! mkdir "$turn" 2>/dev/null; do
+    take_over_dead_turn "$waited"
     [ "$waited" -eq 0 ] && echo "aero-off: another live test is running. Waiting for my turn." >&2
     waited=$((waited + 1))
     sleep 0.2
