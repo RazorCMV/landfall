@@ -842,6 +842,20 @@ def moveonly():
         run_motion(s, "swap without live resize", [("swapwindow", "l"), ("swapwindow", "r")] * 2, [me])
         with case("swap without live resize: ends in a clean layout"):
             need_tiled(s.settle())
+    with Session(0, anim=True, live=False) as s:
+        slow = s.open(slow=SLOW_MS)
+        fast = [s.open(), s.open()]
+        rects = s.real()
+        me = next(w for w in beside(rects, slow, "r") if w in fast)
+        s.focus(me)
+        moves = run_motion(s, "swap beside a slow app without live resize", [("swapwindow", "l"), ("swapwindow", "r")] * 2, [me])
+        report_slow(moves.get(slow), "the slow app itself without live resize")
+
+
+def report_slow(m, label):
+    if m:
+        number(f"{label} ({SLOW_MS} ms per resize)", f"{statistics.median(x['rate'] for x in m):.0f} positions/s, "
+               f"largest gap {max(x['gap'] for x in m):.0f} ms, duration {statistics.median(x['span'] for x in m):.0f} ms")
 
 
 def slowapp():
@@ -852,10 +866,7 @@ def slowapp():
         me = next(w for w in beside(rects, slow, "r") if w in fast)
         s.focus(me)
         moves = run_motion(s, "swap beside a slow app", [("swapwindow", "l"), ("swapwindow", "r")] * 3, [me])
-        if moves.get(slow):
-            m = moves[slow]
-            number(f"the slow app itself ({SLOW_MS} ms per resize)", f"{statistics.median(x['rate'] for x in m):.0f} positions/s, "
-                   f"largest gap {max(x['gap'] for x in m):.0f} ms, duration {statistics.median(x['span'] for x in m):.0f} ms")
+        report_slow(moves.get(slow), "the slow app itself")
         with case("slow app: every window ends in place"):
             rects = s.settle()
             need_tiled(rects)
