@@ -73,6 +73,7 @@ priv fn orders(out: Vec<hm.Effect>) -> str {
         match e {
             .Place { .. } => {}
             .Focus(w) => s.push("focus $w;")
+            .Raise(w) => s.push("raise $w;")
             .Close(w) => s.push("close $w;")
             .Minimize { wid, on } => s.push("minimize $wid $on;")
             .Exec(c) => s.push("exec $c;")
