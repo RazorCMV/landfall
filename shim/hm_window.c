@@ -164,6 +164,41 @@ static bool capability(Window *w, CFStringRef name, uint32_t flag) {
     return true;
 }
 
+static bool classify(Window *w, CFStringRef subrole) {
+    if (subrole && CFEqual(subrole, kAXStandardWindowSubrole)) {
+        // AppKit file panels also report AXStandardWindow. A single button
+        // confirms a normal window, but a timeout proves nothing.
+        CFStringRef buttons[] = {kAXCloseButtonAttribute, kAXMinimizeButtonAttribute,
+                                 kAXZoomButtonAttribute, kAXFullScreenButtonAttribute};
+        for (size_t i = 0; i < sizeof buttons / sizeof *buttons; i++) {
+            CFTypeRef button = NULL;
+            if (unavailable(AXUIElementCopyAttributeValue(w->ax, buttons[i], &button))) return false;
+            if (button) {
+                CFRelease(button);
+                w->info.flags |= HM_WIN_STANDARD;
+                return true;
+            }
+        }
+        w->info.flags |= HM_WIN_DIALOG;
+    } else if (subrole && (CFEqual(subrole, kAXDialogSubrole) || CFEqual(subrole, kAXSystemDialogSubrole) ||
+                           CFEqual(subrole, kAXFloatingWindowSubrole) || CFEqual(subrole, kAXSystemFloatingWindowSubrole))) {
+        w->info.flags |= HM_WIN_DIALOG;
+    } else {
+        CFTypeRef identifier = NULL;
+        if (unavailable(AXUIElementCopyAttributeValue(w->ax, kAXIdentifierAttribute, &identifier))) return false;
+        if (identifier && (CFEqual(identifier, CFSTR("open-panel")) || CFEqual(identifier, CFSTR("save-panel"))))
+            w->info.flags |= HM_WIN_DIALOG;
+        if (identifier) CFRelease(identifier);
+        if (!(w->info.flags & HM_WIN_DIALOG)) {
+            CFTypeRef kind = NULL;
+            if (unavailable(AXUIElementCopyAttributeValue(w->ax, kAXRoleAttribute, &kind))) return false;
+            if (kind && CFEqual(kind, kAXSheetRole)) w->info.flags |= HM_WIN_DIALOG;
+            if (kind) CFRelease(kind);
+        }
+    }
+    return true;
+}
+
 static void emit(Window *w, int kind, unsigned arg) {
     hm_window_info i = w->info;
     hm_event event = {.kind = kind, .wid = i.wid, .pid = i.pid, .a = arg, .t_ns = hm_now_ns(),
@@ -392,24 +427,13 @@ static uint32_t discover(App *a, AXUIElementRef ax) {
     }
     CFStringRef role = NULL;
     if (unavailable(AXUIElementCopyAttributeValue(ax, kAXSubroleAttribute, (CFTypeRef *)&role)) ||
-        !capability(w, kAXSizeAttribute, HM_WIN_RESIZABLE) ||
+        !classify(w, role) || !capability(w, kAXSizeAttribute, HM_WIN_RESIZABLE) ||
         !capability(w, kAXPositionAttribute, HM_WIN_MOVABLE)) {
         if (role) CFRelease(role);
         release_window(w);
         return 0;
     }
-    if (role) {
-        if (CFEqual(role, kAXStandardWindowSubrole)) w->info.flags |= HM_WIN_STANDARD;
-        if (CFEqual(role, kAXDialogSubrole) || CFEqual(role, kAXSystemDialogSubrole) ||
-            CFEqual(role, kAXFloatingWindowSubrole) || CFEqual(role, kAXSystemFloatingWindowSubrole))
-            w->info.flags |= HM_WIN_DIALOG;
-        CFRelease(role);
-    }
-    if (!(w->info.flags & (HM_WIN_STANDARD | HM_WIN_DIALOG))) {
-        CFStringRef kind = copy_attr(ax, kAXRoleAttribute);
-        if (kind && CFEqual(kind, kAXSheetRole)) w->info.flags |= HM_WIN_DIALOG;
-        if (kind) CFRelease(kind);
-    }
+    if (role) CFRelease(role);
     w->title = copy_attr(ax, kAXTitleAttribute);
     watch(a, ax, kAXTitleChangedNotification);
     os_unfair_lock_lock(&lock);
