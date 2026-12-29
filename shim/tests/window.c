@@ -75,11 +75,30 @@ static void parent_gone(void *unused) {
     _exit(0);
 }
 
+static id first, second;
+
+static void switch_tab(void *unused) {
+    (void)unused;
+    static bool joined;
+    if (!joined) {
+        ((void (*)(id, SEL, id, long))objc_msgSend)(first, sel_registerName("addTabbedWindow:ordered:"), second, 1);
+        send1(void, second, "makeKeyAndOrderFront:", id, nil);
+        joined = true;
+    } else {
+        send1(void, first, "makeKeyAndOrderFront:", id, nil);
+    }
+}
+
 static void fixture(void) {
     dispatch_source_t parent = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, getppid(),
                                                        DISPATCH_PROC_EXIT, dispatch_get_main_queue());
     dispatch_source_set_event_handler_f(parent, parent_gone);
     dispatch_resume(parent);
+    signal(SIGUSR2, SIG_IGN);
+    dispatch_source_t tabs = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR2, 0,
+                                                    dispatch_get_main_queue());
+    dispatch_source_set_event_handler_f(tabs, switch_tab);
+    dispatch_resume(tabs);
     signal(SIGUSR1, SIG_IGN);
     dispatch_source_t rename = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0,
                                                       dispatch_get_main_queue());
@@ -93,7 +112,9 @@ static void fixture(void) {
             CGRectMake(60 + i * 170, 110, 160, 100), 15, 2, NO);
         send1(void, w, "setTitle:", CFStringRef, CFSTR("hyprmac test"));
         send1(void, w, "orderFront:", id, nil);
+        if (i == 1) second = w;
         if (i == 0) {
+            first = w;
             dispatch_set_context(rename, w);
             dispatch_source_set_event_handler_f(rename, rename_window);
             dispatch_resume(rename);
@@ -399,6 +420,26 @@ static void focus_test(void) {
     check_hotkey();
 }
 
+static void tab_test(void) {
+    hm_focus_window(ids[3]);
+    check_focus(3);
+    uint32_t hidden = 0;
+    for (int i = 0; i < 2; i++) {
+        require(!kill(child, SIGUSR2), "select tab");
+        await_count(HM_EV_WINDOW_DESTROYED, i + 1, "inactive tab removed");
+        await_count(HM_EV_WINDOW_CREATED, 4 + i, "active tab discovered");
+        uint32_t missing = 0;
+        hm_window_info info;
+        for (int j = 0; j < 4; j++) {
+            if (hm_window_info_get(ids[j], &info)) continue;
+            require(!missing, "only one hidden tab");
+            missing = ids[j];
+        }
+        require(missing && missing != hidden, "tab switch updates membership");
+        hidden = missing;
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) { fixture(); return 0; }
     setbuf(stdout, NULL);
@@ -482,8 +523,9 @@ int main(int argc, char **argv) {
     launch(argv[0]);
     await_count(HM_EV_WINDOW_CREATED, 4, "launch discovery");
     isolation_test(argv[0]);
+    tab_test();
     cleanup();
-    await_count(HM_EV_WINDOW_DESTROYED, 4, "termination");
+    await_count(HM_EV_WINDOW_DESTROYED, 5, "termination");
     hm_shutdown();
     puts("PASS");
     return 0;
