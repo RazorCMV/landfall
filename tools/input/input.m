@@ -34,7 +34,7 @@ static double option(int argc, char **argv, const char *name, double fallback) {
     return fallback;
 }
 
-static void send(CGEventRef e) {
+static void post(CGEventRef e) {
     CGEventSetFlags(e, flags);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
@@ -43,7 +43,7 @@ static void send(CGEventRef e) {
 static void key(CGKeyCode code, bool down, bool repeat) {
     CGEventRef e = CGEventCreateKeyboardEvent(source, code, down);
     if (repeat) CGEventSetIntegerValueField(e, kCGKeyboardEventAutorepeat, 1);
-    send(e);
+    post(e);
 }
 
 // Modifiers go out as their own key events, as from a keyboard, so nothing sees flags without keys.
@@ -58,7 +58,7 @@ static void hold_mods(int mods, bool down) {
 static void mouse(CGEventType type, CGPoint p, CGMouseButton button, int click) {
     CGEventRef e = CGEventCreateMouseEvent(source, type, p, button);
     CGEventSetIntegerValueField(e, kCGMouseEventClickState, click);
-    send(e);
+    post(e);
 }
 
 static void mark(const char *name) {
@@ -110,8 +110,7 @@ int main(int argc, char **argv) {
             go(home, CGPointMake(atof(argv[2]), atof(argv[3])), 15, kCGEventMouseMoved, 0);
         } else if (!strcmp(what, "key") && argc >= 4) {
             CGKeyCode code = (CGKeyCode)atoi(argv[3]);
-            AXUIElementCopyAttributeValue(all, kAXFocusedApplicationAttribute, (CFTypeRef *)&hit);
-            require(atoi(argv[2]), owner_of(hit), "The keyboard");
+            require(atoi(argv[2]), NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier, "The keyboard");
             hold_mods(mods, true);
             usleep(5000);
             mark("down");

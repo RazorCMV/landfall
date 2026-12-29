@@ -6,7 +6,7 @@
 //   --slow MS   block the main thread for MS on every resize, like a slow app
 // SIGUSR1 opens one more window. SIGUSR2 closes the newest one. SIGTERM quits.
 // Stdout, one line per event: "open WID TITLE", "close WID", "key WID", "unkey WID",
-// "keydown CODE REPEAT", "mousedown BUTTON".
+// "keydown CODE REPEAT", "mousedown BUTTON X Y".
 #import <AppKit/AppKit.h>
 
 static int next_number = 1;
@@ -102,7 +102,7 @@ int main(int argc, char **argv) {
         on_signal(SIGINT, ^{ exit(0); });
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^NSEvent *(NSEvent *e) {
             if (e.type != NSEventTypeKeyDown) {
-                printf("mousedown %ld\n", (long)e.buttonNumber);
+                printf("mousedown %ld %g %g\n", (long)e.buttonNumber, e.locationInWindow.x, e.locationInWindow.y);
                 return e;
             }
             printf("keydown %d %d\n", e.keyCode, e.isARepeat);

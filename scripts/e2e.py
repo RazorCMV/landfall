@@ -1054,7 +1054,7 @@ def drag(s, wid, start, end, during, *options):
         own_clicks += "--right" not in options
         time.sleep(0.4)
     steps = w.between(wid, marks["down"], marks["up"])
-    need(steps, f"the window did not {during} with the mouse")
+    need(steps or not during, f"the window did not {during} with the mouse")
     return steps, w.before(wid, marks["held"] + 100_000_000)
 
 
@@ -1257,13 +1257,14 @@ def mousebinds():
     held = ("--mods", RARE_BITS)
     binds = f"bindm = {RARE}, mouse:272, movewindow\nbindm = {RARE}, mouse:273, resizewindow\n"
     middle = lambda r: (r[0] + r[2] / 2, r[1] + r[3] / 2)
-    clicked_through = lambda s: sum(line[0] == "mousedown" for a in s.apps for line in a.lines())
+    # Focusing a window makes the shim send it a press a million points outside of it.
+    clicked_through = lambda s: sum(line[0] == "mousedown" and float(line[2]) > -1e5 for a in s.apps for line in a.lines())
     with Session(2, extra=binds) as s:
         home = s.real()
         left, right = sorted(home, key=lambda w: home[w][0])
         s.focus(left)
         with case("bindm: modifier + left drag swaps a tiled window on release"):
-            hminput("drag", owner(s, left), *map(float, (*middle(home[left]), *middle(home[right]))), *held)
+            drag(s, left, middle(home[left]), middle(home[right]), None, *held)
             need_same(s.settle(), {left: home[right], right: home[left]}, "after the drop")
             need(clicked_through(s) == 0, "the window received the click too")
         with case("bindm: modifier + right drag resizes the tile") as c:
