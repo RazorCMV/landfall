@@ -1,5 +1,6 @@
 #include "hm_internal.h"
 #include <CoreGraphics/CoreGraphics.h>
+#include <dispatch/dispatch.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -25,8 +26,13 @@ typedef struct {
     CGRect rect;
 } hit_window;
 
-static hit_window *windows;
-static size_t capacity, count;
+typedef struct {
+    hit_window *windows;
+    size_t capacity, count;
+} snapshot;
+
+static snapshot *front, *spare, *pending;
+static uint32_t pointer_window;
 static uint64_t refresh_at;
 
 static uint64_t now(void) {
@@ -37,45 +43,93 @@ void hm_warp_cursor(double x, double y) {
     CGWarpMouseCursorPosition(CGPointMake(x, y));
 }
 
-static void refresh_windows(void) {
-    count = 0;
+static void refresh_windows(snapshot *map) {
+    map->count = 0;
     CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly |
                                                  kCGWindowListExcludeDesktopElements, kCGNullWindowID);
     if (!list) return;
     size_t n = CFArrayGetCount(list);
-    if (n > capacity) {
-        hit_window *buffer = realloc(windows, n * sizeof(*windows));
+    if (n > map->capacity) {
+        hit_window *buffer = realloc(map->windows, n * sizeof(*buffer));
         if (!buffer) {
             CFRelease(list);
             return;
         }
-        windows = buffer;
-        capacity = n;
+        map->windows = buffer;
+        map->capacity = n;
     }
     for (size_t i = 0; i < n; i++) {
         CFDictionaryRef info = CFArrayGetValueAtIndex(list, i);
         int layer;
         double alpha;
-        hit_window *w = &windows[count];
+        hit_window *w = &map->windows[map->count];
         if (CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowLayer), kCFNumberIntType, &layer) &&
             layer == 0 &&
             CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowAlpha), kCFNumberDoubleType, &alpha) &&
             alpha > 0 &&
             CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowNumber), kCFNumberSInt32Type, &w->id) &&
             CGRectMakeWithDictionaryRepresentation(CFDictionaryGetValue(info, kCGWindowBounds), &w->rect))
-            count++;
+            map->count++;
     }
     CFRelease(list);
 }
 
-uint32_t hm_window_at(double x, double y) {
-    uint64_t t = now();
-    if (t >= refresh_at) {
-        refresh_windows();
-        refresh_at = t + 50000000;
+static void destroy_snapshot(snapshot *map) {
+    if (!map) return;
+    free(map->windows);
+    free(map);
+}
+
+static void publish_snapshot(void *context) {
+    snapshot *map = context;
+    if (pending != map) {
+        // Input stopped while WindowServer was preparing the list.
+        destroy_snapshot(map);
+        return;
     }
-    for (size_t i = 0; i < count; i++)
-        if (CGRectContainsPoint(windows[i].rect, CGPointMake(x, y))) return windows[i].id;
+    spare = front;
+    front = map;
+    pending = NULL;
+    refresh_at = now() + 50000000;
+}
+
+static void load_snapshot(void *context) {
+    refresh_windows(context);
+    dispatch_async_f(dispatch_get_main_queue(), context, publish_snapshot);
+}
+
+static void warm_cache(void) {
+    if (front) return;
+    front = calloc(1, sizeof(*front));
+    if (!front) return;
+    refresh_windows(front);
+    refresh_at = now() + 50000000;
+}
+
+uint32_t hm_window_at(double x, double y) {
+    warm_cache();
+    if (!front) return 0;
+    uint64_t t = now();
+    if (t >= refresh_at && !pending) {
+        if (!following) {
+            refresh_windows(front);
+            refresh_at = now() + 50000000;
+        } else {
+            pending = spare ? spare : calloc(1, sizeof(*pending));
+            spare = NULL;
+            if (pending)
+                dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), pending, load_snapshot);
+        }
+    }
+    // The annotation accounts for raises and moves since the last snapshot.
+    if (pointer_window && t < next_move && x == last_move.x && y == last_move.y) {
+        for (size_t i = 0; i < front->count; i++)
+            if (front->windows[i].id == pointer_window) return pointer_window;
+    }
+    for (size_t i = 0; i < front->count; i++) {
+        hit_window w = front->windows[i];
+        if (CGRectContainsPoint(w.rect, CGPointMake(x, y))) return w.id;
+    }
     return 0;
 }
 
@@ -151,11 +205,12 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 
     if (type == kCGEventMouseMoved) {
         CGPoint p = CGEventGetLocation(event);
-        bool pending = last_move.kind != 0;
+        pointer_window = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
+        bool scheduled = last_move.kind != 0;
         last_move = (hm_event){.kind = HM_EV_MOUSE_MOVED, .x = p.x, .y = p.y};
         uint64_t t = now();
         if (t >= next_move) post_move(NULL, NULL);
-        else if (!pending)
+        else if (!scheduled)
             CFRunLoopTimerSetNextFireDate(follow_timer, CFAbsoluteTimeGetCurrent() + (next_move - t) * 1e-9);
         return event;
     }
@@ -211,10 +266,13 @@ void hm_mouse_follow(int32_t on) {
             CFRelease(follow_timer);
             follow_timer = NULL;
         }
-        last_move.kind = next_move = 0;
+        last_move.kind = 0;
+        next_move = 0;
+        pointer_window = 0;
         return;
     }
     if (!input_tap || follow_tap) return;
+    warm_cache();
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
     double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0;
     if (mode) CGDisplayModeRelease(mode);
@@ -246,7 +304,8 @@ void hm_input_stop(void) {
     memset(captured, 0, sizeof(captured));
     mouse_mods = 0;
     memset(dragging, 0, sizeof(dragging));
-    free(windows);
-    windows = NULL;
-    capacity = count = refresh_at = 0;
+    destroy_snapshot(front);
+    destroy_snapshot(spare);
+    front = spare = pending = NULL;
+    refresh_at = 0;
 }
