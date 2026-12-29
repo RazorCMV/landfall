@@ -72,6 +72,7 @@ priv fn parse_line(mut p: Parser, raw: str, number: u64) fails { Bad } {
         return
     }
     if key.is_empty() { fail Bad { why: "expected a name before =" } }
+    if key.contains("{") && in_known_section(p) { fail Bad { why: "{ must end its line" } }
     if in_known_section(p) && !key.contains(":") && keyword(mut p, key, value)? { return }
     let path: str = ""
     for s in p.sections {
@@ -117,7 +118,10 @@ priv fn bind_flags(key: str) -> Option<str> {
     if !key.starts_with("bind") { return .None }
     let flags: str = key[4..]
     for i in 0..flags.len() {
-        if !"lrcgoenmtisdpu".contains(flags[i..i + 1]) { return .None }
+        match flags.byte(i) {
+            'l' | 'r' | 'c' | 'g' | 'o' | 'e' | 'n' | 'm' | 't' | 'i' | 's' | 'd' | 'p' | 'u' => {}
+            _ => { return .None }
+        }
     }
     .Some(flags.clone())
 }

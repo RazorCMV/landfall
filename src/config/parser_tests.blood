@@ -285,6 +285,37 @@ test "bad values of supported keys" {
     }
 }
 
+test "a one line section is reported, not silently dropped" {
+    expect_errors("general { gaps_in = 1 }", ["line 1: { must end its line"])
+}
+
 test "an unclosed section names its line" {
     expect_errors("\ngeneral {\n gaps_in = 1", ["line 2: section is not closed"])
+}
+
+test "no input can crash the parser" {
+    let heads = [
+        "bind", "bindm", "binde", "bindd", "bezier", "animation", "windowrule", "windowrulev2"
+        "exec", "exec-once", "submap", "general:gaps_in", "general:gaps_out", "general:layout"
+        "general:col.active_border", "general:col.inactive_border", "dwindle:force_split"
+        "input:follow_mouse", "animations:enabled", "bindé", "$$", "$$é", "é", "general:é"
+    ]
+    let tails = [
+        "", ",", ",,,,,,", "é", "é,é,é,é,é", "$$", "$$é$$", "0x", "rgba(", "rgba()", "rgb(,,)", "deg"
+        "édeg", "match:", "match:class ", " on", "a, ", "SUPER, é, é", ", mouse:272", "{", "}"
+    ]
+    for head in heads {
+        for tail in tails {
+            let one = parse("$head = $tail")
+            assert one.errors.len() <= 2
+            let two = parse("$head$tail")
+            assert two.errors.len() <= 2
+        }
+    }
+}
+
+test "a huge number is rejected" {
+    expect_errors("general:gaps_in = 99999999999999999999", [
+        "line 1: expected a number, got '99999999999999999999'"
+    ])
 }

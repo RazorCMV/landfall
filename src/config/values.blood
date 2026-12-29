@@ -61,7 +61,8 @@ priv fn number(s: str) -> f64 fails { Bad } {
         if !(std.text.is_ascii_digit(c) || c == '.' || c == '-' || c == '+') { ok = false }
     }
     if ok {
-        if (try std.num.parse_f64(s)).ok() is .Some(n) { return n }
+        // Huge values would become infinite rects later.
+        if (try std.num.parse_f64(s)).ok() is .Some(n) && n.abs() <= 1000000.0 { return n }
     }
     fail Bad { why: "expected a number, got '$s'" }
 }
