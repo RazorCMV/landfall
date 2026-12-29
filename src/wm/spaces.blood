@@ -1,0 +1,181 @@
+/// Workspaces and monitors.
+namespace hm.wm
+
+/// Workspace id a target points to, 0 if it points nowhere.
+priv fn resolve(st: State, t: hm.config.WsTarget) -> u32 {
+    let here = active_space(st)
+    match t {
+        .Id(n) => if n > MAX_SPACES { 0 } else { n }
+        .Next => if here.to_u64() < st.spaces.len() { here + 1 } else { 0 }
+        .Prev => here - 1
+        .Previous => st.mons[st.active_mon].prev
+    }
+}
+
+/// Makes sure `ws` exists. An empty hidden workspace opens on the active monitor.
+priv fn claim(mut st: State, ws: u32) {
+    ensure_spaces(mut st, ws)
+    let s = space_index(ws)
+    if !is_visible(st, ws) && st.spaces[s].order.len() == 0 {
+        let here = active_space(st)
+        st.spaces[s].monitor = st.mons[st.active_mon].info.id
+        st.spaces[s].park_right = ws > here
+    }
+}
+
+/// Shows `ws` on its monitor and makes that monitor active. A higher workspace pushes the
+/// old windows out to the left and comes in from the right. A lower one mirrors that.
+priv fn show_space(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
+    let m = mon_of(st, ws)
+    st.active_mon = m
+    let old = st.mons[m].ws
+    if old == ws { return }
+    let up = ws > old
+    st.mons[m].prev = old
+    st.mons[m].ws = ws
+    st.spaces[space_index(old)].park_right = !up
+    st.spaces[space_index(ws)].park_right = up
+    st.drag = Drag {}
+    expect_echo(mut st)
+    relayout(mut st, old, .Workspace, mut out)
+    relayout(mut st, ws, .Workspace, mut out)
+    st.hover = window_at(st, st.mouse_x, st.mouse_y)
+}
+
+priv fn switch_to(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
+    if ws == 0 || ws == active_space(st) { return }
+    claim(mut st, ws)
+    show_space(mut st, ws, mut out)
+    focus_top(mut st, mut out)
+}
+
+/// Changes the workspace of a window, without placing anything.
+priv fn set_space(mut st: State, w: u64, ws: u32) {
+    detach(mut st, w)
+    st.wins[w].ws = ws
+    attach(mut st, w, true)
+}
+
+/// Sends a window to another workspace. With `follow`, the view and focus go along.
+priv fn send_to(mut st: State, w: u64, ws: u32, follow: bool, mut out: Vec<hm.Effect>) {
+    let wid = st.wins[w].wid
+    let src = st.wins[w].ws
+    if ws == 0 || ws == src { return }
+    claim(mut st, ws)
+    let a = st.mons[mon_of(st, src)].info.usable
+    let b = st.mons[mon_of(st, ws)].info.usable
+    st.wins[w].float_rect = st.wins[w].float_rect.translate(b.x - a.x, b.y - a.y)
+    set_space(mut st, w, ws)
+    if follow {
+        show_space(mut st, ws, mut out)
+        relayout(mut st, src, .Move, mut out)
+        relayout(mut st, ws, .Move, mut out)
+        focus_window(mut st, w, false, mut out)
+    } else {
+        relayout(mut st, src, .Move, mut out)
+        relayout(mut st, ws, .Move, mut out)
+        refocus_after(mut st, wid, src, mut out)
+    }
+}
+
+/// Nearest monitor in a direction.
+priv fn mon_toward(st: State, from: u64, dir: hm.Dir) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_d = 0.0
+    for i in 0..st.mons.len() {
+        if i == from { continue }
+        let d = distance(st.mons[from].info.frame, st.mons[i].info.frame, dir)
+        if d >= 0.0 && (best.is_none() || d < best_d) {
+            best = .Some(i)
+            best_d = d
+        }
+    }
+    best
+}
+
+priv fn focus_monitor(mut st: State, m: u64, mut out: Vec<hm.Effect>) {
+    st.active_mon = m
+    focus_top(mut st, mut out)
+    if win_index(st, st.focused) is .Some(w) {
+        let r = st.wins[w].target
+        warp_to(mut st, r, mut out)
+    } else {
+        let r = st.mons[m].info.usable
+        warp_to(mut st, r, mut out)
+    }
+}
+
+/// Displays were added, removed or rearranged. A workspace of a removed monitor moves to
+/// the main one. A monitor that stays keeps its workspace.
+priv fn monitors_changed(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Effect>) {
+    if now.len() == 0 || same_monitors(st, now) { return }
+    let active_id = st.mons[st.active_mon].info.id
+    let old = std.mem.take(mut st.mons)
+    let main = now[0].id
+    for m in now { if m.is_main { main = m.id } }
+    // Workspaces that lost their monitor while on screen are the first to be shown again.
+    let orphans: Vec<u32> = []
+    for o in old {
+        if !now.any({ m => m.id == o.info.id }) { orphans.push(o.ws) }
+    }
+    for i in 0..st.spaces.len() {
+        let id = st.spaces[i].monitor
+        if !now.any({ m => m.id == id }) { st.spaces[i].monitor = main }
+    }
+    let taken: Vec<u32> = []
+    for o in old {
+        if now.any({ m => m.id == o.info.id }) { taken.push(o.ws) }
+    }
+    for m in now {
+        if old.find_index({ o => o.info.id == m.id }) is .Some(i) {
+            st.mons.push(Mon { info: m, ws: old[i].ws, prev: old[i].prev })
+            continue
+        }
+        let ws = spare_space(st, taken, orphans)
+        taken.push(ws)
+        st.mons.push(Mon { info: m, ws })
+    }
+    st.active_mon = mon_index(st, if now.any({ m => m.id == active_id }) { active_id } else { main })
+    let highest: u32 = 0
+    for t in taken { highest = std.num.max(highest, t) }
+    ensure_spaces(mut st, highest)
+    for i in 0..st.mons.len() {
+        let s = space_index(st.mons[i].ws)
+        st.spaces[s].monitor = st.mons[i].info.id
+    }
+    for i in 0..st.wins.len() {
+        // macOS moves windows around by itself when displays change.
+        st.wins[i].dirty = true
+        let info = st.mons[mon_of(st, st.wins[i].ws)].info
+        let r = st.wins[i].float_rect
+        if !info.frame.contains(r.center_x(), r.center_y()) {
+            st.wins[i].float_rect = r.centered_in(info.usable)
+        }
+    }
+    st.drag = Drag {}
+    expect_echo(mut st)
+    relayout_all(mut st, .Move, mut out)
+    if win_index(st, st.focused) is .Some(w) {
+        if is_visible(st, st.wins[w].ws) { return }
+    }
+    focus_top(mut st, mut out)
+}
+
+priv fn same_monitors(st: State, now: Vec<hm.Monitor>) -> bool {
+    if now.len() != st.mons.len() { return false }
+    for i in 0..now.len() {
+        if now[i] != st.mons[i].info { return false }
+    }
+    true
+}
+
+/// A workspace for a new monitor: one that just lost its monitor, else a hidden empty
+/// one, else any hidden one, else a new one.
+priv fn spare_space(st: State, taken: Vec<u32>, orphans: Vec<u32>) -> u32 {
+    for id in orphans { if !taken.contains(id) { return id } }
+    for s in st.spaces { if !taken.contains(s.id) && s.order.len() == 0 { return s.id } }
+    for s in st.spaces { if !taken.contains(s.id) { return s.id } }
+    let id: u32 = st.spaces.len().to_u32() + 1
+    while taken.contains(id) { id += 1 }
+    id
+}

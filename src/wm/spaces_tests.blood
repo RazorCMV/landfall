@@ -1,0 +1,208 @@
+namespace hm.wm
+
+test "switching slides the old windows out left and the new ones in from the right" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let home = at(st, 1)
+    let out = run(mut st, .Workspace(.Id(3)))
+    assert placed(out, 1).anim == .Workspace && sits_left(placed(out, 1).rect)
+    assert orders(out) == "" && active(st) == 0
+    assert rect(st, 1).is_none() && !border_visible(st)
+    let _ = open(mut st, 2)
+    let home2 = at(st, 2)
+
+    let back = run(mut st, .Workspace(.Id(1)))
+    assert sits_right(placed(back, 2).rect) && orders(back) == "focus 1;"
+    assert placed(back, 1).rect == home && placed(back, 1).anim == .Workspace
+    assert sits_left(placed(back, 1).from ?? hm.Rect {})
+
+    let up = run(mut st, .Workspace(.Id(3)))
+    assert sits_left(placed(up, 1).rect) && placed(up, 2).rect == home2
+    assert sits_right(placed(up, 2).from ?? hm.Rect {})
+    assert_sound(st)
+}
+
+test "relative and previous workspaces" {
+    let st = one_screen()
+    let _ = run(mut st, .Workspace(.Prev))
+    assert snapshot(st).active_workspace == 1
+    let _ = run(mut st, .Workspace(.Next))
+    assert snapshot(st).active_workspace == 2
+    let _ = run(mut st, .Workspace(.Id(10)))
+    let _ = run(mut st, .Workspace(.Next))
+    assert snapshot(st).active_workspace == 10
+    let _ = run(mut st, .Workspace(.Previous))
+    assert snapshot(st).active_workspace == 2
+    let _ = run(mut st, .Workspace(.Previous))
+    assert snapshot(st).active_workspace == 10
+    let _ = run(mut st, .Workspace(.Id(12)))
+    assert snapshot(st).active_workspace == 12 && snapshot(st).workspaces.len() == 12
+    assert_sound(st)
+}
+
+test "moving a window to another workspace" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let alone = at(st, 1)
+    let _ = open(mut st, 2)
+    let quiet = run(mut st, .MoveToWorkspaceSilent(.Id(2)))
+    assert orders(quiet) == "focus 1;"
+    assert sits_right(placed(quiet, 2).rect) && placed(quiet, 2).anim == .Workspace
+    assert at(st, 1) == alone && ws_of(st, 2) == 2 && snapshot(st).active_workspace == 1
+
+    let along = run(mut st, .MoveToWorkspace(.Next))
+    assert snapshot(st).active_workspace == 2 && ws_of(st, 1) == 2 && active(st) == 1
+    // The moved window keeps focus and travels from where it is.
+    assert orders(along) == "" && placed(along, 1).from.is_none()
+    assert sits_right(placed(along, 2).from ?? hm.Rect {})
+    assert placed(along, 1).n <= 1 && placed(along, 2).n == 1
+    assert run(mut st, .MoveToWorkspace(.Id(2))).len() == 0
+    assert_sound(st)
+}
+
+test "OS focus on a hidden window shows its workspace, unless it is an echo" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    // The late report for the focus we asked for before the switch.
+    assert step(mut st, .WindowFocused(1), 1000).len() == 0
+    assert snapshot(st).active_workspace == 2 && active(st) == 0
+    let out = step(mut st, .WindowFocused(1), LATER)
+    assert orders(out) == "" && placed(out, 1).n == 1
+    assert snapshot(st).active_workspace == 1 && active(st) == 1
+    assert_sound(st)
+}
+
+test "closing the last window does not follow the OS to another workspace" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = step(mut st, .WindowCreated(win(2)), LATER)
+    let _ = step(mut st, .WindowDestroyed(2), 5 * LATER)
+    let _ = step(mut st, .WindowFocused(1), 5 * LATER + 50_000_000)
+    assert snapshot(st).active_workspace == 2 && active(st) == 0
+    assert_sound(st)
+}
+
+test "changes on a hidden workspace stay off screen" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let clamped = hm.Rect { x: -360.0, y: 768.0, w: 400.0, h: 300.0 }
+    assert step(mut st, .WindowMoved { wid: 1, rect: clamped }, LATER).len() == 0
+    let out = step(mut st, .WindowDestroyed(2), LATER)
+    assert sits_left(placed(out, 1).rect) && placed(out, 1).anim == .None
+    assert orders(out) == ""
+    assert_sound(st)
+}
+
+test "exit brings parked windows back on screen, then quits" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let home = at(st, 1)
+    let _ = step(mut st, .WindowCreated(dialog(2, 300.0, 200.0)), 0)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = step(mut st, .WindowMinimized(2), 0)
+    let _ = open(mut st, 3)
+    let out = run(mut st, .Exit)
+    assert placed(out, 1).rect == home && placed(out, 1).anim == .None
+    assert placed(out, 2).rect == hm.Rect { x: 300.0, y: 200.0, w: 200.0, h: 100.0 }
+    assert placed(out, 3).n == 0 && orders(out) == "quit;"
+    assert out[out.len() - 1] is .Quit
+}
+
+test "a parked window never lands on another monitor" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    // Workspace 1 is on the left monitor. Its right corner would spill onto the right one.
+    let _ = run(mut st, .MoveToWorkspaceSilent(.Id(3)))
+    assert sits_left(view(st, 1).rect)
+    let _ = step(mut st, .MouseMoved { x: 1500.0, y: 400.0 }, 0)
+    let _ = open(mut st, 2)
+    assert ws_of(st, 2) == 2
+    let _ = run(mut st, .Workspace(.Id(5)))
+    let r = view(st, 2).rect
+    assert r.x == 1999.0 && r.y == 799.0
+    assert_sound(st)
+}
+
+test "each monitor has its own workspace" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    let out = run(mut st, .FocusMonitor(.Right))
+    assert orders(out) == "warp;" && active(st) == 0
+    assert snapshot(st).active_workspace == 2
+    let _ = open(mut st, 2)
+    assert at(st, 2).x >= 1000.0 && rect(st, 1).is_some()
+    assert orders(run(mut st, .FocusMonitor(.Left))) == "focus 1;warp;"
+    assert run(mut st, .FocusMonitor(.Left)).len() == 0
+    // A workspace that is already on screen gets focus where it is.
+    let _ = run(mut st, .Workspace(.Id(2)))
+    assert active(st) == 2 && rect(st, 1).is_some()
+    let _ = run(mut st, .MoveWindowToMonitor(.Left))
+    assert ws_of(st, 2) == 1 && active(st) == 2 && at(st, 2).right() <= 1000.0
+    assert_sound(st)
+}
+
+test "focus crosses to the next monitor when there is no neighbor" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .MoveFocus(.Left))
+    assert active(st) == 1
+    let _ = run(mut st, .MoveFocus(.Right))
+    assert active(st) == 2
+    let _ = run(mut st, .MoveWindow(.Left))
+    assert ws_of(st, 2) == 1 && active(st) == 2
+    assert_sound(st)
+}
+
+test "a floating window changes workspace when it crosses to another monitor" {
+    let st = two_screens()
+    let _ = step(mut st, .WindowCreated(dialog(1, 300.0, 200.0)), 0)
+    let _ = step(mut st, .WindowMoved { wid: 1, rect: hm.Rect { x: 1300.0, y: 200.0, w: 200.0, h: 100.0 } }, 0)
+    assert ws_of(st, 1) == 2 && snapshot(st).active_workspace == 2
+    let _ = run(mut st, .MoveWindowToMonitor(.Left))
+    assert at(st, 1) == hm.Rect { x: 300.0, y: 200.0, w: 200.0, h: 100.0 }
+    assert_sound(st)
+}
+
+test "removing and adding monitors" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .FocusMonitor(.Right))
+    let _ = open(mut st, 2)
+    let _ = step(mut st, .WindowCreated(dialog(3, 1300.0, 200.0)), 0)
+    let out = step(mut st, .MonitorsChanged([screen(1, 0.0, true)]), 0)
+    assert orders(out) == "focus 1;" && rect(st, 2).is_none()
+    assert_sound(st)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    assert at(st, 2).right() <= 1000.0 && at(st, 3).right() <= 1000.0
+    let _ = run(mut st, .Workspace(.Id(1)))
+    let _ = step(mut st, .MonitorsChanged([screen(1, 0.0, true), screen(9, 1000.0, false)]), 0)
+    assert snapshot(st).monitors.len() == 2 && active(st) == 1
+    assert_sound(st)
+    // Every display got a new id: what was on screen stays on screen.
+    let _ = step(mut st, .MonitorsChanged([screen(20, 0.0, true)]), 0)
+    assert rect(st, 1).is_some() && active(st) == 1
+    assert_sound(st)
+}
+
+test "a resized monitor places everything again" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let small = screen(1, 0.0, true)
+    small.usable = hm.Rect { x: 0.0, y: 30.0, w: 800.0, h: 600.0 }
+    let out = step(mut st, .MonitorsChanged([small]), 0)
+    assert placed(out, 1).anim == .Move && at(st, 1).right() <= 800.0
+}
+
+test "starting without a monitor" {
+    let st = State.new(hm.config.Config {}, [])
+    let _ = open(mut st, 1)
+    let _ = step(mut st, .MonitorsChanged([screen(4, 0.0, true)]), 0)
+    assert rect(st, 1).is_some() && snapshot(st).monitors[0].id == 4
+    assert_sound(st)
+}

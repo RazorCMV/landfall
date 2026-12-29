@@ -1,0 +1,106 @@
+namespace hm.wm
+
+/// Next value of a small fixed-seed generator, below `n`.
+priv fn roll(mut seed: u64, n: u64) -> u64 {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+    (seed / 65_536) % n
+}
+
+priv fn some_dir(mut seed: u64) -> hm.Dir {
+    match roll(mut seed, 4) {
+        0 => .Left
+        1 => .Right
+        2 => .Up
+        _ => .Down
+    }
+}
+
+priv fn some_target(mut seed: u64) -> hm.config.WsTarget {
+    match roll(mut seed, 6) {
+        0 => .Next
+        1 => .Prev
+        2 => .Previous
+        _ => .Id(roll(mut seed, 6).to_u32())
+    }
+}
+
+priv fn some_dispatch(mut seed: u64) -> hm.config.Dispatch {
+    match roll(mut seed, 17) {
+        0 | 1 => .Workspace(some_target(mut seed))
+        2 => .MoveToWorkspace(some_target(mut seed))
+        3 => .MoveToWorkspaceSilent(some_target(mut seed))
+        4 => .ToggleFloating
+        5 => .Fullscreen(roll(mut seed, 2).to_u32())
+        6 => .MoveFocus(some_dir(mut seed))
+        7 => .MoveWindow(some_dir(mut seed))
+        8 => .SwapWindow(some_dir(mut seed))
+        9 => .FocusMonitor(some_dir(mut seed))
+        10 => .MoveWindowToMonitor(some_dir(mut seed))
+        11 => .CycleNext { prev: roll(mut seed, 2) == 0 }
+        12 => .ResizeActive { dx: 30.0, dy: -20.0 }
+        13 => .Pseudo
+        14 => .SetLayout(if roll(mut seed, 2) == 0 { "master" } else { "dwindle" })
+        15 => .LayoutMsg("swapwithmaster")
+        _ => .ToggleSplit
+    }
+}
+
+priv fn some_event(mut seed: u64) -> hm.Event {
+    let wid = roll(mut seed, 9).to_u32()
+    let x = roll(mut seed, 2000).to_f64()
+    let y = roll(mut seed, 800).to_f64()
+    let button = roll(mut seed, 2).to_u32()
+    match roll(mut seed, 22) {
+        0 | 1 | 2 => .WindowCreated(win(wid))
+        3 => .WindowCreated(dialog(wid, x, y))
+        4 => .WindowDestroyed(wid)
+        5 | 6 => .WindowFocused(wid)
+        7 => .WindowMinimized(wid)
+        8 => .WindowDeminimized(wid)
+        9 => .AppHidden(wid.to_i32())
+        10 => .AppShown(wid.to_i32())
+        11 => .NativeFullscreen { wid, on: button == 0 }
+        12 => .WindowMoved { wid, rect: hm.Rect { x, y, w: 300.0, h: 200.0 } }
+        13 => .WindowResized { wid, rect: hm.Rect { x, y, w: 300.0, h: 200.0 } }
+        14 => .MouseMoved { x, y }
+        15 => .MouseDown { x, y, button, mods: hm.MOD_SUPER, wid }
+        16 => .MouseDrag { x, y, button }
+        17 => .MouseUp { x, y, button }
+        18 => .MonitorsChanged(match roll(mut seed, 4) {
+            0 => [screen(1, 0.0, true)]
+            1 => [screen(1, 0.0, true), screen(2, 1000.0, false)]
+            2 => [screen(3, 0.0, true), screen(2, 1000.0, false)]
+            _ => []
+        })
+        _ => .Dispatch(some_dispatch(mut seed))
+    }
+}
+
+test "the state stays sound under any event order" {
+    for start in [1u64, 2, 3, 4, 5, 6, 7, 8] {
+        let seed = start
+        let cfg = hm.config.Config {
+            mouse_binds: [
+                hm.config.MouseBind { mods: hm.MOD_SUPER, button: 0 }
+                hm.config.MouseBind { mods: hm.MOD_SUPER, button: 1, resize: true }
+            ]
+        }
+        let st = State.new(cfg, [screen(1, 0.0, true)])
+        for i in 0..400 {
+            let ev = some_event(mut seed)
+            let was = active(st)
+            let out = step(mut st, ev, i * 100_000_000)
+            if ev is .WindowFocused(wid) {
+                for e in out { assert !(e is .Focus(f) && f == wid && was != wid) }
+            }
+            assert_sound(st)
+            for w in snapshot(st).windows {
+                // No window rests on a monitor other than its own.
+                if rect(st, w.wid).is_some() || placed(out, w.wid).n == 0 { continue }
+                for m in snapshot(st).monitors {
+                    assert m.id == w.monitor || !m.frame.intersects(w.rect)
+                }
+            }
+        }
+    }
+}

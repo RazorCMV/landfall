@@ -1,0 +1,120 @@
+namespace hm.wm
+
+priv fn with_mouse_binds() -> State {
+    let cfg = hm.config.Config {
+        mouse_binds: [
+            hm.config.MouseBind { mods: hm.MOD_SUPER, button: 0 }
+            hm.config.MouseBind { mods: hm.MOD_SUPER, button: 1, resize: true }
+        ]
+    }
+    State.new(cfg, [screen(1, 0.0, true)])
+}
+
+priv fn down(mut st: State, x: f64, y: f64, button: u32) -> Vec<hm.Effect> {
+    step(mut st, .MouseDown { x, y, button, mods: hm.MOD_SUPER, wid: 0 }, 0)
+}
+
+priv fn point(mut st: State, wid: u32) -> Vec<hm.Effect> {
+    let r = at(st, wid)
+    step(mut st, .MouseMoved { x: r.center_x(), y: r.center_y() }, 0)
+}
+
+test "focus follows the mouse into another window" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    assert point(mut st, 2).len() == 0
+    assert orders(point(mut st, 1)) == "focus 1;" && active(st) == 1
+    assert point(mut st, 1).len() == 0
+    // A floating window on top wins over the tile below it.
+    let c = at(st, 1)
+    let _ = step(mut st, .WindowCreated(dialog(3, c.x + 20.0, c.y + 20.0)), 0)
+    let _ = point(mut st, 2)
+    assert active(st) == 2
+    let _ = step(mut st, .MouseMoved { x: c.x + 30.0, y: c.y + 30.0 }, 0)
+    assert active(st) == 3
+    assert_sound(st)
+}
+
+test "a new window keeps focus while the mouse stays where it was" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = step(mut st, .MouseMoved { x: 60.0, y: 100.0 }, 0)
+    let _ = open(mut st, 2)
+    let _ = step(mut st, .MouseMoved { x: 61.0, y: 100.0 }, 0)
+    assert active(st) == 2
+}
+
+test "focus does not follow the mouse when it is off" {
+    let st = State.new(hm.config.Config { input: hm.config.Input { follow_mouse: 0 } }, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    assert point(mut st, 1).len() == 0 && active(st) == 2
+}
+
+test "dragging a floating window" {
+    let st = with_mouse_binds()
+    let _ = step(mut st, .WindowCreated(dialog(1, 300.0, 200.0)), 0)
+    let _ = down(mut st, 310.0, 210.0, 0)
+    let out = step(mut st, .MouseDrag { x: 350.0, y: 230.0, button: 0 }, 0)
+    assert placed(out, 1).anim == .None
+    assert placed(out, 1).rect == hm.Rect { x: 340.0, y: 220.0, w: 200.0, h: 100.0 }
+    assert step(mut st, .MouseMoved { x: 351.0, y: 230.0 }, 0).len() == 0
+    let _ = step(mut st, .MouseUp { x: 360.0, y: 230.0, button: 0 }, 0)
+    assert at(st, 1).x == 350.0
+    assert step(mut st, .MouseDrag { x: 500.0, y: 500.0, button: 0 }, 0).len() == 0
+}
+
+test "resizing a floating window from its nearest corner" {
+    let st = with_mouse_binds()
+    let _ = step(mut st, .WindowCreated(dialog(1, 300.0, 200.0)), 0)
+    let _ = down(mut st, 310.0, 210.0, 1)
+    let _ = step(mut st, .MouseUp { x: 290.0, y: 200.0, button: 1 }, 0)
+    assert at(st, 1) == hm.Rect { x: 280.0, y: 190.0, w: 220.0, h: 110.0 }
+    let _ = down(mut st, 490.0, 290.0, 1)
+    let _ = step(mut st, .MouseDrag { x: 0.0, y: 0.0, button: 1 }, 0)
+    assert at(st, 1) == hm.Rect { x: 280.0, y: 190.0, w: 80.0, h: 80.0 }
+}
+
+test "dragging a tiled window waits for the drop" {
+    let st = with_mouse_binds()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let a = at(st, 1)
+    let b = at(st, 2)
+    assert orders(down(mut st, a.center_x(), a.center_y(), 0)) == "focus 1;"
+    assert step(mut st, .MouseDrag { x: b.center_x(), y: b.center_y(), button: 0 }, 0).len() == 0
+    let _ = step(mut st, .MouseUp { x: b.center_x(), y: b.center_y(), button: 0 }, 0)
+    assert active(st) == 1
+    assert_sound(st)
+}
+
+test "a drag ends with its window, and needs its modifier" {
+    let st = with_mouse_binds()
+    let _ = step(mut st, .WindowCreated(dialog(1, 300.0, 200.0)), 0)
+    let _ = step(mut st, .MouseDown { x: 310.0, y: 210.0, button: 0, mods: hm.MOD_ALT, wid: 1 }, 0)
+    assert step(mut st, .MouseDrag { x: 350.0, y: 230.0, button: 0 }, 0).len() == 0
+    let _ = down(mut st, 310.0, 210.0, 0)
+    let _ = step(mut st, .WindowDestroyed(1), 0)
+    assert step(mut st, .MouseDrag { x: 350.0, y: 230.0, button: 0 }, 0).len() == 0
+    assert step(mut st, .MouseUp { x: 350.0, y: 230.0, button: 0 }, 0).len() == 0
+    assert_sound(st)
+}
+
+/// The paths that run many times a second on a still layout must not touch the heap.
+@budget(max_heap_allocs: 0)
+priv fn hot_paths(mut st: State, mut out: Vec<hm.Effect>) -> u64 {
+    let seen: u64 = 0
+    for i in 0..50 {
+        mouse_moved(mut st, 400.0 + i.to_f64(), 300.0, mut out)
+        if rect(st, 1).is_some() && border_visible(st) { seen += 1 }
+    }
+    seen
+}
+
+test "mouse moves inside a window do not allocate" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let out: Vec<hm.Effect> = []
+    assert hot_paths(mut st, mut out) == 50 && out.len() == 0
+}

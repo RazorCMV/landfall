@@ -1,0 +1,108 @@
+/// Window rules. Patterns are compiled once per config, matched once per window.
+namespace hm.wm
+
+priv enum Pattern {
+    Any
+    /// The config holds a pattern the regex engine refused. The rule matches nothing.
+    Broken
+    Re(regex.Matcher)
+}
+
+priv struct Rule {
+    verb: str
+    args: Vec<str> = []
+    class: Pattern
+    title: Pattern
+}
+
+/// What the matching rules ask for, merged. A later rule wins.
+priv struct Wish {
+    unmanaged: bool = false
+    floating: Option<bool> = .None
+    /// 0 when no rule names a workspace.
+    ws: u32 = 0
+    silent: bool = false
+    /// Raw `size` and `move` arguments: points, or a percentage of the monitor.
+    size: Vec<str> = []
+    pos: Vec<str> = []
+    center: bool = false
+    fullscreen: bool = false
+    pseudo: bool = false
+}
+
+priv fn compile_rules(rules: Vec<hm.config.WindowRule>) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    for r in rules {
+        let args: Vec<str> = []
+        for part in r.action.split(" ") {
+            if !part.is_empty() { args.push(part.clone()) }
+        }
+        if args.len() == 0 { continue }
+        out.push(Rule { verb: args[0].clone(), args, class: compile_pattern(r.class), title: compile_pattern(r.title) })
+    }
+    out
+}
+
+priv fn compile_pattern(text: str) -> Pattern {
+    if text.is_empty() { return .Any }
+    let m = regex.Matcher.compile(text, regex.CompileOptions {}) catch {
+        regex.Refused { .. } => return .Broken
+    }
+    .Re(m)
+}
+
+priv fn Pattern.hits(p: Pattern, text: str) -> bool {
+    match p {
+        .Any => true
+        .Broken => false
+        .Re(m) => m.matches(text)
+    }
+}
+
+priv fn wish_for(rules: Vec<Rule>, info: hm.WindowInfo) -> Wish {
+    let wish = Wish {}
+    for r in rules {
+        if !r.class.hits(info.app_id) && !r.class.hits(info.app_name) { continue }
+        if !r.title.hits(info.title) { continue }
+        match r.verb {
+            "unmanaged" => { wish.unmanaged = true }
+            "float" => { wish.floating = .Some(true) }
+            "tile" => { wish.floating = .Some(false) }
+            "workspace" => {
+                if r.args.len() > 1 { wish.ws = (std.num.parse_u64(r.args[1]) ?? 0).to_u32() }
+                wish.silent = r.args.len() > 2 && r.args[2] == "silent"
+            }
+            "size" => { wish.size = r.args.clone() }
+            "move" => { wish.pos = r.args.clone() }
+            "center" => { wish.center = true }
+            "fullscreen" => { wish.fullscreen = true }
+            "pseudo" => { wish.pseudo = true }
+            _ => {}
+        }
+    }
+    wish
+}
+
+/// `800` or `50%` of `whole`.
+priv fn length(text: str, whole: f64) -> Option<f64> {
+    let pct = text.ends_with("%")
+    let digits: view str = if pct { text[0..text.len() - 1] } else { text[0..text.len()] }
+    let v = std.num.parse_f64(digits) catch { std.Malformed { .. } => return .None }
+    .Some(if pct { whole * v / 100.0 } else { v })
+}
+
+/// Floating rect of a new window: its own rect, changed by the `size`, `move` and
+/// `center` rules. Centered if it would open where no monitor shows it.
+priv fn opening_rect(wish: Wish, r: hm.Rect, mon: hm.Monitor, on_screen: bool) -> hm.Rect {
+    let out = r
+    if wish.size.len() > 2 {
+        out.w = length(wish.size[1], mon.frame.w) ?? r.w
+        out.h = length(wish.size[2], mon.frame.h) ?? r.h
+    }
+    if wish.pos.len() > 2 {
+        out.x = mon.frame.x + (length(wish.pos[1], mon.frame.w) ?? 0.0)
+        out.y = mon.frame.y + (length(wish.pos[2], mon.frame.h) ?? 0.0)
+        return out
+    }
+    if wish.center || !on_screen { out.centered_in(mon.usable) } else { out }
+}

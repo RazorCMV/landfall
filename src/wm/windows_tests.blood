@@ -1,0 +1,243 @@
+namespace hm.wm
+
+test "opening tiles the window, animates it in and focuses it" {
+    let st = one_screen()
+    let out = open(mut st, 1)
+    assert placed(out, 1).n == 1 && placed(out, 1).anim == .Open
+    assert orders(out) == "focus 1;"
+    let first = at(st, 1)
+    let out2 = open(mut st, 2)
+    assert placed(out2, 1).anim == .Move && placed(out2, 2).anim == .Open
+    assert orders(out2) == "focus 2;"
+    assert !at(st, 1).intersects(at(st, 2)) && at(st, 1) != first
+    assert active(st) == 2
+    assert_sound(st)
+}
+
+test "destroying a window gives its space and focus back" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let alone = at(st, 1)
+    let _ = open(mut st, 2)
+    let _ = open(mut st, 3)
+    let _ = step(mut st, .WindowFocused(1), 0)
+    let _ = step(mut st, .WindowFocused(3), 0)
+    let out = step(mut st, .WindowDestroyed(3), 0)
+    assert orders(out) == "focus 1;"
+    let _ = step(mut st, .WindowDestroyed(2), 0)
+    assert at(st, 1) == alone && active(st) == 1
+    assert orders(step(mut st, .WindowDestroyed(1), 0)) == ""
+    assert active(st) == 0 && snapshot(st).windows.len() == 0
+    assert !border_visible(st)
+    assert_sound(st)
+}
+
+test "events that change nothing cause nothing" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    assert open(mut st, 1).len() == 0
+    assert step(mut st, .WindowDestroyed(99), 0).len() == 0
+    assert step(mut st, .WindowFocused(99), 0).len() == 0
+    assert step(mut st, .WindowFocused(2), 0).len() == 0
+    assert step(mut st, .WindowMinimized(99), 0).len() == 0
+    assert step(mut st, .WindowDeminimized(1), 0).len() == 0
+    assert step(mut st, .AppHidden(99), 0).len() == 0
+    let same = at(st, 1)
+    assert step(mut st, .WindowMoved { wid: 1, rect: same }, 0).len() == 0
+    assert step(mut st, .MonitorsChanged([screen(1, 0.0, true)]), 0).len() == 0
+    assert step(mut st, .MonitorsChanged([]), 0).len() == 0
+    assert step(mut st, .Reload(hm.config.Config {}), 0).len() == 0
+    assert step(mut st, .Hotkey { id: 7, repeat: false }, 0).len() == 0
+    assert run(mut st, .Workspace(.Id(1))).len() == 0
+    assert run(mut st, .Workspace(.Id(0))).len() == 0
+    assert run(mut st, .Workspace(.Previous)).len() == 0
+    assert run(mut st, .SetLayout("spiral")).len() == 0
+    assert active(st) == 2
+    assert_sound(st)
+}
+
+test "dialogs, odd windows and fixed-size windows float where they opened" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let out = step(mut st, .WindowCreated(dialog(2, 300.0, 200.0)), 0)
+    assert view(st, 2).floating && placed(out, 1).n == 0
+    assert at(st, 2) == hm.Rect { x: 300.0, y: 200.0, w: 200.0, h: 100.0 }
+    let fixed = win(3)
+    fixed.flags = hm.WIN_STANDARD
+    let _ = step(mut st, .WindowCreated(fixed), 0)
+    let odd = win(4)
+    odd.flags = hm.WIN_RESIZABLE
+    let _ = step(mut st, .WindowCreated(odd), 0)
+    assert view(st, 3).floating && view(st, 4).floating && active(st) == 4
+    let _ = step(mut st, .WindowCreated(dialog(5, 5000.0, 5000.0)), 0)
+    assert at(st, 5).x == 400.0 && at(st, 5).y == 365.0
+    assert_sound(st)
+}
+
+test "minimize and restore" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let alone = at(st, 1)
+    let _ = open(mut st, 2)
+    assert orders(step(mut st, .WindowMinimized(2), 0)) == "focus 1;"
+    assert at(st, 1) == alone && rect(st, 2).is_none()
+    // Focus may be reported before the window is back.
+    let _ = step(mut st, .WindowFocused(2), 0)
+    assert active(st) == 0
+    let out = step(mut st, .WindowDeminimized(2), 0)
+    assert placed(out, 2).anim == .Open && orders(out) == ""
+    assert active(st) == 2
+    assert_sound(st)
+}
+
+test "hiding an app takes all its windows out at once" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let alone = at(st, 1)
+    for id in [2u32, 3] {
+        let w = win(id)
+        w.pid = 50
+        let _ = step(mut st, .WindowCreated(w), 0)
+    }
+    let out = step(mut st, .AppHidden(50), 0)
+    assert orders(out) == "focus 1;" && placed(out, 1).n == 1
+    assert at(st, 1) == alone && rect(st, 3).is_none()
+    // Minimized while hidden: it needs both reasons gone.
+    let _ = step(mut st, .WindowMinimized(3), 0)
+    let _ = step(mut st, .AppShown(50), 0)
+    assert rect(st, 2).is_some() && rect(st, 3).is_none()
+    let _ = step(mut st, .WindowDeminimized(3), 0)
+    assert rect(st, 3).is_some()
+    assert_sound(st)
+}
+
+test "native fullscreen leaves the layout and comes back" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let _ = step(mut st, .NativeFullscreen { wid: 2, on: true }, 0)
+    assert rect(st, 2).is_none() && active(st) == 1
+    let _ = step(mut st, .WindowFocused(2), 0)
+    assert active(st) == 0 && !border_visible(st)
+    let _ = step(mut st, .NativeFullscreen { wid: 2, on: false }, 0)
+    assert rect(st, 2).is_some() && active(st) == 2
+    assert_sound(st)
+}
+
+test "a window that starts minimized waits outside the layout" {
+    let st = one_screen()
+    let w = win(1)
+    w.flags = STD + hm.WIN_MINIMIZED
+    assert step(mut st, .WindowCreated(w), 0).len() == 0
+    let _ = step(mut st, .WindowDeminimized(1), 0)
+    assert rect(st, 1).is_some()
+    assert_sound(st)
+}
+
+test "the user drags a floating window" {
+    let st = one_screen()
+    let _ = step(mut st, .WindowCreated(dialog(1, 300.0, 200.0)), 0)
+    let r = hm.Rect { x: 10.0, y: 50.0, w: 220.0, h: 130.0 }
+    assert step(mut st, .WindowResized { wid: 1, rect: r }, 0).len() == 0
+    assert at(st, 1) == r
+}
+
+test "a tiled window snaps back, or swaps with the one it was dropped on" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let home = at(st, 1)
+    let away = home.translate(12.0, 9.0)
+    let out = step(mut st, .WindowMoved { wid: 1, rect: away }, 0)
+    assert placed(out, 1).rect == home && placed(out, 1).anim == .Move && placed(out, 2).n == 0
+    // An app that refuses the rect does not start a loop.
+    assert step(mut st, .WindowMoved { wid: 1, rect: away }, 0).len() == 0
+    // Much later it is the user again.
+    assert placed(step(mut st, .WindowMoved { wid: 1, rect: away }, 5 * LATER), 1).n == 1
+    let onto = home.centered_in(at(st, 2))
+    let dropped = step(mut st, .WindowMoved { wid: 1, rect: onto }, 9 * LATER)
+    assert placed(dropped, 1).n == 1
+    assert_sound(st)
+}
+
+test "a tiled window that the user resized is placed again or followed" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let r = at(st, 1)
+    r.w += 40.0
+    let _ = step(mut st, .WindowResized { wid: 1, rect: r }, 0)
+    assert !at(st, 1).intersects(at(st, 2))
+    assert step(mut st, .WindowResized { wid: 1, rect: r }, 0).len() == 0
+    assert_sound(st)
+}
+
+test "window rules" {
+    let cfg = hm.config.Config {
+        rules: [
+            hm.config.WindowRule { action: "float", class: "^(Calc)$" }
+            hm.config.WindowRule { action: "size 50% 400", class: "^(Calc)$" }
+            hm.config.WindowRule { action: "move 10 20", title: "corner" }
+            hm.config.WindowRule { action: "center", title: "middle" }
+            hm.config.WindowRule { action: "workspace 3", class: "chat" }
+            hm.config.WindowRule { action: "workspace 4 silent", class: "quiet" }
+            hm.config.WindowRule { action: "unmanaged", class: "^com\\.test\\.Overlay$" }
+            hm.config.WindowRule { action: "tile", class: "sheet" }
+            hm.config.WindowRule { action: "fullscreen", class: "movie" }
+            hm.config.WindowRule { action: "float", class: "([" }
+        ]
+    }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    assert !view(st, 1).floating
+
+    let corner = win(2)
+    corner.app_name = "Calc"
+    corner.title = "corner"
+    let _ = step(mut st, .WindowCreated(corner), 0)
+    assert at(st, 2) == hm.Rect { x: 10.0, y: 20.0, w: 500.0, h: 400.0 }
+    let middle = win(3)
+    middle.app_name = "Calc"
+    middle.title = "middle"
+    let _ = step(mut st, .WindowCreated(middle), 0)
+    assert at(st, 3) == hm.Rect { x: 250.0, y: 215.0, w: 500.0, h: 400.0 }
+
+    let overlay = win(4)
+    overlay.app_id = "com.test.Overlay"
+    assert step(mut st, .WindowCreated(overlay), 0).len() == 0
+    assert step(mut st, .WindowFocused(4), 0).len() == 0
+    // The keyboard is in a window that is not ours: nothing for KillActive to hit.
+    assert active(st) == 0 && run(mut st, .KillActive).len() == 0
+    assert step(mut st, .WindowDestroyed(4), 0).len() == 0
+
+    let sheet = dialog(5, 100.0, 100.0)
+    sheet.app_id = "sheet"
+    let _ = step(mut st, .WindowCreated(sheet), 0)
+    assert !view(st, 5).floating
+
+    let quiet = win(6)
+    quiet.app_id = "quiet"
+    assert orders(step(mut st, .WindowCreated(quiet), 0)) == ""
+    assert ws_of(st, 6) == 4 && active(st) == 5
+
+    let chat = win(7)
+    chat.app_id = "chat"
+    let out = step(mut st, .WindowCreated(chat), 0)
+    assert orders(out) == "focus 7;" && placed(out, 7).anim == .Open
+    assert snapshot(st).active_workspace == 3 && rect(st, 1).is_none()
+
+    let movie = win(8)
+    movie.app_id = "movie"
+    let _ = step(mut st, .WindowCreated(movie), 0)
+    assert at(st, 8) == hm.Rect { w: 1000.0, h: 800.0 }
+    assert_sound(st)
+}
+
+test "titles stay current" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = step(mut st, .TitleChanged { wid: 1, title: "new" }, 0)
+    let _ = step(mut st, .TitleChanged { wid: 9, title: "x" }, 0)
+    assert view(st, 1).title == "new"
+}

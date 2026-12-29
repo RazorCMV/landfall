@@ -1,0 +1,123 @@
+/// Helpers shared by the window manager tests.
+namespace hm.wm
+
+const STD: u32 = 35 // STANDARD | RESIZABLE | MOVABLE
+
+priv fn screen(id: u32, x: f64, main: bool) -> hm.Monitor {
+    hm.Monitor {
+        id
+        is_main: main
+        frame: hm.Rect { x, y: 0.0, w: 1000.0, h: 800.0 }
+        usable: hm.Rect { x, y: 30.0, w: 1000.0, h: 770.0 }
+    }
+}
+
+priv fn one_screen() -> State { State.new(hm.config.Config {}, [screen(1, 0.0, true)]) }
+
+/// Monitor 1 shows workspace 1 on the left, monitor 2 shows workspace 2 on the right.
+priv fn two_screens() -> State {
+    State.new(hm.config.Config {}, [screen(1, 0.0, true), screen(2, 1000.0, false)])
+}
+
+priv fn win(wid: u32) -> hm.WindowInfo {
+    hm.WindowInfo {
+        wid
+        pid: wid.to_i32()
+        flags: STD
+        rect: hm.Rect { x: 100.0, y: 100.0, w: 400.0, h: 300.0 }
+        app_id: "com.test.App"
+        app_name: "App"
+        title: "win"
+    }
+}
+
+/// A dialog, so it floats.
+priv fn dialog(wid: u32, x: f64, y: f64) -> hm.WindowInfo {
+    hm.WindowInfo {
+        wid
+        pid: wid.to_i32()
+        flags: STD + hm.WIN_DIALOG
+        rect: hm.Rect { x, y, w: 200.0, h: 100.0 }
+    }
+}
+
+priv fn open(mut st: State, wid: u32) -> Vec<hm.Effect> { step(mut st, .WindowCreated(win(wid)), 0) }
+
+priv fn run(mut st: State, move d: hm.config.Dispatch) -> Vec<hm.Effect> { step(mut st, .Dispatch(move d), 0) }
+
+/// One second after everything else, when focus reports are no longer echoes.
+const LATER: u64 = 1_000_000_000
+
+priv struct Placed {
+    n: u64 = 0
+    rect: hm.Rect = hm.Rect {}
+    from: Option<hm.Rect> = .None
+    anim: hm.AnimKind = .None
+}
+
+/// Every `Place` for `wid`: how many, and the last one.
+priv fn placed(out: Vec<hm.Effect>, wid: u32) -> Placed {
+    let p = Placed {}
+    for e in out {
+        if e is .Place { wid: id, rect: r, from, anim } {
+            if id == wid { p = Placed { n: p.n + 1, rect: r, from, anim } }
+        }
+    }
+    p
+}
+
+/// The effects without geometry, as text.
+priv fn orders(out: Vec<hm.Effect>) -> str {
+    let s = ""
+    for e in out {
+        match e {
+            .Place { .. } => {}
+            .Focus(w) => s.push("focus $w;")
+            .Close(w) => s.push("close $w;")
+            .Minimize { wid, on } => s.push("minimize $wid $on;")
+            .Exec(c) => s.push("exec $c;")
+            .WarpCursor { .. } => s.push("warp;")
+            .ReloadConfig => s.push("reload;")
+            .Quit => s.push("quit;")
+        }
+    }
+    s
+}
+
+priv fn view(st: State, wid: u32) -> hm.WindowView {
+    for w in snapshot(st).windows { if w.wid == wid { return w.clone() } }
+    hm.WindowView { wid: 0, workspace: 0 }
+}
+
+priv fn ws_of(st: State, wid: u32) -> u32 { view(st, wid).workspace }
+
+priv fn at(st: State, wid: u32) -> hm.Rect { rect(st, wid) ?? hm.Rect {} }
+
+priv fn sits_right(r: hm.Rect) -> bool { r.x == 999.0 && r.y == 799.0 }
+
+priv fn sits_left(r: hm.Rect) -> bool { r.right() == 1.0 && r.y == 799.0 }
+
+/// Rules that must hold after any event.
+priv fn assert_sound(st: State) {
+    let snap = snapshot(st)
+    let active_seen: u64 = 0
+    for w in snap.windows {
+        if w.focused { active_seen += 1 }
+        assert w.workspace >= 1 && w.workspace.to_u64() <= snap.workspaces.len()
+    }
+    assert active_seen == (if snap.active_window == 0 { 0 } else { 1 })
+    if snap.active_window != 0 { assert rect(st, snap.active_window).is_some() }
+    for m in snap.monitors {
+        let shown: u64 = 0
+        for s in snap.workspaces { if s.monitor == m.id && s.active { shown += 1 } }
+        assert shown == 1
+    }
+    for i in 0..st.wins.len() {
+        let w = st.wins[i].wid
+        let hits: u64 = 0
+        for s in st.spaces { for o in s.order { if o == w { hits += 1 } } }
+        assert hits == (if present(st.wins[i]) { 1 } else { 0 })
+        let tiled = st.spaces[space_index(st.wins[i].ws)].tree.contains(w)
+        assert tiled == (present(st.wins[i]) && !st.wins[i].floating)
+    }
+}
