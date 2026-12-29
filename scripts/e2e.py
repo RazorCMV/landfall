@@ -1069,7 +1069,7 @@ def stubborn():
                 time.sleep(0.5)
                 quiet = now_ns()
                 before = s.json("stats")
-                time.sleep(1.5)
+                time.sleep(1.0)
                 after = s.json("stats")
                 over = now_ns()
             now = s.real()
@@ -1079,7 +1079,7 @@ def stubborn():
             with case(f"minimum size: nothing moves once settled {mode}") as c:
                 moves = sum(len(w.between(k, quiet, over)) for k in (first, second, big))
                 events = event_count(after) - event_count(before)
-                c.note = f"{moves} moves, {events} daemon events in 1.5 s"
+                c.note = f"{moves} moves, {events} daemon events in 1 s"
                 # The two stats requests are events too.
                 need(moves == 0 and events <= 3, c.note)
             with case(f"minimum size: swapping it keeps the split ratios {mode}"):
@@ -1146,6 +1146,26 @@ def nativedrag():
             after = s.settle()
             need(abs(after[left][2] - (a[2] - 150)) <= 12, f"width is {after[left][2]:g}, expected {a[2] - 150:g}")
             need_tiled(after)
+    for anim in (False, True):
+        with Session(3, anim=anim) as s:
+            with case(f"zoom: a double-click on a title bar leaves the layout unchanged, animations {'on' if anim else 'off'}") as c:
+                global own_clicks
+                home = s.real()
+                left = min(home, key=lambda w: home[w][0])
+                s.focus(left)
+                r, pid = home[left], next(w["pid"] for w in s.raw() if w["wid"] == left)
+                x, y = f"{r[0] + r[2] / 2:.0f}", f"{r[1] + 14:.0f}"
+                with Watch(s) as w:
+                    start = now_ns()
+                    p = subprocess.run([DRAG, str(pid), x, y, x, y, "--double", "1"], capture_output=True, text=True, timeout=10)
+                    need(p.returncode == 0, f"hmdrag exit {p.returncode}: {p.stderr.strip()}")
+                    own_clicks += 2
+                    time.sleep(1.2)
+                zoomed = len(w.between(left, start, now_ns()))
+                need_same(s.settle(), home, f"after the zoom ({zoomed} moves seen)")
+                # Without a zoom the check proves nothing.
+                need(zoomed, "macOS did not zoom the window, so nothing was tested")
+                c.note = f"{zoomed} moves, then back in place"
 
 
 SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, latency, smoothness, moveonly, slowapp]

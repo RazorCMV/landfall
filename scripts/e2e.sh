@@ -16,17 +16,36 @@ if [ -z "$HYPRMAC_BIN" ]; then
 fi
 export HYPRMAC_BIN PYTHONDONTWRITEBYTECODE=1
 
-# Two runs at once would manage each other's windows.
+# Two runs at once would manage each other's windows, so a second run waits for its turn.
 lock=${TMPDIR:-/tmp}/hyprmac-e2e.lock
-if ! mkdir "$lock" 2>/dev/null; then
-    if kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null; then
-        echo "Another e2e run is active. Try again when it is done." >&2
-        exit 1
+waited=0
+while ! mkdir "$lock" 2>/dev/null; do
+    if ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null; then
+        # No live owner. Look twice, because a new owner writes its pid just after the mkdir.
+        sleep 1
+        kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null || rm -rf "$lock"
+        continue
     fi
-    rm -rf "$lock"
-    mkdir "$lock" || exit 1
-fi
+    [ "$waited" = 0 ] && echo "Waiting for another e2e run to finish."
+    [ "$waited" -ge 300 ] && { echo "The other e2e run did not finish. Try again later." >&2; exit 1; }
+    sleep 1
+    waited=$((waited + 1))
+done
 echo $$ > "$lock/pid"
+# Live tests of other agents hold a file here while they run. They share the screen, the
+# cursor and the keyboard with this one, so take turns. Give up waiting after three minutes.
+others() {
+    for f in "${TMPDIR:-/tmp}"/hyprmac-aero-off/pid.*; do
+        [ -e "$f" ] && kill -0 "${f##*.}" 2>/dev/null && return 0
+    done
+    return 1
+}
+waited=0
+while others && [ "$waited" -lt 180 ]; do
+    [ "$waited" = 0 ] && echo "Waiting for another live test to finish."
+    sleep 1
+    waited=$((waited + 1))
+done
 work=$(mktemp -d "${TMPDIR:-/tmp}/hme2e.XXXXXX") || exit 1
 
 cleanup() {
