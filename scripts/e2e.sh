@@ -27,6 +27,20 @@ if ! mkdir "$lock" 2>/dev/null; then
     mkdir "$lock" || exit 1
 fi
 echo $$ > "$lock/pid"
+# Live tests of other agents hold a file here while they run. They share the screen, the
+# cursor and the keyboard with this one, so take turns. Give up waiting after three minutes.
+others() {
+    for f in "${TMPDIR:-/tmp}"/hyprmac-aero-off/pid.*; do
+        [ -e "$f" ] && kill -0 "${f##*.}" 2>/dev/null && return 0
+    done
+    return 1
+}
+waited=0
+while others && [ "$waited" -lt 180 ]; do
+    [ "$waited" = 0 ] && echo "Waiting for another live test to finish."
+    sleep 1
+    waited=$((waited + 1))
+done
 work=$(mktemp -d "${TMPDIR:-/tmp}/hme2e.XXXXXX") || exit 1
 
 cleanup() {

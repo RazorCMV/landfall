@@ -3,6 +3,8 @@
 // Usage: hmdrag PID X0 Y0 X1 Y1 [--ms MS] [--hold MS]
 //   Presses at X0,Y0, moves to X1,Y1 in MS (default 400), waits --hold MS (default 300) with the
 //   button down, then releases and puts the cursor back where it was.
+//        hmdrag PID X Y X Y --double 1
+//   Double-clicks at X,Y instead.
 // It refuses to press when the thing under X0,Y0 does not belong to PID, so a stray window of
 // the user is never dragged. Exit 3 means it refused.
 // Stdout: "down T", "held T", "up T" in CLOCK_UPTIME_RAW nanoseconds.
@@ -12,14 +14,16 @@ static volatile sig_atomic_t stop;
 
 static void on_stop(int sig) { stop = 1; }
 
-static void post(CGEventType type, CGPoint p) {
+static void post_click(CGEventType type, CGPoint p, int click) {
     CGEventRef e = CGEventCreateMouseEvent(NULL, type, p, kCGMouseButtonLeft);
     // The user may be holding a modifier. The drag must stay a plain one.
     CGEventSetFlags(e, 0);
-    CGEventSetIntegerValueField(e, kCGMouseEventClickState, 1);
+    CGEventSetIntegerValueField(e, kCGMouseEventClickState, click);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
 }
+
+static void post(CGEventType type, CGPoint p) { post_click(type, p, 1); }
 
 static void mark(const char *name) {
     printf("%s %llu\n", name, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
@@ -45,9 +49,10 @@ int main(int argc, char **argv) {
         }
         pid_t pid = atoi(argv[1]);
         CGPoint a = {atof(argv[2]), atof(argv[3])}, b = {atof(argv[4]), atof(argv[5])};
-        int ms = 400, hold = 300;
+        int ms = 400, hold = 300, twice = 0;
         for (int i = 6; i + 1 < argc; i += 2) {
             if (!strcmp(argv[i], "--ms")) ms = atoi(argv[i + 1]);
+            if (!strcmp(argv[i], "--double")) twice = atoi(argv[i + 1]);
             if (!strcmp(argv[i], "--hold")) hold = atoi(argv[i + 1]);
         }
         signal(SIGTERM, on_stop);
@@ -62,6 +67,16 @@ int main(int argc, char **argv) {
             fprintf(stderr, "The window at %g,%g belongs to pid %d, not %d. Nothing was dragged.\n", a.x, a.y, found, pid);
             CGWarpMouseCursorPosition(home);
             return 3;
+        }
+        if (twice) {
+            for (int click = 1; click <= 2; click++) {
+                post_click(kCGEventLeftMouseDown, a, click);
+                usleep(30000);
+                post_click(kCGEventLeftMouseUp, a, click);
+                usleep(60000);
+            }
+            CGWarpMouseCursorPosition(home);
+            return 0;
         }
         mark("down");
         post(kCGEventLeftMouseDown, a);
