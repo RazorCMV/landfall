@@ -12,6 +12,10 @@
 #define send0(type, obj, name) ((type (*)(id, SEL))objc_msgSend)((id)(obj), sel_registerName(name))
 #define send1(type, obj, name, argtype, arg) ((type (*)(id, SEL, argtype))objc_msgSend)((id)(obj), sel_registerName(name), arg)
 
+extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *);
+static uint32_t ids[4];
+static int created, echoes;
+
 static pid_t child;
 static AXUIElementRef app, windows[4];
 
@@ -95,10 +99,40 @@ static void offscreen(void) {
     }
 }
 
+static void pump(int ms) {
+    uint64_t until = hm_now_ns() + ms * 1000000ull;
+    hm_event e;
+    while (hm_now_ns() < until) {
+        if (!hm_next_event(&e, 1)) continue;
+        for (int i = 0; i < 4; i++) {
+            if (e.wid != ids[i]) continue;
+            if (e.kind == HM_EV_WINDOW_CREATED) created++;
+            if (e.kind == HM_EV_WINDOW_MOVED || e.kind == HM_EV_WINDOW_RESIZED) echoes++;
+            printf("event %d window %u %.0f %.0f %.0f %.0f\n", e.kind, e.wid, e.x, e.y, e.w, e.h);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) { fixture(); return 0; }
     require(AXIsProcessTrusted(), "Accessibility permission");
     launch(argv[0]);
     offscreen();
+    for (int i = 0; i < 4; i++) require(!_AXUIElementGetWindow(windows[i], &ids[i]), "window id");
+    require(!hm_init(), "init");
+    pump(1000);
+    require(created == 4, "initial discovery");
+    hm_window_info info;
+    require(hm_window_info_get(ids[0], &info), "cache");
+    hm_frame f = {.wid = ids[0], .x = 100, .y = 150, .w = info.w + 40, .h = info.h + 30};
+    hm_set_frames(&f, 1);
+    pump(200);
+    CGPoint after = position(windows[0]);
+    require(after.x == f.x && after.y == f.y, "move");
+    require(!echoes, "move echoed");
+    f.x += 50;
+    hm_set_frames(&f, 1);
+    hm_shutdown();
+    require(position(windows[0]).x == f.x, "shutdown flush");
     return 0;
 }
