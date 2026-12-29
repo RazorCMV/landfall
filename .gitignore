@@ -1,0 +1,4 @@
+.blood-store/
+build/
+*.o
+.DS_Store

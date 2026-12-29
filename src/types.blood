@@ -1,0 +1,154 @@
+/// Shared vocabulary for every hyprmac module. Contract file: owned by the lead.
+/// Ask the lead before changing a public name or shape here.
+namespace hm
+
+/// A rectangle in global display points. Origin is the top-left of the main display.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Dir {
+    Left
+    Right
+    Up
+    Down
+}
+
+/// Modifier bits. Same values as HM_MOD_* in shim/hm.h.
+pub const MOD_SHIFT: u32 = 1
+pub const MOD_CTRL: u32 = 2
+pub const MOD_ALT: u32 = 4
+pub const MOD_SUPER: u32 = 8
+
+/// Window flag bits. Same values as HM_WIN_* in shim/hm.h.
+pub const WIN_STANDARD: u32 = 1
+pub const WIN_RESIZABLE: u32 = 2
+pub const WIN_MINIMIZED: u32 = 4
+pub const WIN_FULLSCREEN: u32 = 8
+pub const WIN_DIALOG: u32 = 16
+pub const WIN_MOVABLE: u32 = 32
+
+/// What the platform knows about a window when it appears.
+pub struct WindowInfo {
+    wid: u32
+    pid: i32 = 0
+    flags: u32 = 0
+    rect: Rect = Rect {}
+    /// Bundle id, e.g. `com.apple.Terminal`. Plays the role of Hyprland's `class`.
+    app_id: str = ""
+    app_name: str = ""
+    title: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub struct Monitor {
+    id: u32
+    is_main: bool = false
+    /// Full frame.
+    frame: Rect = Rect {}
+    /// Usable frame: menu bar and Dock removed.
+    usable: Rect = Rect {}
+    scale: f64 = 1.0
+    hz: f64 = 60.0
+}
+
+/// Facts from the platform. The window manager core turns these into `Effect`s.
+pub enum Event {
+    WindowCreated(WindowInfo)
+    WindowDestroyed(u32)
+    /// OS focus moved to this window. `0` means no managed window has focus.
+    WindowFocused(u32)
+    /// The user (not hyprmac) moved or resized a window.
+    WindowMoved { wid: u32, rect: Rect }
+    WindowResized { wid: u32, rect: Rect }
+    WindowMinimized(u32)
+    WindowDeminimized(u32)
+    AppHidden(i32)
+    AppShown(i32)
+    TitleChanged { wid: u32, title: str }
+    NativeFullscreen { wid: u32, on: bool }
+    /// A configured keybind fired. `id` is the index into `Config.binds`.
+    Hotkey { id: u32, repeat: bool }
+    MonitorsChanged(Vec<Monitor>)
+    MouseMoved { x: f64, y: f64 }
+    /// Mouse bind (`bindm`) gestures. `button`: 0 left, 1 right. `wid`: window under the cursor.
+    MouseDown { x: f64, y: f64, button: u32, mods: u32, wid: u32 }
+    MouseDrag { x: f64, y: f64, button: u32 }
+    MouseUp { x: f64, y: f64, button: u32 }
+    /// A dispatcher sent over IPC (`hyprmac dispatch ...`), already parsed.
+    Dispatch(hm.config.Dispatch)
+    /// The config was reloaded.
+    Reload(hm.config.Config)
+}
+
+/// How a `Place` should travel to its target.
+@derive(Copy, Eq, Show)
+pub enum AnimKind {
+    /// Jump there now.
+    None
+    /// A tiled or floating window changing geometry (Hyprland `windowsMove`).
+    Move
+    /// A window that just opened (Hyprland `windowsIn`).
+    Open
+    /// Workspace switch slide (Hyprland `workspaces`).
+    Workspace
+}
+
+/// Orders from the window manager core. The shell carries them out.
+pub enum Effect {
+    /// Put a window at `rect`. If `from` is set, start the animation there instead of
+    /// at the window's current rect.
+    Place { wid: u32, rect: Rect, from: Option<Rect>, anim: AnimKind }
+    /// Give a window OS focus and raise it.
+    Focus(u32)
+    Close(u32)
+    Minimize { wid: u32, on: bool }
+    Exec(str)
+    WarpCursor { x: f64, y: f64 }
+    /// Re-read the config file and send `Event.Reload`.
+    ReloadConfig
+    Quit
+}
+
+/// One window in one place. Output of layout and of the animation engine.
+@derive(Copy, Eq, Show)
+pub struct Placement {
+    wid: u32
+    rect: Rect
+}
+
+/// Read-only views of the window manager state, for IPC queries.
+pub struct WindowView {
+    wid: u32
+    pid: i32 = 0
+    app_id: str = ""
+    app_name: str = ""
+    title: str = ""
+    rect: Rect = Rect {}
+    workspace: u32 = 1
+    monitor: u32 = 0
+    floating: bool = false
+    fullscreen: bool = false
+    focused: bool = false
+}
+
+pub struct WorkspaceView {
+    id: u32
+    monitor: u32 = 0
+    windows: u64 = 0
+    active: bool = false
+    layout: str = "dwindle"
+}
+
+pub struct Snapshot {
+    windows: Vec<WindowView> = []
+    workspaces: Vec<WorkspaceView> = []
+    monitors: Vec<Monitor> = []
+    active_window: u32 = 0
+    active_workspace: u32 = 1
+}

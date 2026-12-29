@@ -1,0 +1,88 @@
+/// Tiling layouts. The public signatures here are the contract the window manager core
+/// codes against. The bodies are a placeholder (even columns) until the layout owner
+/// replaces them with real dwindle and master layouts.
+namespace hm.layout
+
+/// The tiling state of one workspace: which windows are tiled and how they split the area.
+pub struct Tree {
+    priv kind: str = "dwindle"
+    priv wins: Vec<u32> = []
+}
+
+/// `kind` is `dwindle` or `master`.
+pub fn Tree.new(kind: str) -> Tree {
+    Tree { kind: kind.clone() }
+}
+
+pub fn Tree.kind(t: Tree) -> str { t.kind.clone() }
+
+/// Switches layout, keeping the windows.
+pub fn Tree.set_kind(mut t: Tree, kind: str) {
+    t.kind = kind.clone()
+}
+
+pub fn Tree.len(t: Tree) -> u64 { t.wins.len() }
+
+pub fn Tree.contains(t: Tree, wid: u32) -> bool { t.wins.contains(wid) }
+
+/// Tiled windows in layout order.
+pub fn Tree.windows(t: Tree) -> Vec<u32> { t.wins.clone() }
+
+/// Adds `wid` next to `near` (the focused tiled window, `0` if none). `area` is the
+/// monitor's usable rect, needed to pick the split direction.
+pub fn Tree.insert(mut t: Tree, wid: u32, near: u32, area: hm.Rect, cfg: hm.config.Config) {
+    if t.wins.contains(wid) { return }
+    t.wins.push(wid)
+}
+
+pub fn Tree.remove(mut t: Tree, wid: u32) {
+    let keep: Vec<u32> = []
+    for w in t.wins {
+        if w != wid { keep.push(w) }
+    }
+    t.wins = keep
+}
+
+/// Final rects for every tiled window inside `area`, with `gaps_out` and `gaps_in` applied.
+pub fn Tree.arrange(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> Vec<hm.Placement> {
+    let out: Vec<hm.Placement> = []
+    let n = t.wins.len()
+    if n == 0 { return out }
+    let go = cfg.general.gaps_out
+    let gi = cfg.general.gaps_in
+    let inner_w = area.w - 2.0 * go
+    let cell = inner_w / n.to_f64()
+    for i in 0..n {
+        let x = area.x + go + cell * i.to_f64()
+        out.push(hm.Placement {
+            wid: t.wins[i]
+            rect: hm.Rect { x: x + gi, y: area.y + go, w: cell - 2.0 * gi, h: area.h - 2.0 * go }
+        })
+    }
+    out
+}
+
+/// The tiled window next to `wid` in direction `dir`, or `0`.
+pub fn Tree.neighbor(t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) -> u32 {
+    0
+}
+
+/// Swaps the positions of two tiled windows.
+pub fn Tree.swap(mut t: Tree, a: u32, b: u32) {}
+
+/// `movewindow`: moves `wid` one step in `dir` inside the layout.
+pub fn Tree.move_window(mut t: Tree, wid: u32, dir: hm.Dir, area: hm.Rect, cfg: hm.config.Config) {}
+
+/// `resizeactive`: grows `wid` by `dx`, `dy` points by moving its split ratios.
+pub fn Tree.resize(mut t: Tree, wid: u32, dx: f64, dy: f64, area: hm.Rect, cfg: hm.config.Config) {}
+
+/// `togglesplit` (dwindle): flips the split that holds `wid`.
+pub fn Tree.toggle_split(mut t: Tree, wid: u32) {}
+
+/// `layoutmsg`: `swapwithmaster`, `addmaster`, `removemaster`, `orientationnext`, `mfact 0.6`...
+pub fn Tree.message(mut t: Tree, wid: u32, msg: str) {}
+
+/// `cyclenext`: the window after (or before) `wid` in layout order, wrapping. `0` if empty.
+pub fn Tree.cycle(t: Tree, wid: u32, prev: bool) -> u32 {
+    0
+}

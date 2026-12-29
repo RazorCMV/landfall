@@ -1,0 +1,13 @@
+namespace hm
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { hm.platform.Shim } {
+        let t = hm.layout.Tree.new("dwindle")
+        let cfg = hm.config.Config {}
+        t.insert(1, 0, Rect { w: 100.0, h: 100.0 }, cfg)
+        let ps = t.arrange(Rect { w: 100.0, h: 100.0 }, cfg)
+        let now = hm.platform.Shim.now_ns()
+        std.sys.Stdio.eprintln("hyprmac skeleton: placements=${ps.len()} now=$now")
+    }
+    0
+}

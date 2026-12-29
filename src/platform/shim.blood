@@ -1,0 +1,111 @@
+/// Blood binding for shim/hm.h. Contract file: owned by the lead. Mirrors hm.h 1:1.
+namespace hm.platform
+
+pub const EV_NONE: i32 = 0
+pub const EV_WINDOW_CREATED: i32 = 1
+pub const EV_WINDOW_DESTROYED: i32 = 2
+pub const EV_WINDOW_FOCUSED: i32 = 3
+pub const EV_WINDOW_MOVED: i32 = 4
+pub const EV_WINDOW_RESIZED: i32 = 5
+pub const EV_WINDOW_MINIMIZED: i32 = 6
+pub const EV_WINDOW_DEMINIMIZED: i32 = 7
+pub const EV_APP_HIDDEN: i32 = 8
+pub const EV_APP_SHOWN: i32 = 9
+pub const EV_TITLE_CHANGED: i32 = 10
+pub const EV_HOTKEY: i32 = 11
+pub const EV_MONITORS_CHANGED: i32 = 12
+pub const EV_MOUSE_MOVED: i32 = 13
+pub const EV_MOUSE_DOWN: i32 = 14
+pub const EV_MOUSE_DRAG: i32 = 15
+pub const EV_MOUSE_UP: i32 = 16
+pub const EV_FRAME: i32 = 17
+pub const EV_IPC: i32 = 18
+pub const EV_QUIT: i32 = 19
+pub const EV_NATIVE_FULLSCREEN: i32 = 20
+
+@repr(C) @derive(Copy)
+pub struct RawEvent {
+    kind: i32 = 0
+    wid: u32 = 0
+    pid: i32 = 0
+    a: u32 = 0
+    b: u32 = 0
+    pad: u32 = 0
+    t_ns: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct RawWindowInfo {
+    wid: u32 = 0
+    pid: i32 = 0
+    flags: u32 = 0
+    pad: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+}
+
+@repr(C) @derive(Copy)
+pub struct RawMonitor {
+    id: u32 = 0
+    is_main: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    vx: f64 = 0.0
+    vy: f64 = 0.0
+    vw: f64 = 0.0
+    vh: f64 = 0.0
+    scale: f64 = 1.0
+    hz: f64 = 60.0
+}
+
+@repr(C) @derive(Copy)
+pub struct RawFrame {
+    wid: u32 = 0
+    pad: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+}
+
+pub extern service Shim {
+    fn init() -> i32 = "hm_init"
+    fn next_event(mut out: RawEvent, timeout_ms: i32) -> i32 = "hm_next_event"
+    fn now_ns() -> u64 = "hm_now_ns"
+    fn shutdown() = "hm_shutdown"
+
+    fn window_info(wid: u32, mut out: RawWindowInfo) -> i32 = "hm_window_info_get"
+    fn window_title(wid: u32, mut buf: [u8]) -> u64 = "hm_window_title"
+    fn window_app_id(wid: u32, mut buf: [u8]) -> u64 = "hm_window_app_id"
+    fn window_app_name(wid: u32, mut buf: [u8]) -> u64 = "hm_window_app_name"
+    fn set_frames(frames: [RawFrame]) = "hm_set_frames"
+    fn focus_window(wid: u32) = "hm_focus_window"
+    fn close_window(wid: u32) = "hm_close_window"
+    fn minimize_window(wid: u32, on: i32) = "hm_minimize_window"
+    fn monitors(mut out: [RawMonitor]) -> u64 = "hm_monitors"
+
+    fn frame_clock(on: i32) = "hm_frame_clock"
+
+    fn hotkey_register(id: u32, mods: u32, keycode: u32) -> i32 = "hm_hotkey_register"
+    fn hotkey_clear() = "hm_hotkey_clear"
+    fn mouse_mod(mods: u32) = "hm_mouse_mod"
+    fn mouse_follow(on: i32) = "hm_mouse_follow"
+    fn warp_cursor(x: f64, y: f64) = "hm_warp_cursor"
+    fn window_at(x: f64, y: f64) -> u32 = "hm_window_at"
+
+    fn border_set(x: f64, y: f64, w: f64, h: f64, width: f64, radius: f64, rgba_a: u32, rgba_b: u32, angle_deg: f64) = "hm_border_set"
+
+    fn exec(cmd: [u8]) = "hm_exec"
+    fn ipc_listen(path: [u8]) -> i32 = "hm_ipc_listen"
+    fn ipc_read(client: u32, mut buf: [u8]) -> u64 = "hm_ipc_read"
+    fn ipc_reply(client: u32, buf: [u8]) = "hm_ipc_reply"
+    fn ipc_request(path: [u8], req: [u8], mut out: [u8]) -> i64 = "hm_ipc_request"
+}

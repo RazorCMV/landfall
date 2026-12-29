@@ -1,0 +1,11 @@
+namespace hm
+
+test "rect helpers" {
+    let r = Rect { x: 10.0, y: 20.0, w: 100.0, h: 50.0 }
+    assert r.right() == 110.0 && r.bottom() == 70.0
+    assert r.contains(10.0, 20.0) && !r.contains(110.0, 20.0)
+    assert r.inset(5.0) == Rect { x: 15.0, y: 25.0, w: 90.0, h: 40.0 }
+    assert r.lerp(Rect { x: 20.0, y: 20.0, w: 100.0, h: 50.0 }, 0.5).x == 15.0
+    assert r.near(r.translate(0.2, 0.0), 0.5)
+    assert Rect { w: 10.0, h: 10.0 }.centered_in(r) == Rect { x: 55.0, y: 40.0, w: 10.0, h: 10.0 }
+}

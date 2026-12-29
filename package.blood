@@ -1,0 +1,20 @@
+Package {
+    name: "hyprmac"
+    entry: "hm.main"
+    ffi: Ffi {
+        symbols: ["hm_*"]
+        macos: Link {
+            c_sources: [
+                "shim/hm_stubs.c"
+                "shim/hm_core.c"
+                "shim/hm_window.c"
+                "shim/hm_input.c"
+                "shim/hm_border.c"
+                "shim/hm_ipc.c"
+            ]
+            include_dirs: ["shim"]
+            frameworks: ["ApplicationServices", "CoreFoundation", "CoreGraphics", "CoreVideo", "Carbon", "IOKit", "Cocoa", "QuartzCore"]
+        }
+    }
+    deps: [Dep { name: "regex", source: .Blood }]
+}

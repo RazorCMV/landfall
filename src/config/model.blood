@@ -1,0 +1,167 @@
+/// The parsed configuration. Contract file: owned by the lead.
+/// `hm.config.parse` (config owner) fills it. Everyone else only reads it.
+namespace hm.config
+
+/// Where a workspace dispatcher points.
+@derive(Copy, Eq, Show)
+pub enum WsTarget {
+    /// `workspace, 3`
+    Id(u32)
+    /// `workspace, +1` / `e+1`
+    Next
+    /// `workspace, -1` / `e-1`
+    Prev
+    /// `workspace, previous`
+    Previous
+}
+
+/// Hyprland dispatchers that hyprmac understands.
+pub enum Dispatch {
+    Exec(str)
+    KillActive
+    MoveFocus(hm.Dir)
+    /// `movewindow, l`: move the active window in a direction inside the layout.
+    MoveWindow(hm.Dir)
+    SwapWindow(hm.Dir)
+    Workspace(WsTarget)
+    MoveToWorkspace(WsTarget)
+    MoveToWorkspaceSilent(WsTarget)
+    ToggleFloating
+    /// `fullscreen, 0` covers the whole monitor, `fullscreen, 1` keeps gaps and bar (maximize).
+    Fullscreen(u32)
+    ToggleSplit
+    Pseudo
+    /// `resizeactive, 40 0`
+    ResizeActive { dx: f64, dy: f64 }
+    /// `moveactive, 40 0` (floating windows)
+    MoveActive { dx: f64, dy: f64 }
+    CenterWindow
+    /// `cyclenext` / `cyclenext, prev`
+    CycleNext { prev: bool }
+    FocusMonitor(hm.Dir)
+    MoveWindowToMonitor(hm.Dir)
+    /// `layoutmsg, swapwithmaster` and friends. Raw argument text.
+    LayoutMsg(str)
+    /// `setlayout, dwindle|master` (hyprmac extension, same as `keyword general:layout`).
+    SetLayout(str)
+    Reload
+    Exit
+}
+
+/// One `bind = MODS, key, dispatcher, args` line.
+pub struct Bind {
+    /// `hm.MOD_*` bits.
+    mods: u32 = 0
+    /// Key name as written, lowercased (`q`, `return`, `left`, `1`).
+    key: str = ""
+    /// macOS virtual keycode for `key`.
+    keycode: u32 = 0
+    dispatch: Dispatch
+    /// `binde`: fires again while held.
+    repeat: bool = false
+}
+
+/// One `bindm = MODS, mouse:272, movewindow` line.
+@derive(Copy, Eq, Show)
+pub struct MouseBind {
+    mods: u32 = 0
+    /// 0 left (`mouse:272`), 1 right (`mouse:273`).
+    button: u32 = 0
+    /// true resizes, false moves.
+    resize: bool = false
+}
+
+pub struct General {
+    gaps_in: f64 = 5.0
+    gaps_out: f64 = 20.0
+    border_size: f64 = 2.0
+    /// 0xRRGGBBAA. A gradient runs from `a` to `b`.
+    col_active_a: u32 = 0x33ccffee
+    col_active_b: u32 = 0x00ff99ee
+    col_active_angle: f64 = 45.0
+    col_inactive: u32 = 0x595959aa
+    /// `dwindle` or `master`.
+    layout: str = "dwindle"
+    resize_on_border: bool = false
+}
+
+@derive(Copy)
+pub struct Decoration {
+    rounding: f64 = 10.0
+}
+
+@derive(Copy)
+pub struct Dwindle {
+    preserve_split: bool = true
+    /// 0 follows the mouse / wider side, 1 always left or top, 2 always right or bottom.
+    force_split: u32 = 0
+    default_split_ratio: f64 = 1.0
+    pseudotile: bool = true
+}
+
+pub struct Master {
+    mfact: f64 = 0.55
+    /// `master` or `slave`: where a new window goes.
+    new_status: str = "slave"
+    /// `left`, `right`, `top`, `bottom`, `center`.
+    orientation: str = "left"
+}
+
+@derive(Copy)
+pub struct Input {
+    /// 0 off, 1 focus follows the mouse.
+    follow_mouse: u32 = 1
+}
+
+/// `bezier = name, x1, y1, x2, y2`
+pub struct Bezier {
+    name: str
+    x1: f64 = 0.0
+    y1: f64 = 0.0
+    x2: f64 = 1.0
+    y2: f64 = 1.0
+}
+
+/// `animation = name, on, speed, curve, style`
+pub struct AnimRule {
+    /// `global`, `windows`, `windowsIn`, `windowsOut`, `windowsMove`, `workspaces`, `border`...
+    name: str
+    enabled: bool = true
+    /// Hyprland speed unit: deciseconds. 7 means 700 ms.
+    speed: f64 = 7.0
+    curve: str = "default"
+    /// `slide`, `popin 80%`, `slidevert`, `fade`... Raw text.
+    style: str = ""
+}
+
+pub struct Animations {
+    enabled: bool = true
+    beziers: Vec<Bezier> = []
+    rules: Vec<AnimRule> = []
+}
+
+/// `windowrule = float, class:^(com.apple.finder)$` and `windowrulev2` forms.
+pub struct WindowRule {
+    /// `float`, `tile`, `workspace 3`, `size 800 600`, `move 100 100`, `center`,
+    /// `fullscreen`, `pseudo`, `unmanaged` (hyprmac extension: leave the window alone).
+    action: str
+    /// Regex on the bundle id or app name (Hyprland `class`). Empty matches anything.
+    class: str = ""
+    /// Regex on the window title. Empty matches anything.
+    title: str = ""
+}
+
+pub struct Config {
+    general: General = General {}
+    decoration: Decoration = Decoration {}
+    dwindle: Dwindle = Dwindle {}
+    master: Master = Master {}
+    input: Input = Input {}
+    animations: Animations = Animations {}
+    binds: Vec<Bind> = []
+    mouse_binds: Vec<MouseBind> = []
+    rules: Vec<WindowRule> = []
+    exec_once: Vec<str> = []
+    /// Number of workspaces created at start.
+    workspaces: u32 = 10
+}
