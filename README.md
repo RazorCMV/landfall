@@ -2,7 +2,7 @@
 
 hyprmac is a Hyprland-style dynamic tiling window manager for macOS. It is written in Blood with a thin C shim.
 
-In use, new windows tile themselves in a dwindle or master layout. You move focus, windows and workspaces with the keyboard or the mouse. Every visible window has a border. The focused one has a gradient.
+In use, new windows tile themselves in a dwindle, master or scrolling layout. You move focus, windows and workspaces with the keyboard or the mouse. Every visible window has a border. The focused one has a gradient.
 
 ## Speed
 
@@ -74,6 +74,9 @@ The main modifier is Option. Command is left for app shortcuts. A bound key no l
 | Option+right drag | Resize window |
 | Option+S | Show or hide the `magic` scratchpad |
 | Option+Shift+S | Move window to the `magic` scratchpad |
+| Option+period | Scrolling layout: scroll one column |
+| Option+comma | Scrolling layout: swap the column with the one on its left |
+| Option+R | Scrolling layout: next preset column width |
 | Option+Shift+R | Reload the config |
 | Option+Shift+E | Exit hyprmac |
 
@@ -86,6 +89,17 @@ System Settings and Calculator float by default.
 - A tiled window that resizes itself, for example with the zoom button, is put back on its tile. If the app insists on its size, hyprmac leaves it.
 - A special workspace is a scratchpad that opens on top of the current workspace.
 - On an empty workspace no window has the keyboard.
+
+## Scrolling layout
+
+`layout = scrolling` puts windows in columns on an endless horizontal strip, like Hyprland's scrolling layout. The screen shows a part of the strip, and the strip scrolls so the focused column is in view. Switch at run time with `hyprmac dispatch setlayout scrolling`.
+
+- A new window gets its own column after the focused one. A single column fills the screen.
+- The `scrolling { }` section takes Hyprland's options: `column_width`, `fullscreen_on_one_column`, `focus_fit_method`, `follow_focus`, `follow_min_visible`, `explicit_column_widths`, `wrap_focus`, `wrap_swapcol` and `direction`.
+- `layoutmsg` takes Hyprland's messages: `move`, `colresize`, `fit`, `fit_into_view`, `center`, `focus`, `promote`, `expel`, `consume`, `consume_or_expel`, `swapcol` and `inhibit_scroll`.
+- The window rule `scrolling_width 0.5` sets the starting column width of a window.
+- A column that is partly in view is cut off by the screen edge. A column that is fully out of view is parked in a bottom corner on its side, because macOS does not allow a window fully off-screen.
+- `direction = up` and `down` act as `right`. A fullscreen window leaves fullscreen when focus moves away. Pseudotiling is ignored in this layout.
 
 ## Configuration
 
@@ -102,7 +116,7 @@ general {
     border_size = 2
     col.active_border = rgba(33ccffee) rgba(00ff99ee) 45deg
     col.inactive_border = rgba(595959aa)
-    layout = dwindle        # or master
+    layout = dwindle        # or master, or scrolling
 }
 
 input {
