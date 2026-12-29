@@ -1,9 +1,11 @@
 namespace hm.platform
 
 test "only filter matches app id or name, ignoring case" {
-    assert only_matches("", "com.apple.Terminal", "Terminal")
-    assert only_matches("terminal", "com.apple.Terminal", "Terminal")
-    assert only_matches("x, com.apple.terminal", "com.apple.Terminal", "Terminal")
-    assert !only_matches("hmtestwin", "com.apple.Terminal", "Terminal")
-    assert only_matches("hmtestwin", "", "hmtestwin")
+    assert only_matches("", "com.apple.Terminal", "Terminal", 7)
+    assert only_matches("terminal", "com.apple.Terminal", "Terminal", 7)
+    assert only_matches("x, com.apple.terminal", "com.apple.Terminal", "Terminal", 7)
+    assert !only_matches("hmtestwin", "com.apple.Terminal", "Terminal", 7)
+    assert only_matches("hmtestwin", "", "hmtestwin", 7)
+    assert only_matches("pid:7", "com.apple.Terminal", "Terminal", 7)
+    assert !only_matches("pid:70", "com.apple.Terminal", "Terminal", 7)
 }
