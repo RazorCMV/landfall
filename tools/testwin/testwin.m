@@ -5,7 +5,8 @@
 //   --min-size WxH   refuse to get smaller than this, like apps with a fixed minimum
 //   --slow MS   block the main thread for MS on every resize, like a slow app
 // SIGUSR1 opens one more window. SIGUSR2 closes the newest one. SIGTERM quits.
-// Stdout, one line per event: "open WID TITLE", "close WID", "key WID", "unkey WID".
+// Stdout, one line per event: "open WID TITLE", "close WID", "key WID", "unkey WID",
+// "keydown CODE REPEAT", "mousedown BUTTON".
 #import <AppKit/AppKit.h>
 
 static int next_number = 1;
@@ -99,6 +100,15 @@ int main(int argc, char **argv) {
         // exit() instead of terminate: a test process must never be held open.
         on_signal(SIGTERM, ^{ exit(0); });
         on_signal(SIGINT, ^{ exit(0); });
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown handler:^NSEvent *(NSEvent *e) {
+            if (e.type != NSEventTypeKeyDown) {
+                printf("mousedown %ld\n", (long)e.buttonNumber);
+                return e;
+            }
+            printf("keydown %d %d\n", e.keyCode, e.isARepeat);
+            // Swallowed here, or AppKit beeps about a key that nobody handles.
+            return nil;
+        }];
         dispatch_async(dispatch_get_main_queue(), ^{
             [app activateIgnoringOtherApps:YES];
             for (int i = 0; i < count; i++) open_window();

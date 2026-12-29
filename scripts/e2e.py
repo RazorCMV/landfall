@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINPOS = str(ROOT / "build/tools/winpos")
-DRAG = str(ROOT / "build/tools/hmdrag")
+INPUT = str(ROOT / "build/tools/hminput")
 TESTWIN = str(ROOT / "build/tools/hmtestwin")
 HYPRMAC = os.environ["HYPRMAC_BIN"]
 WORK = Path(sys.argv[1])
@@ -54,7 +54,7 @@ dwindle {{
     force_split = 2
 }}
 input {{
-    follow_mouse = 0
+    follow_mouse = {follow}
 }}
 animations {{
     enabled = {anim}
@@ -167,7 +167,7 @@ own_clicks = 0
 
 
 def clicks():
-    """Left mouse presses in this login session so far, minus the ones hmdrag made."""
+    """Left mouse presses in this login session so far, minus the ones hminput made."""
     return quartz.CGEventSourceCounterForEventType(0, 1) - own_clicks
 
 
@@ -290,8 +290,9 @@ class App:
 class Session:
     """A daemon with its own config and socket, plus test windows."""
 
-    def __init__(self, windows, anim=False, live=True):
+    def __init__(self, windows, anim=False, live=True, extra="", follow=0, anim_ms=ANIM_MS):
         self.windows, self.anim, self.live = windows, anim, live
+        self.extra, self.follow, self.anim_ms = extra, follow, anim_ms
         self.apps = []
 
     def __enter__(self):
@@ -310,7 +311,7 @@ class Session:
     def start_daemon(self):
         conf = WORK / "test.conf"
         conf.write_text(CONFIG.format(gi=GAPS_IN, go=GAPS_OUT, b=BORDER, anim="true" if self.anim else "false",
-                                      live="true" if self.live else "false", ds=ANIM_MS / 100))
+                                      live="true" if self.live else "false", ds=self.anim_ms / 100, follow=self.follow) + self.extra)
         self.sock = WORK / "hyprmac.sock"
         # Its own TMPDIR gives this daemon its own socket.
         self.env = dict(os.environ, TMPDIR=str(WORK), HYPRMAC_CONFIG=str(conf), HYPRMAC_ONLY="hmtestwin")
@@ -1034,16 +1035,24 @@ def borders():
             left = [w for w in bounds([s.daemon.pid]) if w["onscreen"]]
             need(not left, f"{len(left)} overlay windows are left")
 
-def drag(s, wid, start, end, during):
-    """Drags with the real mouse. Returns the watch and the marks, once the button is up."""
-    pid = next(w["pid"] for w in s.raw() if w["wid"] == wid)
+def hminput(*args):
+    """Runs hminput and returns the times it printed."""
+    p = subprocess.run([INPUT, *(f"{v:.0f}" if isinstance(v, float) else str(v) for v in args)], capture_output=True, text=True, timeout=10)
+    need(p.returncode == 0, f"hminput {args[0]} exit {p.returncode}: {p.stderr.strip()}")
+    return {k: float(v) for k, v in (line.split() for line in p.stdout.splitlines())}
+
+
+def owner(s, wid):
+    return next(w["pid"] for w in s.raw() if w["wid"] == wid)
+
+
+def drag(s, wid, start, end, during, *options):
+    """Drags with the real mouse. Returns the steps and the place just before the button went up."""
+    global own_clicks
     with Watch(s) as w:
-        p = subprocess.run([DRAG, str(pid), *(f"{v:.0f}" for v in (*start, *end))], capture_output=True, text=True, timeout=10)
-        global own_clicks
-        own_clicks += p.returncode == 0
-        need(p.returncode == 0, f"hmdrag exit {p.returncode}: {p.stderr.strip()}")
+        marks = hminput("drag", owner(s, wid), *map(float, (*start, *end)), *options)
+        own_clicks += "--right" not in options
         time.sleep(0.4)
-    marks = {k: int(v) for k, v in (line.split() for line in p.stdout.splitlines())}
     steps = w.between(wid, marks["down"], marks["up"])
     need(steps, f"the window did not {during} with the mouse")
     return steps, w.before(wid, marks["held"] + 100_000_000)
@@ -1152,7 +1161,8 @@ def nativedrag():
             left = min(home, key=lambda w: home[w][0])
             s.focus(left)
             # hyprmac remembers a refused rect for 3 s, so a quick second zoom is its own case.
-            for when, pause in (("once", 0), ("again within 3 s", 0), ("again after 3 s", 3.5)):
+            # It goes last: a window left zoomed would unzoom, not zoom, on the next double-click.
+            for when, pause in (("once", 0), ("again after 3 s", 3.5), ("again within 3 s", 0)):
                 with case(f"zoom: a title bar double-click {when} leaves the layout unchanged, animations {'on' if anim else 'off'}") as c:
                     time.sleep(pause)
                     moves = zoom(s, left, home[left])
@@ -1165,18 +1175,172 @@ def nativedrag():
 def zoom(s, wid, r):
     """Double-clicks the title bar and returns how often the window changed after it."""
     global own_clicks
-    pid = next(w["pid"] for w in s.raw() if w["wid"] == wid)
-    x, y = f"{r[0] + r[2] / 2:.0f}", f"{r[1] + 14:.0f}"
     with Watch(s) as w:
         start = now_ns()
-        p = subprocess.run([DRAG, str(pid), x, y, x, y, "--double", "1"], capture_output=True, text=True, timeout=10)
-        need(p.returncode == 0, f"hmdrag exit {p.returncode}: {p.stderr.strip()}")
+        hminput("double", owner(s, wid), r[0] + r[2] / 2, r[1] + 14.0)
         own_clicks += 2
         time.sleep(1.2)
     return len(w.between(wid, start, now_ns()))
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, latency, smoothness, moveonly, slowapp]
+RARE = "CTRL ALT SHIFT SUPER"
+RARE_BITS = 15
+F13, F16, F17, F18, F19 = 105, 106, 64, 79, 80
+
+
+def press(s, code, repeat=0, mods=RARE_BITS):
+    """Presses a key while a test window has the keyboard. Returns when it was pressed."""
+    need(s.key(), "no test window has the keyboard, so no key was sent")
+    return hminput("key", owner(s, s.key()), code, "--mods", mods, "--repeat", repeat)["down"]
+
+
+def typed(s, code):
+    return sum(line[:2] == ["keydown", str(code)] for a in s.apps for line in a.lines())
+
+
+def hotkeys():
+    """Binds through the real keyboard path."""
+    binds = f"bind = {RARE}, f19, swapwindow, l\nbind = {RARE}, f18, swapwindow, r\nbinde = {RARE}, f17, resizeactive, 10 0\nbind = {RARE}, f16, workspace, 1\n"
+    for anim in (False, True):
+        mode = "animations on" if anim else "animations off"
+        with Session(2, anim=anim, extra=binds, anim_ms=100) as s:
+            home = s.real()
+            me = s.active()
+            left = home[me][0] < FULL[2] / 3
+            if not anim:
+                with case("hotkey: a bound key runs its dispatcher and is swallowed"):
+                    press(s, F18 if left else F19)
+                    after = s.settle()
+                    press(s, F19 if left else F18)
+                    need(far(after[me], home[me]) > TOL, "the windows did not swap")
+                    need_same(s.settle(), home, "after swapping back")
+                    need(typed(s, F18) + typed(s, F19) == 0, "the focused window received the key too")
+                with case("hotkey: an unbound key reaches the window"):
+                    press(s, F13)
+                    press(s, F19, mods=0)
+                    time.sleep(0.1)
+                    need(typed(s, F13) == 1, f"F13 with all modifiers arrived {typed(s, F13)} times")
+                    need(typed(s, F19) == 1, f"F19 without modifiers arrived {typed(s, F19)} times")
+                with case("hotkey: binde repeats while the key is held") as c:
+                    before = s.real()[me][2]
+                    press(s, F17, repeat=9)
+                    grew = abs(s.settle()[me][2] - before)
+                    c.note = f"1 press and 9 repeats changed the width by {grew:g} pt"
+                    need(abs(grew - 100) <= TOL, c.note)
+                with case("hotkey: bind does not repeat while the key is held"):
+                    before = s.real()
+                    press(s, F18 if left else F19, repeat=9)
+                    once = s.settle()
+                    need(far(once[me], before[me]) > TOL, "the windows did not swap")
+                    press(s, F19 if left else F18)
+                    need_same(s.settle(), before, "after swapping back")
+            with case(f"hotkey: key press shows within {MAX_LATENCY_FRAMES:g} frames, {mode} (median of 30)"):
+                pressed = []
+                right = s.real()[me][0] > FULL[2] / 3
+                with Watch(s) as w:
+                    for i in range(30):
+                        pressed.append(press(s, F19 if right == (i % 2 == 0) else F18))
+                        time.sleep((0.2 if anim else 0.08) + random.random() * 0.02)
+                lags = []
+                for t, end in zip(pressed, pressed[1:] + [pressed[-1] + 10**9]):
+                    seen = [w.between(wid, t, end) for wid in s.wids()]
+                    if any(seen):
+                        lags.append((min(x[0][0] for x in seen if x) - t) / 1e6)
+                need(lags, "no key press moved a window")
+                number(f"key press to first real change, {mode}", f"median {statistics.median(lags):.1f} ms, worst {max(lags):.1f} ms, {len(lags)} runs")
+                need(len(lags) == 30, f"{30 - len(lags)} of 30 presses changed nothing")
+                need(statistics.median(lags) <= MAX_LATENCY_FRAMES * FRAME_MS, f"median {statistics.median(lags):.1f} ms")
+
+
+def mousebinds():
+    """bindm gestures and focus that follows the mouse."""
+    held = ("--mods", RARE_BITS)
+    binds = f"bindm = {RARE}, mouse:272, movewindow\nbindm = {RARE}, mouse:273, resizewindow\n"
+    middle = lambda r: (r[0] + r[2] / 2, r[1] + r[3] / 2)
+    clicked_through = lambda s: sum(line[0] == "mousedown" for a in s.apps for line in a.lines())
+    with Session(2, extra=binds) as s:
+        home = s.real()
+        left, right = sorted(home, key=lambda w: home[w][0])
+        s.focus(left)
+        with case("bindm: modifier + left drag swaps a tiled window on release"):
+            hminput("drag", owner(s, left), *map(float, (*middle(home[left]), *middle(home[right]))), *held)
+            need_same(s.settle(), {left: home[right], right: home[left]}, "after the drop")
+            need(clicked_through(s) == 0, "the window received the click too")
+        with case("bindm: modifier + right drag resizes the tile") as c:
+            before = s.real()
+            r = before[left]
+            # Right half of the screen, left part of the window: this drags the split between the tiles.
+            start = (r[0] + r[2] / 4, r[1] + r[3] / 2)
+            steps, _ = drag(s, left, start, (start[0] - 120, start[1]), "resize", "--right", 1, *held)
+            after = s.settle()
+            c.note = f"width {r[2]:g} -> {after[left][2]:g}, {len(steps)} steps"
+            need(abs(after[left][2] - r[2] - 120) <= 12, c.note)
+            need_tiled(after)
+        with case("bindm: modifier + left drag moves a floating window live") as c:
+            s.do("togglefloating")
+            me = s.active()
+            r = s.real()[me]
+            start = middle(r)
+            steps, at = drag(s, me, start, (start[0] - 200, start[1] + 100), "move", *held)
+            c.note = f"{len(steps)} positions"
+            need(len(steps) >= 10, f"only {len(steps)} positions during the drag")
+            need(far(at, (r[0] - 200, r[1] + 100, r[2], r[3])) <= 12, f"with the button down it is at {fmt(at)}, it started at {fmt(r)}")
+            need(far(s.settle()[me], at) <= TOL, f"after release it is at {fmt(s.real()[me])}, not {fmt(at)}")
+        with case("bindm: letting go of the modifier halfway leaves nothing stuck"):
+            r = s.real()[me]
+            start = middle(r)
+            drag(s, me, start, (start[0] + 160, start[1]), "move", "--drop-mods", 1, *held)
+            rest = s.settle()[me]
+            hminput("move", rest[0] + rest[2] / 2 + 80.0, rest[1] + rest[3] / 2)
+            need(far(s.settle()[me], rest) <= TOL, "the window still follows the cursor after the drag")
+            seen = clicked_through(s)
+            title = (rest[0] + rest[2] / 2, rest[1] + 14)
+            _, at = drag(s, me, title, (title[0] - 100, title[1]), "move")
+            need(abs(at[0] - rest[0] + 100) <= 30, f"a plain title bar drag moved it by {at[0] - rest[0]:g}, expected -100")
+            need(clicked_through(s) == seen + 1, "a plain click no longer reaches the window")
+    with Session(2, follow=1) as s:
+        home = s.real()
+        left, right = sorted(home, key=lambda w: home[w][0])
+        back = subprocess.check_output([INPUT, "cursor"], text=True).split()
+        try:
+            with case("follow_mouse: the window under the cursor gets the keyboard"):
+                for wid in (right, left, right):
+                    hminput("move", *map(float, middle(home[wid])))
+                    s.settle()
+                    need(s.active() == wid == s.key(), f"active {s.active()}, keyboard in {s.key()}, the cursor is over {wid}")
+            with case("follow_mouse: movefocus takes the cursor along, and it still moves"):
+                s.do("movefocus", "l")
+                need(s.active() == left == s.key(), f"active {s.active()}, keyboard in {s.key()}, expected {left}")
+                x, y = map(float, subprocess.check_output([INPUT, "cursor"], text=True).split())
+                r = home[left]
+                need(r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3], f"the cursor is at {x:g},{y:g}, outside {fmt(r)}")
+                hminput("move", *map(float, middle(home[right])))
+                x2 = float(subprocess.check_output([INPUT, "cursor"], text=True).split()[0])
+                need(abs(x2 - middle(home[right])[0]) <= TOL, f"the cursor is stuck at {x2:g}")
+                s.settle()
+                need(s.active() == right, "moving the cursor right after the warp did not change focus")
+        finally:
+            hminput("move", *map(float, back))
+
+
+def idle():
+    with Session(3, anim=True) as s:
+        s.do("swapwindow", "l")
+        time.sleep(1)
+        with case("idle: no CPU over 10 s") as c:
+            def used():
+                out = subprocess.check_output(["ps", "-o", "cputime=,rss=", "-p", str(s.daemon.pid)], text=True).split()
+                minutes, seconds = out[0].split(":")
+                return int(minutes) * 60 + float(seconds), int(out[1]) / 1024
+            cpu, _ = used()
+            time.sleep(10)
+            later, memory = used()
+            c.note = f"{(later - cpu) * 10:.1f}% CPU, {memory:.0f} MB resident"
+            number("daemon at rest", c.note)
+            need(later - cpu < 0.02, c.note)
+
+
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, latency, smoothness, moveonly, slowapp, idle]
 
 
 def main():
