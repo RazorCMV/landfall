@@ -33,28 +33,43 @@ priv fn spills(st: State, r: hm.Rect, mon: u64) -> bool {
 
 /// On-screen rect of every window of a workspace, as if it were visible.
 priv fn home_rects(st: State, ws: u32) -> Vec<hm.Placement> {
-    let s = space_index(ws)
+    let s = space_index(st, ws)
     let mon = st.mons[mon_of(st, ws)].info
-    let out = st.spaces[s].tree.arrange(mon.usable, st.cfg)
+    let area = area_of(st, ws)
+    let out = st.spaces[s].tree.arrange(area, st.cfg)
     for i in 0..out.len() {
         let .Some(w) = win_index(st, out[i].wid) else { continue }
-        if st.wins[w].pseudo {
-            let tile = out[i].rect
-            let size = hm.Rect { w: min2(st.wins[w].float_rect.w, tile.w), h: min2(st.wins[w].float_rect.h, tile.h) }
-            out[i] = hm.Placement { wid: out[i].wid, rect: size.centered_in(tile) }
-        }
+        if is_pseudo(st, w) { out[i].rect = pseudo_rect(st.wins[w].float_rect, out[i].rect) }
     }
     for wid in st.spaces[s].order {
         let .Some(w) = win_index(st, wid) else { continue }
         if st.wins[w].floating { out.push(hm.Placement { wid, rect: st.wins[w].float_rect }) }
     }
     if st.spaces[s].fs != 0 {
-        let full = if st.spaces[s].fs_mode == 0 { mon.frame } else { mon.usable.inset(st.cfg.general.gaps_out) }
+        let full = if st.spaces[s].fs_mode == 0 { mon.frame } else { area.inset(st.cfg.general.gaps_out) }
         for i in 0..out.len() {
             if out[i].wid == st.spaces[s].fs { out[i] = hm.Placement { wid: out[i].wid, rect: full } }
         }
     }
     out
+}
+
+priv fn is_pseudo(st: State, w: u64) -> bool {
+    st.wins[w].pseudo && !st.wins[w].floating && st.cfg.dwindle.pseudotile
+}
+
+/// A pseudotiled window: its own size, centered in its tile and never larger. Without a
+/// usable size of its own it fills the tile.
+priv fn pseudo_rect(own: hm.Rect, tile: hm.Rect) -> hm.Rect {
+    let w = if own.w < MIN_SIZE { tile.w } else { min2(own.w, tile.w) }
+    let h = if own.h < MIN_SIZE { tile.h } else { min2(own.h, tile.h) }
+    hm.Rect { w, h }.centered_in(tile)
+}
+
+/// Gives a pseudotiled window another size of its own. `home_rects` keeps it inside its tile.
+priv fn set_pseudo_size(mut st: State, w: u64, width: f64, height: f64) {
+    st.wins[w].float_rect.w = max2(MIN_SIZE, width)
+    st.wins[w].float_rect.h = max2(MIN_SIZE, height)
 }
 
 /// Sends every window of a workspace to where it belongs.
@@ -77,8 +92,8 @@ priv fn relayout_all(mut st: State, anim: hm.AnimKind, mut out: Vec<hm.Effect>) 
 priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
     let ws = st.wins[w].ws
     let mon = mon_of(st, ws)
-    let visible = st.mons[mon].ws == ws
-    let right = st.spaces[space_index(ws)].park_right
+    let visible = is_visible(st, ws)
+    let right = st.spaces[space_index(st, ws)].park_right
     let goal = if visible { home } else { park(st, home, mon, right) }
     let was_shown = st.wins[w].shown
     let fresh = st.wins[w].fresh

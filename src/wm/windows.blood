@@ -14,13 +14,18 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
         && info.flags & hm.WIN_DIALOG == 0
     let floating = wish.floating ?? !tileable
     let under = mon_at(st, info.rect.center_x(), info.rect.center_y())
-    let ws = active_space(st)
-    if wish.ws != 0 && wish.ws <= MAX_SPACES {
+    let here = open_space(st, st.active_mon)
+    let ws = here
+    let special: u32 = if wish.special.is_empty() { 0 } else { special_space(mut st, wish.special) }
+    if special != 0 {
+        ws = special
+        claim(mut st, ws)
+    } else if wish.ws != 0 && wish.ws <= MAX_SPACES {
         ws = wish.ws
         claim(mut st, ws)
     } else {
         // A floating window stays on the monitor where its app opened it.
-        if floating && under is .Some(m) { ws = st.mons[m].ws }
+        if floating && under is .Some(m) { ws = open_space(st, m) }
     }
     let mon = st.mons[mon_of(st, ws)].info
     let on_screen = mon.frame.contains(info.rect.center_x(), info.rect.center_y())
@@ -41,12 +46,12 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
     let w = st.wins.len() - 1
     if !present(st.wins[w]) { return }
     attach(mut st, w, !wish.silent)
-    let s = space_index(ws)
+    let s = space_index(st, ws)
     if wish.fullscreen {
         st.spaces[s].fs = info.wid
         st.spaces[s].fs_mode = 0
     }
-    if wish.silent && ws != active_space(st) {
+    if wish.silent && ws != here {
         relayout(mut st, ws, .Move, mut out)
         return
     }
@@ -58,6 +63,7 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
 
 priv fn destroyed(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
     drop_value(mut st.unmanaged, wid)
+    drop_value(mut st.history, wid)
     if st.os_focus == wid { st.os_focus = 0 }
     let .Some(w) = win_index(st, wid) else { return }
     let ws = st.wins[w].ws
@@ -92,6 +98,11 @@ priv fn set_absent(mut st: State, w: u64, why: Absence, on: bool, mut out: Vec<h
     if was {
         detach(mut st, w)
         relayout(mut st, ws, .Move, mut out)
+        if why is .NativeFs && st.focused == wid && top_window(st, front_space(st, mon_of(st, ws))) == 0 {
+            // It still has the keyboard, on a macOS space of its own.
+            st.focused = 0
+            return
+        }
         refocus_after(mut st, wid, ws, mut out)
         return
     }
@@ -148,7 +159,7 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
     if !present(st.wins[w]) || !is_visible(st, ws) || st.drag.wid == wid { return }
     let old = st.wins[w].target
     if r.near(old, 1.0) { return }
-    let covering = st.spaces[space_index(ws)].fs == wid
+    let covering = st.spaces[space_index(st, ws)].fs == wid
     if st.wins[w].floating && !covering {
         st.wins[w].float_rect = r
         st.wins[w].target = r
@@ -162,8 +173,12 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
         let dw = r.w - old.w
         let dh = r.h - old.h
         if resized && (hm.absf(dw) > 1.0 || hm.absf(dh) > 1.0) {
-            let area = st.mons[mon_of(st, ws)].info.usable
-            st.spaces[space_index(ws)].tree.resize(wid, dw, dh, area, st.cfg)
+            if is_pseudo(st, w) {
+                set_pseudo_size(mut st, w, r.w, r.h)
+            } else {
+                let area = area_of(st, ws)
+                st.spaces[space_index(st, ws)].tree.resize(wid, dw, dh, area, st.cfg)
+            }
         } else {
             if drop_tiled(mut st, w, r.center_x(), r.center_y(), mut out) { return }
         }
@@ -185,8 +200,8 @@ priv fn is_repeat(mut st: State, w: u64, r: hm.Rect) -> bool {
 priv fn rehome_float(mut st: State, w: u64) {
     let r = st.wins[w].float_rect
     let .Some(m) = mon_at(st, r.center_x(), r.center_y()) else { return }
-    let ws = st.mons[m].ws
-    if ws == st.wins[w].ws { return }
+    if m == mon_of(st, st.wins[w].ws) { return }
+    let ws = front_space(st, m)
     set_space(mut st, w, ws)
     if st.focused == st.wins[w].wid { st.active_mon = m }
 }
@@ -197,14 +212,14 @@ priv fn drop_tiled(mut st: State, w: u64, x: f64, y: f64, mut out: Vec<hm.Effect
     let wid = st.wins[w].wid
     let ws = st.wins[w].ws
     let .Some(m) = mon_at(st, x, y) else { return false }
-    let there = st.mons[m].ws
-    if there != ws {
+    if m != mon_of(st, ws) {
+        let there = front_space(st, m)
         send_to(mut st, w, there, true, mut out)
         return true
     }
     let other = tiled_at(st, ws, x, y, wid)
     if other == 0 { return false }
-    st.spaces[space_index(ws)].tree.swap(wid, other)
+    st.spaces[space_index(st, ws)].tree.swap(wid, other)
     relayout(mut st, ws, .Move, mut out)
     true
 }

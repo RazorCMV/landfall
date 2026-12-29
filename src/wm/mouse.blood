@@ -24,7 +24,7 @@ priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u
         if b.button == button && b.mods == mods { bind = .Some(b.resize) }
     }
     let .Some(resize) = bind else { return }
-    let hit = if rect(st, wid).is_some() { wid } else { window_at(st, x, y) }
+    let hit = if in_front(st, wid) { wid } else { window_at(st, x, y) }
     let .Some(w) = win_index(st, hit) else { return }
     focus_window(mut st, w, false, mut out)
     st.hover = hit
@@ -41,6 +41,13 @@ priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u
     }
 }
 
+/// On screen, and not below a special workspace.
+priv fn in_front(st: State, wid: u32) -> bool {
+    let .Some(w) = win_index(st, wid) else { return false }
+    let ws = st.wins[w].ws
+    present(st.wins[w]) && ws == front_space(st, mon_of(st, ws))
+}
+
 priv fn mouse_drag(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.Effect>) {
     st.mouse_x = x
     st.mouse_y = y
@@ -48,7 +55,7 @@ priv fn mouse_drag(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.E
     if d.wid == 0 || d.button != button { return }
     let .Some(w) = win_index(st, d.wid) else { return }
     let ws = st.wins[w].ws
-    let s = space_index(ws)
+    let s = space_index(st, ws)
     if st.spaces[s].fs == d.wid { return }
     let dx = x - d.x0
     let dy = y - d.y0
@@ -60,11 +67,19 @@ priv fn mouse_drag(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.E
     }
     // A tiled window that is being moved stays in its tile until the button is released.
     if !d.resize { return }
+    if is_pseudo(st, w) {
+        // The window stays centered, so both sides move with the cursor.
+        let grow_w = if d.right { dx } else { 0.0 - dx }
+        let grow_h = if d.bottom { dy } else { 0.0 - dy }
+        set_pseudo_size(mut st, w, d.start.w + 2.0 * grow_w, d.start.h + 2.0 * grow_h)
+        relayout(mut st, ws, .None, mut out)
+        return
+    }
     // Aim for the size under the cursor, not for the last step. A split that hit its limit
     // stays in step with the cursor on the way back.
     let grow_w = d.start.w + (if d.right { dx } else { 0.0 - dx }) - st.wins[w].target.w
     let grow_h = d.start.h + (if d.bottom { dy } else { 0.0 - dy }) - st.wins[w].target.h
-    let area = st.mons[mon_of(st, ws)].info.usable
+    let area = area_of(st, ws)
     st.spaces[s].tree.resize(d.wid, grow_w, grow_h, area, st.cfg)
     relayout(mut st, ws, .None, mut out)
 }
@@ -75,7 +90,7 @@ priv fn mouse_up(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.Eff
     mouse_drag(mut st, x, y, button, mut out)
     st.drag = Drag {}
     let .Some(w) = win_index(st, d.wid) else { return }
-    if d.resize || st.spaces[space_index(st.wins[w].ws)].fs == d.wid { return }
+    if d.resize || st.spaces[space_index(st, st.wins[w].ws)].fs == d.wid { return }
     if st.wins[w].floating {
         rehome_float(mut st, w)
     } else {

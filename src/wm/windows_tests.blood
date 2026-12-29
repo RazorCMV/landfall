@@ -26,7 +26,7 @@ test "destroying a window gives its space and focus back" {
     assert orders(out) == "focus 1;"
     let _ = step(mut st, .WindowDestroyed(2), 0)
     assert at(st, 1) == alone && active(st) == 1
-    assert orders(step(mut st, .WindowDestroyed(1), 0)) == ""
+    assert orders(step(mut st, .WindowDestroyed(1), 0)) == "focus 0;"
     assert active(st) == 0 && snapshot(st).windows.len() == 0
     assert !border_visible(st)
     assert_sound(st)

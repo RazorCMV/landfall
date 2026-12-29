@@ -15,6 +15,15 @@ pub enum WsTarget {
     Previous
 }
 
+/// Which window `focuswindow` looks for.
+pub enum WindowMatch {
+    /// Regex on the bundle id or app name.
+    Class(str)
+    Title(str)
+    /// Window id, the `address` that `hyprmac clients` prints.
+    Address(u32)
+}
+
 /// Hyprland dispatchers that hyprmac understands.
 pub enum Dispatch {
     Exec(str)
@@ -26,6 +35,13 @@ pub enum Dispatch {
     Workspace(WsTarget)
     MoveToWorkspace(WsTarget)
     MoveToWorkspaceSilent(WsTarget)
+    /// `togglespecialworkspace, name`. No name means `special`.
+    ToggleSpecial(str)
+    /// `movetoworkspace, special:name` and `movetoworkspacesilent, special:name`
+    MoveToSpecial { name: str, silent: bool }
+    FocusWindow(WindowMatch)
+    /// `focuscurrentorlast`, and `focusurgentorlast`: macOS has no urgent windows.
+    FocusLast
     ToggleFloating
     /// `fullscreen, 0` covers the whole monitor, `fullscreen, 1` keeps gaps and bar (maximize).
     Fullscreen(u32)
@@ -97,6 +113,8 @@ pub struct Dwindle {
     force_split: u32 = 0
     default_split_ratio: f64 = 1.0
     pseudotile: bool = true
+    /// Size of a special workspace, as a part of the usable area.
+    special_scale_factor: f64 = 0.8
 }
 
 pub struct Master {
@@ -105,6 +123,8 @@ pub struct Master {
     new_status: str = "slave"
     /// `left`, `right`, `top`, `bottom`, `center`.
     orientation: str = "left"
+    /// Size of a special workspace, as a part of the usable area.
+    special_scale_factor: f64 = 0.8
 }
 
 @derive(Copy)

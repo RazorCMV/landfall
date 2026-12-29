@@ -12,7 +12,7 @@ test "the default config loads without errors" {
     assert c.animations.beziers.len() == 1
     assert c.animations.rules.len() == 6
     assert c.animations.live_resize == hm.config.Animations {}.live_resize
-    assert c.binds.len() == 55
+    assert c.binds.len() == 57
     assert c.mouse_binds.len() == 2
     assert c.rules.len() == 2
     for b in c.binds {
@@ -30,8 +30,7 @@ test "no two default binds share a shortcut" {
     }
 }
 
-// The layout of the example config that ships with Hyprland, without the
-// special workspace binds that hyprmac reports as unknown.
+// The layout of the example config that ships with Hyprland.
 test "a full Hyprland config loads without errors" {
     let text = r#"
 # Refer to the wiki for more information.
@@ -162,6 +161,9 @@ bind = $mainMod, 1, workspace, 1
 bind = $mainMod, 0, workspace, 10
 bind = $mainMod SHIFT, 1, movetoworkspace, 1
 
+bind = $mainMod, S, togglespecialworkspace, magic
+bind = $mainMod SHIFT, S, movetoworkspace, special:magic
+
 bind = $mainMod, mouse_down, workspace, e+1
 bind = $mainMod, mouse_up, workspace, e-1
 
@@ -187,7 +189,7 @@ windowrule {
     let p = parse(text)
     assert p.errors.len() == 0
     let c = p.config.clone()
-    assert c.binds.len() == 13
+    assert c.binds.len() == 15
     assert c.mouse_binds.len() == 2
     assert c.exec_once.len() == 2
     assert c.exec_once[0] == "kitty"

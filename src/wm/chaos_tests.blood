@@ -24,8 +24,10 @@ priv fn some_target(mut seed: u64) -> hm.config.WsTarget {
     }
 }
 
+priv fn some_name(mut seed: u64) -> str { if roll(mut seed, 2) == 0 { "special" } else { "term" } }
+
 priv fn some_dispatch(mut seed: u64) -> hm.config.Dispatch {
-    match roll(mut seed, 17) {
+    match roll(mut seed, 24) {
         0 | 1 => .Workspace(some_target(mut seed))
         2 => .MoveToWorkspace(some_target(mut seed))
         3 => .MoveToWorkspaceSilent(some_target(mut seed))
@@ -41,6 +43,11 @@ priv fn some_dispatch(mut seed: u64) -> hm.config.Dispatch {
         13 => .Pseudo
         14 => .SetLayout(if roll(mut seed, 2) == 0 { "master" } else { "dwindle" })
         15 => .LayoutMsg("swapwithmaster")
+        16 | 17 => .ToggleSpecial(some_name(mut seed))
+        18 | 19 => .MoveToSpecial { name: some_name(mut seed), silent: roll(mut seed, 2) == 0 }
+        20 => .FocusLast
+        21 => .FocusWindow(.Address(roll(mut seed, 9).to_u32()))
+        22 => .FocusWindow(.Class("test"))
         _ => .ToggleSplit
     }
 }

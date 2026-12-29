@@ -89,7 +89,7 @@ priv fn view(st: State, wid: u32) -> hm.WindowView {
     hm.WindowView { wid: 0, workspace: 0 }
 }
 
-priv fn ws_of(st: State, wid: u32) -> u32 { view(st, wid).workspace }
+priv fn ws_of(st: State, wid: u32) -> i32 { view(st, wid).workspace }
 
 priv fn at(st: State, wid: u32) -> hm.Rect { rect(st, wid) ?? hm.Rect {} }
 
@@ -103,21 +103,29 @@ priv fn assert_sound(st: State) {
     let active_seen: u64 = 0
     for w in snap.windows {
         if w.focused { active_seen += 1 }
-        assert w.workspace >= 1 && w.workspace.to_u64() <= snap.workspaces.len()
+        if w.special.is_empty() {
+            assert w.workspace >= 1 && w.workspace <= st.numbered.to_i32()
+        } else {
+            assert w.workspace >= -99 && w.workspace < 0
+        }
     }
     assert active_seen == (if snap.active_window == 0 { 0 } else { 1 })
     if snap.active_window != 0 { assert rect(st, snap.active_window).is_some() }
     for m in snap.monitors {
         let shown: u64 = 0
-        for s in snap.workspaces { if s.monitor == m.id && s.active { shown += 1 } }
-        assert shown == 1
+        let above: u64 = 0
+        for s in snap.workspaces {
+            if s.monitor != m.id || !s.active { continue }
+            if s.special.is_empty() { shown += 1 } else { above += 1 }
+        }
+        assert shown == 1 && above <= 1
     }
     for i in 0..st.wins.len() {
         let w = st.wins[i].wid
         let hits: u64 = 0
         for s in st.spaces { for o in s.order { if o == w { hits += 1 } } }
         assert hits == (if present(st.wins[i]) { 1 } else { 0 })
-        let tiled = st.spaces[space_index(st.wins[i].ws)].tree.contains(w)
+        let tiled = st.spaces[space_index(st, st.wins[i].ws)].tree.contains(w)
         assert tiled == (present(st.wins[i]) && !st.wins[i].floating)
     }
 }
