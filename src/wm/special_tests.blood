@@ -99,7 +99,9 @@ test "the mouse does not reach below a special workspace" {
 test "a click on a window below hides the special workspace, an echo does not" {
     let st = scratch()
     let _ = toggle(mut st, "term")
-    assert step(mut st, .WindowFocused(1), 1000).len() == 0 && active(st) != 1
+    // It is asked for once more, in case the OS really went there.
+    assert orders(step(mut st, .WindowFocused(1), 1000)) == "focus ${active(st)};"
+    assert step(mut st, .WindowFocused(1), 2000).len() == 0 && active(st) != 1
     let out = step(mut st, .WindowFocused(1), LATER)
     assert orders(out) == "" && active(st) == 1 && rect(st, 2).is_none()
     // And the OS can bring it back.

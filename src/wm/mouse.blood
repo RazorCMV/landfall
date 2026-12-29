@@ -2,12 +2,15 @@
 namespace hm.wm
 
 priv fn mouse_moved(mut st: State, x: f64, y: f64, mut out: Vec<hm.Effect>) {
+    let before = mon_at(st, st.mouse_x, st.mouse_y)
     st.mouse_x = x
     st.mouse_y = y
     if st.drag.wid != 0 || st.cfg.input.follow_mouse != 1 { return }
     let wid = window_at(st, x, y)
-    if wid == 0 {
-        if mon_at(st, x, y) is .Some(m) { st.active_mon = m }
+    // Not on every move: a workspace that was opened on another monitor with the keyboard
+    // stays the active one while the mouse only wiggles inside a window here.
+    if mon_at(st, x, y) is .Some(m) {
+        if wid == 0 || !(before is .Some(b) && b == m) { st.active_mon = m }
     }
     // Only entering a window counts. A keyboard focus change survives a small mouse move.
     if wid == st.hover { return }
@@ -24,11 +27,17 @@ priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u
         if b.button == button && b.mods == mods { bind = .Some(b.resize) }
     }
     let .Some(resize) = bind else { return }
+    if win_index(st, wid) is .Some(p) {
+        // The sliver of a parked window is not a way to grab the tile below it.
+        if !is_visible(st, st.wins[p].ws) { return }
+    }
     let hit = if in_front(st, wid) { wid } else { window_at(st, x, y) }
     let .Some(w) = win_index(st, hit) else { return }
     focus_window(mut st, w, false, mut out)
     st.hover = hit
     let r = st.wins[w].target
+    st.wins[w].fixes = 0
+    st.wins[w].seen = hm.Rect {}
     st.drag = Drag {
         wid: hit
         button
@@ -71,16 +80,16 @@ priv fn mouse_drag(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.E
         // The window stays centered, so both sides move with the cursor.
         let grow_w = if d.right { dx } else { 0.0 - dx }
         let grow_h = if d.bottom { dy } else { 0.0 - dy }
-        set_pseudo_size(mut st, w, d.start.w + 2.0 * grow_w, d.start.h + 2.0 * grow_h)
+        let own = st.wins[w].float_rect
+        set_pseudo_size(mut st, w, if dx != 0.0 { d.start.w + 2.0 * grow_w } else { own.w }, if dy != 0.0 { d.start.h + 2.0 * grow_h } else { own.h })
         relayout(mut st, ws, .None, mut out)
         return
     }
-    // Aim for the size under the cursor, not for the last step. A split that hit its limit
+    // Aim for the corner under the cursor, not for the last step. A split that hit its limit
     // stays in step with the cursor on the way back.
-    let grow_w = d.start.w + (if d.right { dx } else { 0.0 - dx }) - st.wins[w].target.w
-    let grow_h = d.start.h + (if d.bottom { dy } else { 0.0 - dy }) - st.wins[w].target.h
+    let edges = hm.layout.Edges { left: !d.right, right: d.right, top: !d.bottom, bottom: d.bottom }
     let area = area_of(st, ws)
-    st.spaces[s].tree.resize(d.wid, grow_w, grow_h, area, st.cfg)
+    st.spaces[s].tree.reshape(d.wid, drag_corner(d, dx, dy), edges, area, st.cfg)
     relayout(mut st, ws, .None, mut out)
 }
 
@@ -90,10 +99,10 @@ priv fn mouse_up(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.Eff
     mouse_drag(mut st, x, y, button, mut out)
     st.drag = Drag {}
     let .Some(w) = win_index(st, d.wid) else { return }
-    if d.resize || st.spaces[space_index(st, st.wins[w].ws)].fs == d.wid { return }
+    if st.spaces[space_index(st, st.wins[w].ws)].fs == d.wid { return }
     if st.wins[w].floating {
         rehome_float(mut st, w)
-    } else {
+    } else if !d.resize {
         let _ = drop_tiled(mut st, w, x, y, mut out)
     }
     st.hover = window_at(st, x, y)

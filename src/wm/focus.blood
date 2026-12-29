@@ -31,6 +31,8 @@ priv fn focus_window(mut st: State, w: u64, from_os: bool, mut out: Vec<hm.Effec
     if st.focused == wid { return }
     st.focused = wid
     st.clearing = false
+    st.insisted = false
+    st.wins[w].silent_until = 0
     drop_value(mut st.history, wid)
     st.history.push(wid)
     if !from_os { out.push(hm.Effect.Focus(wid)) }
@@ -51,6 +53,18 @@ priv fn focus_top(mut st: State, mut out: Vec<hm.Effect>) {
     } else {
         release_focus(mut st, mut out)
     }
+}
+
+/// A special workspace on show got its first window, which covers the normal one. Focus must
+/// not stay below it.
+priv fn surface(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
+    if !is_special(ws) { return }
+    let m = mon_of(st, ws)
+    let .Some(f) = win_index(st, st.focused) else { return }
+    if front_space(st, m) != ws || st.wins[f].ws == ws || mon_of(st, st.wins[f].ws) != m { return }
+    raise_space(st, ws, mut out)
+    st.active_mon = m
+    focus_top(mut st, mut out)
 }
 
 /// The focused window left the layout: go back in the focus history.
@@ -75,9 +89,23 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
         return
     }
     let ws = st.wins[w].ws
+    if st.now < st.wins[w].silent_until && wid != st.focused {
+        st.wins[w].silent_until = 0
+        if st.focused != 0 || !is_visible(st, ws) {
+            // The OS has given it the keyboard, so it has to be taken back.
+            if st.focused == 0 { st.clearing = true }
+            out.push(hm.Effect.Focus(st.focused))
+            return
+        }
+    }
     // A window below a special workspace came to the front, so the special one has to go.
     if ws != front_space(st, mon_of(st, ws)) {
         if st.now < st.quiet_until {
+            // The report is an echo, or the OS really went there. Asking once more settles it.
+            if st.focused != 0 && !st.insisted {
+                st.insisted = true
+                out.push(hm.Effect.Focus(st.focused))
+            }
             // The OS picked a parked window by itself while there is nothing to focus.
             if st.focused == 0 && !st.clearing && !is_visible(st, ws) {
                 st.clearing = true

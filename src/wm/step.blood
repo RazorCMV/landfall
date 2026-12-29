@@ -34,6 +34,7 @@ pub fn step(mut st: State, ev: hm.Event, now_ns: u64) -> Vec<hm.Effect> {
         .Reload(cfg) => {
             st.cfg = cfg.clone()
             st.rules = compile_rules(cfg.rules)
+            st.move_ns = move_time(cfg.animations)
             ensure_spaces(mut st, cfg.workspaces)
             apply_layout(mut st)
             relayout_all(mut st, .Move, mut out)

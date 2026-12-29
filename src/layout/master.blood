@@ -184,10 +184,17 @@ priv fn master_remove(mut m: MasterState, wid: u32) {
 }
 
 /// Trades share between slot `i` and its neighbor in the section so `i` grows by `d` points.
-priv fn grow_share(mut m: MasterState, s: Section, i: u64, d: f64) {
+/// The neighbor is the next one, or the previous one with `before`, if there is one.
+priv fn grow_share(mut m: MasterState, s: Section, i: u64, d: f64, before: bool) {
     let span = if s.column { s.rect.h } else { s.rect.w }
     if s.count < 2 || span < 1.0 { return }
-    let other = if i + s.stride < s.start + s.count * s.stride { i + s.stride } else { i - s.stride }
+    let other = if before && i > s.start {
+        i - s.stride
+    } else if i + s.stride < s.start + s.count * s.stride {
+        i + s.stride
+    } else {
+        i - s.stride
+    }
     let sum = share_sum(m, s)
     let pair = m.slots[i].share + m.slots[other].share
     let least = std.f64.min(0.1 * sum / s.count.to_f64(), pair / 2.0)
@@ -196,7 +203,7 @@ priv fn grow_share(mut m: MasterState, s: Section, i: u64, d: f64) {
     m.slots[other].share = pair - share
 }
 
-priv fn master_resize(mut m: MasterState, wid: u32, dx: f64, dy: f64, area: hm.Rect, cfg: hm.config.Master) {
+priv fn master_resize(mut m: MasterState, wid: u32, dx: f64, dy: f64, area: hm.Rect, cfg: hm.config.Master, before: bool) {
     let i = find_slot(m, wid)
     if i == NIL || m.slots.len() < 2 { return }
     let side = side_of(m, cfg)
@@ -215,8 +222,25 @@ priv fn master_resize(mut m: MasterState, wid: u32, dx: f64, dy: f64, area: hm.R
     if along == 0.0 { return }
     for s in all {
         let inside = i >= s.start && i < s.start + s.count * s.stride && (i - s.start) % s.stride == 0
-        if inside { grow_share(mut m, s, i, along) }
+        if inside { grow_share(mut m, s, i, along, before) }
     }
+}
+
+/// The user drags one side of a window. See `dwindle_drag`.
+priv fn master_drag(mut m: MasterState, wid: u32, edge: f64, size: f64, horizontal: bool, after: bool, area: hm.Rect, cfg: hm.config.Master) {
+    let i = find_slot(m, wid)
+    if i == NIL { return }
+    let cell = master_cells(m, area, cfg)[i].rect
+    let fixed = match (horizontal, after) {
+        (true, true) => cell.right() == area.right()
+        (true, false) => cell.x == area.x
+        (false, true) => cell.bottom() == area.bottom()
+        (false, false) => cell.y == area.y
+    }
+    // A centered master grows on both sides at once.
+    let both = horizontal && side_of(m, cfg) == .Center && i < m.masters && m.slots.len() > m.masters
+    let d = if fixed { size } else if both { 2.0 * edge } else { edge }
+    master_resize(mut m, wid, if horizontal { d } else { 0.0 }, if horizontal { 0.0 } else { d }, area, cfg, !after)
 }
 
 priv fn swap_with_master(mut m: MasterState, wid: u32) {

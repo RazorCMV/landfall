@@ -39,9 +39,11 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
         floating
         pseudo: wish.pseudo
         minimized: info.flags & hm.WIN_MINIMIZED != 0
+        hidden: info.flags & hm.WIN_HIDDEN != 0
         native_fs: info.flags & hm.WIN_FULLSCREEN != 0
         float_rect: opening_rect(wish, info.rect, mon, on_screen)
         target: info.rect
+        silent_until: if wish.silent { st.now + SILENT_NS } else { 0 }
     })
     let w = st.wins.len() - 1
     if !present(st.wins[w]) { return }
@@ -51,8 +53,11 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
         st.spaces[s].fs = info.wid
         st.spaces[s].fs_mode = 0
     }
-    if wish.silent && ws != here {
+    if wish.silent {
         relayout(mut st, ws, .Move, mut out)
+        surface(mut st, ws, mut out)
+        // Its focus report may have come before the window itself.
+        if st.os_focus == info.wid && st.focused != info.wid { os_focused(mut st, info.wid, mut out) }
         return
     }
     if !floating && st.spaces[s].fs != info.wid { st.spaces[s].fs = 0 }
@@ -74,6 +79,10 @@ priv fn destroyed(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
     relayout(mut st, ws, .Move, mut out)
     refocus_after(mut st, wid, ws, mut out)
 }
+
+/// A new app takes focus while it starts. For this long that does not count for a window
+/// that a `silent` rule opened.
+const SILENT_NS: u64 = 2_000_000_000
 
 /// Reasons for a window to be out of the layout.
 @derive(Copy)
@@ -110,7 +119,7 @@ priv fn set_absent(mut st: State, w: u64, why: Absence, on: bool, mut out: Vec<h
     attach(mut st, w, false)
     relayout(mut st, ws, .Move, mut out)
     // Its focus report may have come first, while the window was still away.
-    if st.os_focus == wid { os_focused(mut st, wid, mut out) }
+    if st.os_focus == wid { os_focused(mut st, wid, mut out) } else { surface(mut st, ws, mut out) }
 }
 
 priv fn set_absent_id(mut st: State, wid: u32, why: Absence, on: bool, mut out: Vec<hm.Effect>) {
@@ -149,33 +158,48 @@ priv fn app_hidden(mut st: State, pid: i32, on: bool, mut out: Vec<hm.Effect>) {
             os_focused(mut st, wid, mut out)
         }
     }
+    for ws in touched { surface(mut st, ws, mut out) }
 }
 
-/// The user moved or resized a window with its title bar or edges.
+/// The user moved or resized a window with its title bar or edges, and let go.
 priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out: Vec<hm.Effect>) {
     let .Some(w) = win_index(st, wid) else { return }
     let ws = st.wins[w].ws
-    // A parked window reports the spot macOS clamped it to.
-    if !present(st.wins[w]) || !is_visible(st, ws) || st.drag.wid == wid { return }
+    if !present(st.wins[w]) || st.drag.wid == wid { return }
+    if !is_visible(st, ws) {
+        // The workspace changed during the drag, so the window has to go back to its corner.
+        if is_near_park(st.wins[w], r) { return }
+        st.wins[w].dirty = true
+        relayout(mut st, ws, .None, mut out)
+        return
+    }
     let old = st.wins[w].target
     if r.near(old, 1.0) { return }
+    if st.now - st.wins[w].left_ns < LATE_NS && comes_from_park(mut st, w, r, mut out) { return }
+    st.wins[w].fixes = 0
+    st.wins[w].seen = hm.Rect {}
     let covering = st.spaces[space_index(st, ws)].fs == wid
     if st.wins[w].floating && !covering {
         keep_float(mut st, w, r)
         return
     }
-    if is_repeat(mut st, w, r) { return }
     st.wins[w].target = r
     st.wins[w].dirty = true
     if !covering {
-        let dw = r.w - old.w
-        let dh = r.h - old.h
-        if resized && (hm.absf(dw) > 1.0 || hm.absf(dh) > 1.0) {
+        let wider = hm.absf(r.w - old.w) > 1.0
+        let taller = hm.absf(r.h - old.h) > 1.0
+        if resized && (wider || taller) {
             if is_pseudo(st, w) {
-                set_pseudo_size(mut st, w, r.w, r.h)
+                set_pseudo_size(mut st, w, if wider { r.w } else { st.wins[w].float_rect.w }, if taller { r.h } else { st.wins[w].float_rect.h })
             } else {
+                let edges = hm.layout.Edges {
+                    left: wider && hm.absf(r.x - old.x) > 1.0
+                    right: wider && hm.absf(r.right() - old.right()) > 1.0
+                    top: taller && hm.absf(r.y - old.y) > 1.0
+                    bottom: taller && hm.absf(r.bottom() - old.bottom()) > 1.0
+                }
                 let area = area_of(st, ws)
-                st.spaces[space_index(st, ws)].tree.resize(wid, dw, dh, area, st.cfg)
+                st.spaces[space_index(st, ws)].tree.reshape(wid, r, edges, area, st.cfg)
             }
         } else {
             if drop_tiled(mut st, w, r.center_x(), r.center_y(), mut out) { return }
@@ -184,18 +208,23 @@ priv fn user_changed(mut st: State, wid: u32, r: hm.Rect, resized: bool, mut out
     relayout(mut st, ws, .Move, mut out)
 }
 
-/// A window changed its frame by itself. A tiled one goes back to its tile once. If the
-/// app returns to the same rect, it stays there. The layout never follows it.
+/// A window changed its frame by itself. A tiled one goes back to its tile, unless its app
+/// refuses that. The layout never follows it.
 priv fn adjusted(mut st: State, wid: u32, r: hm.Rect, mut out: Vec<hm.Effect>) {
     let .Some(w) = win_index(st, wid) else { return }
     let ws = st.wins[w].ws
     if !present(st.wins[w]) || !is_visible(st, ws) || st.drag.wid == wid { return }
-    if r.near(st.wins[w].target, 1.0) { return }
+    if r.near(st.wins[w].target, 1.0) {
+        // It obeyed, so the same change later is a new one.
+        st.wins[w].seen = hm.Rect {}
+        return
+    }
+    if comes_from_park(mut st, w, r, mut out) { return }
     if st.wins[w].floating && st.spaces[space_index(st, ws)].fs != wid {
         keep_float(mut st, w, r)
         return
     }
-    if is_repeat(mut st, w, r) { return }
+    if refuses(mut st, w, r) { return }
     st.wins[w].target = r
     st.wins[w].dirty = true
     relayout(mut st, ws, .Move, mut out)
@@ -208,18 +237,70 @@ priv fn keep_float(mut st: State, w: u64, r: hm.Rect) {
     rehome_float(mut st, w)
 }
 
-/// How long a refused rect is remembered. The answer to a `Place` comes after its
-/// animation, so this must be longer than any sensible one.
-const REFUSED_NS: u64 = 3_000_000_000
+/// True for the parking spot of a window and for where macOS moves it from there: up to
+/// 40 points to the side and 32 up.
+priv fn is_near_park(w: Win, r: hm.Rect) -> bool {
+    let .Some(p) = w.parked else { return false }
+    // In a left corner the right edges meet, whatever width the app insists on.
+    let side = hm.absf(r.x - p.x) <= 41.0 || hm.absf(r.right() - p.right()) <= 41.0
+    side && r.y >= p.y - 33.0 && r.y <= p.y + 2.0
+}
 
-/// An app that insists on its own rect (minimum size, fixed grid) answers every `Place`
-/// with the same report. Answering back would never end.
-priv fn is_repeat(mut st: State, w: u64, r: hm.Rect) -> bool {
-    let again = r.near(st.wins[w].seen, 1.0) && st.now - st.wins[w].seen_ns < REFUSED_NS
-    // Keep the first rect, so that a slow drag in sub-point steps still adds up to a change.
-    if !again { st.wins[w].seen = r }
-    st.wins[w].seen_ns = st.now
-    again
+/// A user can drag a window to the corner. Only this soon after it left the corner is such
+/// a report taken for a late one.
+const LATE_NS: u64 = 3_000_000_000
+
+/// Reports from the parking corner can arrive after the window was called back. The shell
+/// has taken them for the current position, so the window is sent home again.
+priv fn comes_from_park(mut st: State, w: u64, r: hm.Rect, mut out: Vec<hm.Effect>) -> bool {
+    if !is_near_park(st.wins[w], r) { return false }
+    if st.wins[w].late < 3 {
+        st.wins[w].late += 1
+        st.wins[w].dirty = true
+        let ws = st.wins[w].ws
+        relayout(mut st, ws, .Move, mut out)
+    }
+    true
+}
+
+/// Corrections that one tile gets, for apps that never settle on a rect.
+const MAX_FIXES: u32 = 5
+
+/// After this much quiet the corrections count from zero again.
+const CALM_NS: u64 = 60_000_000_000
+
+/// An app that insists on its own rect (minimum size, fixed grid) answers a correction with
+/// the same report, soon after the animation. Answering back would never end. The same
+/// report much later is a new change, such as a second click on the zoom button.
+priv fn refuses(mut st: State, w: u64, r: hm.Rect) -> bool {
+    let goal = st.wins[w].target
+    let since = st.now - st.wins[w].fixed_ns
+    if !goal.near(st.wins[w].fixed_for, 0.25) || since > CALM_NS {
+        st.wins[w].fixes = 0
+        st.wins[w].seen = hm.Rect {}
+    }
+    st.wins[w].fixed_for = goal
+    if st.wins[w].fixes >= MAX_FIXES {
+        st.wins[w].fixed_ns = st.now
+        return true
+    }
+    if r.near(st.wins[w].seen, 1.0) && since < st.move_ns + 400_000_000 { return true }
+    st.wins[w].seen = r
+    st.wins[w].fixes += 1
+    st.wins[w].fixed_ns = st.now
+    false
+}
+
+/// Length of the `windowsMove` animation. Rules are looked up as in `hm.anim`.
+priv fn move_time(a: hm.config.Animations) -> u64 {
+    if !a.enabled { return 0 }
+    for name in ["windowsMove", "windows", "global"] {
+        for r in a.rules {
+            if r.name != name { continue }
+            return if r.enabled && r.speed > 0.0 { (std.num.min(r.speed, 600.0) * 100_000_000.0).to_u64() } else { 0 }
+        }
+    }
+    700_000_000
 }
 
 /// Gives a floating window to the monitor that holds its center.

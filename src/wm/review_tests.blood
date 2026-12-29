@@ -1,0 +1,331 @@
+/// Races and odd input that once left the state wrong.
+namespace hm.wm
+
+const MS: u64 = 1_000_000
+
+priv fn dialog_at_home() -> State {
+    let st = one_screen()
+    let _ = step(mut st, .WindowCreated(dialog(1, 300.0, 200.0)), 0)
+    st
+}
+
+/// Where macOS puts window `wid` when it is parked at the bottom left of the first monitor.
+priv fn clamped_left(st: State, wid: u32) -> hm.Rect {
+    let r = view(st, wid).rect
+    hm.Rect { x: 40.0 - r.w, y: 768.0, w: r.w, h: r.h }
+}
+
+test "a late report from the parking corner does not move a floating window there" {
+    let st = dialog_at_home()
+    let home = at(st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let late = clamped_left(st, 1)
+    let _ = step(mut st, .Dispatch(.Workspace(.Id(1))), 50 * MS)
+    let out = step(mut st, .WindowAdjusted { wid: 1, rect: late }, 60 * MS)
+    assert placed(out, 1).n == 1 && placed(out, 1).rect == home && at(st, 1) == home
+    // The same with a mouse button down, when the shell calls it a drag.
+    let _ = step(mut st, .WindowMoved { wid: 1, rect: late }, 70 * MS)
+    assert at(st, 1) == home
+    // It gives up instead of answering forever.
+    for i in 0..5 { let _ = step(mut st, .WindowAdjusted { wid: 1, rect: late }, (80 + i) * MS) }
+    assert step(mut st, .WindowAdjusted { wid: 1, rect: late }, 90 * MS).len() == 0 && at(st, 1) == home
+}
+
+test "focus is asked for once more when the OS reports a parked window" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .Workspace(.Id(1)))
+    assert orders(run(mut st, .Workspace(.Id(2)))) == "focus 2;"
+    assert orders(step(mut st, .WindowFocused(1), 50 * MS)) == "focus 2;"
+    assert step(mut st, .WindowFocused(1), 60 * MS).len() == 0
+    assert step(mut st, .WindowFocused(2), 70 * MS).len() == 0 && active(st) == 2
+}
+
+test "focus moves up when an empty special workspace gets a window" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .MoveToSpecial { name: "term", silent: false })
+    let _ = step(mut st, .WindowMinimized(2), 0)
+    let _ = run(mut st, .ToggleSpecial("term"))
+    assert active(st) == 1
+    assert orders(step(mut st, .WindowDeminimized(2), 0)) == "focus 2;" && active(st) == 2
+    let _ = step(mut st, .AppHidden(2), 0)
+    let _ = run(mut st, .ToggleSpecial("term"))
+    let _ = step(mut st, .AppShown(2), 0)
+    assert active(st) == 2
+    assert_sound(st)
+}
+
+test "a drag that ends on a hidden workspace parks the window again" {
+    let st = dialog_at_home()
+    let home = at(st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let spot = view(st, 1).rect
+    let out = step(mut st, .WindowMoved { wid: 1, rect: home.translate(80.0, 40.0) }, LATER)
+    assert placed(out, 1).n == 1 && placed(out, 1).rect == spot
+    let _ = run(mut st, .Workspace(.Id(1)))
+    assert at(st, 1) == home
+}
+
+test "a floating window that becomes a tile ends another window's fullscreen" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Fullscreen(0))
+    let _ = step(mut st, .WindowCreated(dialog(2, 300.0, 200.0)), 0)
+    assert view(st, 1).fullscreen && active(st) == 2
+    let _ = run(mut st, .ToggleFloating)
+    assert !view(st, 1).fullscreen && !at(st, 1).intersects(at(st, 2))
+    let c = at(st, 2)
+    assert step(mut st, .MouseMoved { x: c.center_x(), y: c.center_y() }, 0).len() == 0 && active(st) == 2
+}
+
+test "the active monitor follows the focused window to a new display" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .FocusMonitor(.Right))
+    let _ = open(mut st, 2)
+    let _ = step(mut st, .MonitorsChanged([screen(1, 0.0, true), screen(3, 1000.0, false)]), 0)
+    assert active(st) == 2 && snapshot(st).active_workspace == 2
+    let _ = open(mut st, 3)
+    assert view(st, 3).monitor == 3
+}
+
+test "the active monitor follows the mouse back to the focused window" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    let _ = point(mut st, 1)
+    let _ = step(mut st, .MouseMoved { x: 1500.0, y: 400.0 }, 0)
+    assert snapshot(st).active_workspace == 2 && active(st) == 1
+    let _ = point(mut st, 1)
+    assert snapshot(st).active_workspace == 1
+    let _ = open(mut st, 2)
+    assert view(st, 2).monitor == 1
+}
+
+test "a small mouse move does not undo a keyboard switch to another monitor" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    let _ = point(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = step(mut st, .MouseMoved { x: at(st, 1).center_x() + 1.0, y: at(st, 1).center_y() }, 0)
+    assert snapshot(st).active_workspace == 2
+}
+
+test "resizing a floating window across a monitor edge moves it there" {
+    let st = with_mouse_binds()
+    let _ = step(mut st, .MonitorsChanged([screen(1, 0.0, true), screen(2, 1000.0, false)]), 0)
+    let _ = step(mut st, .WindowCreated(dialog(1, 750.0, 200.0)), 0)
+    let _ = down(mut st, 940.0, 290.0, 1)
+    let _ = step(mut st, .MouseUp { x: 1600.0, y: 290.0, button: 1 }, 0)
+    assert at(st, 1).center_x() > 1000.0 && view(st, 1).monitor == 2 && snapshot(st).active_workspace == 2
+    assert_sound(st)
+}
+
+priv fn ruled(actions: Vec<str>) -> hm.WindowView {
+    let cfg = hm.config.Config {}
+    for a in actions { cfg.rules.push(hm.config.WindowRule { action: a.clone(), class: "com.test.App" }) }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    view(st, 1)
+}
+
+test "size and move rules never give an impossible rect" {
+    assert ruled(["float", "size -10 150%"]).rect == hm.Rect { x: 100.0, y: 100.0, w: 400.0, h: 770.0 }
+    assert ruled(["float", "size 1e308% 200"]).rect == hm.Rect { x: 100.0, y: 100.0, w: 400.0, h: 200.0 }
+    assert ruled(["float", "size 0 0"]).rect == win(1).rect
+    assert ruled(["float", "move 90000 20"]).rect == hm.Rect { x: 300.0, y: 265.0, w: 400.0, h: 300.0 }
+}
+
+test "off cancels a rule, and the later of move and center wins" {
+    let v = ruled(["float", "fullscreen", "pseudo", "float off", "fullscreen off", "pseudo off"])
+    assert !v.floating && !v.fullscreen && v.rect.w > 900.0
+    assert !ruled(["float off", "fullscreen off"]).floating
+    assert ruled(["float on"]).floating
+    assert ruled(["float", "move 10 20", "center"]).rect.x == 300.0
+    assert ruled(["float", "center", "move 10 20"]).rect.x == 10.0
+}
+
+test "an app that never settles gets a limited number of corrections" {
+    let st = pair()
+    let a = at(st, 1)
+    let sent: u64 = 0
+    for i in 0u64..40 {
+        let r = a
+        r.w += if i % 2 == 0 { 60.0 } else { 62.0 }
+        sent += placed(step(mut st, .WindowAdjusted { wid: 1, rect: r }, i * LATER), 1).n
+    }
+    assert sent == 5 && at(st, 1) == a
+    // A drag by the user starts a new count.
+    let _ = step(mut st, .WindowMoved { wid: 1, rect: a.translate(9.0, 9.0) }, 41 * LATER)
+    let wide = a
+    wide.w += 60.0
+    assert placed(step(mut st, .WindowAdjusted { wid: 1, rect: wide }, 42 * LATER), 1).n == 1
+}
+
+test "a refusal after a long animation is still a refusal" {
+    let cfg = hm.config.Config {}
+    cfg.animations.rules = [hm.config.AnimRule { name: "windowsMove", speed: 35.0 }]
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let wide = at(st, 1)
+    wide.w += 60.0
+    assert placed(step(mut st, .WindowAdjusted { wid: 1, rect: wide }, 5 * LATER), 1).n == 1
+    assert step(mut st, .WindowAdjusted { wid: 1, rect: wide }, 8_600 * MS).len() == 0
+}
+
+test "the zoom button works again after the window went back to its tile" {
+    let st = pair()
+    let home = at(st, 1)
+    let zoomed = screen(1, 0.0, true).usable
+    assert placed(step(mut st, .WindowAdjusted { wid: 1, rect: zoomed }, 5 * LATER), 1).rect == home
+    // The window reports that it is back.
+    assert step(mut st, .WindowAdjusted { wid: 1, rect: home }, 5_500 * MS).len() == 0
+    assert placed(step(mut st, .WindowAdjusted { wid: 1, rect: zoomed }, 5_600 * MS), 1).rect == home
+    // Without that report the time between the clicks tells.
+    assert placed(step(mut st, .WindowAdjusted { wid: 1, rect: zoomed }, 7_100 * MS), 1).rect == home
+    assert step(mut st, .WindowAdjusted { wid: 1, rect: zoomed }, 7_200 * MS).len() == 0
+}
+
+test "a drag of the left edge moves the left edge" {
+    for native in [false, true] {
+        let st = with_mouse_binds()
+        for id in [1u32, 2, 3, 4] { let _ = open(mut st, id) }
+        let old = at(st, 3)
+        if native {
+            let r = hm.Rect { x: old.x - 40.0, w: old.w + 40.0, ..old }
+            let _ = step(mut st, .WindowResized { wid: 3, rect: r }, 0)
+        } else {
+            let x = old.x + 5.0
+            let y = old.bottom() - 5.0
+            let _ = down(mut st, x, y, 1)
+            for i in 1u64..5 { let _ = step(mut st, .MouseDrag { x: x - 10.0 * i.to_f64(), y, button: 1 }, 0) }
+        }
+        assert hm.absf(at(st, 3).x - (old.x - 40.0)) < 1.01 && hm.absf(at(st, 3).right() - old.right()) < 1.01
+        assert_sound(st)
+    }
+}
+
+test "the sliver of a parked window is no handle for the tile below it" {
+    let st = with_mouse_binds()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = open(mut st, 2)
+    let c = at(st, 2)
+    let out = step(mut st, .MouseDown { x: c.center_x(), y: c.center_y(), button: 1, mods: hm.MOD_SUPER, wid: 1 }, 0)
+    assert out.len() == 0
+    assert step(mut st, .MouseDrag { x: c.center_x() - 90.0, y: c.center_y(), button: 1 }, 0).len() == 0 && st.drag.wid == 0
+}
+
+test "resizing a squeezed pseudotiled window on one axis keeps its other size" {
+    let st = pair()
+    let _ = open(mut st, 3)
+    let _ = run(mut st, .Pseudo)
+    let own = st.wins[2].float_rect
+    st.wins[2].float_rect.w = 600.0
+    let _ = run(mut st, .ResizeActive { dx: 0.0, dy: -10.0 })
+    assert st.wins[2].float_rect.w == 600.0 && st.wins[2].float_rect.h < own.h
+    let _ = step(mut st, .WindowDestroyed(1), 0)
+    let _ = step(mut st, .WindowDestroyed(2), 0)
+    assert at(st, 3).w == 600.0
+}
+
+priv fn silent_state(rule: str) -> State {
+    let cfg = hm.config.Config { rules: [hm.config.WindowRule { action: rule.clone(), class: "quiet" }] }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    st
+}
+
+priv fn quiet_win(wid: u32) -> hm.WindowInfo {
+    let w = win(wid)
+    w.app_id = "quiet"
+    w
+}
+
+test "a silent window does not take focus when its app starts" {
+    for rule in ["workspace 4 silent", "workspace 1 silent"] {
+        let st = silent_state(rule)
+        assert orders(step(mut st, .WindowCreated(quiet_win(2)), 5 * LATER)) == "" && active(st) == 1
+        // The app has the keyboard, so it is taken back.
+        assert orders(step(mut st, .WindowFocused(2), 5_100 * MS)) == "focus 1;"
+        assert active(st) == 1 && snapshot(st).active_workspace == 1
+        // The next one is a choice of the user.
+        let _ = step(mut st, .WindowFocused(2), 6 * LATER)
+        assert active(st) == 2
+        assert_sound(st)
+    }
+    // The report may also come before the window.
+    let st = silent_state("workspace 4 silent")
+    let _ = step(mut st, .WindowFocused(2), 5 * LATER)
+    assert orders(step(mut st, .WindowCreated(quiet_win(2)), 5 * LATER)) == "focus 1;" && active(st) == 1
+    // A window that opened long ago has nothing to turn down.
+    let old = silent_state("workspace 1 silent")
+    let _ = step(mut old, .WindowCreated(quiet_win(2)), 0)
+    let _ = step(mut old, .WindowFocused(2), 9 * LATER)
+    assert active(old) == 2
+}
+
+test "a silent window leaves fullscreen alone" {
+    let st = silent_state("workspace 1 silent")
+    let _ = run(mut st, .Fullscreen(0))
+    let _ = step(mut st, .WindowCreated(quiet_win(2)), 0)
+    assert view(st, 1).fullscreen && active(st) == 1
+}
+
+test "a window of a hidden app waits outside the layout" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Fullscreen(0))
+    let w = win(2)
+    w.flags = STD + hm.WIN_HIDDEN
+    assert step(mut st, .WindowCreated(w), 0).len() == 0
+    assert step(mut st, .AppHidden(2), 0).len() == 0
+    assert view(st, 1).fullscreen && active(st) == 1 && rect(st, 2).is_none()
+    let _ = step(mut st, .AppShown(2), 0)
+    assert rect(st, 2).is_some()
+    assert_sound(st)
+}
+
+test "a parking spot counts with the part macOS keeps on screen" {
+    let short = screen(2, 1000.0, false)
+    short.frame.h = 790.0
+    let st = State.new(hm.config.Config {}, [screen(1, 0.0, true), short])
+    let _ = open(mut st, 1)
+    // Workspace 3 lies to the right, but there the window would show on the second monitor.
+    let _ = run(mut st, .MoveToWorkspaceSilent(.Id(3)))
+    assert sits_left(view(st, 1).rect)
+}
+
+test "a floating window fits the monitor it moves to" {
+    let tiny = screen(2, 1000.0, false)
+    tiny.frame = hm.Rect { x: 1000.0, w: 500.0, h: 400.0 }
+    tiny.usable = tiny.frame
+    for special in [false, true] {
+        let st = State.new(hm.config.Config {}, [screen(1, 0.0, true), tiny])
+        let big = dialog(1, 750.0, 600.0)
+        big.rect.w = 240.0
+        let _ = step(mut st, .WindowCreated(big), 0)
+        if special {
+            let _ = run(mut st, .MoveToSpecial { name: "term", silent: false })
+            let _ = run(mut st, .FocusMonitor(.Right))
+            let _ = run(mut st, .ToggleSpecial("term"))
+        } else {
+            let _ = run(mut st, .MoveWindowToMonitor(.Right))
+        }
+        assert at(st, 1) == hm.Rect { x: 1260.0, y: 300.0, w: 240.0, h: 100.0 }
+        assert_sound(st)
+    }
+}
+
+test "a layout switch with many windows leaves room for each" {
+    let st = one_screen()
+    for id in 1u32..22 { let _ = open(mut st, id) }
+    let _ = run(mut st, .SetLayout("master"))
+    let _ = run(mut st, .SetLayout("dwindle"))
+    for id in 1u32..22 { assert at(st, id).w >= 20.0 && at(st, id).h >= 20.0 }
+    assert_sound(st)
+}

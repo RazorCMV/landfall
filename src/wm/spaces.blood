@@ -89,7 +89,7 @@ priv fn carry_special(mut st: State, ws: u32, m: u64) {
     let a = st.mons[from].info.usable
     let b = st.mons[m].info.usable
     for i in 0..st.wins.len() {
-        if st.wins[i].ws == ws { st.wins[i].float_rect = st.wins[i].float_rect.translate(b.x - a.x, b.y - a.y) }
+        if st.wins[i].ws == ws { carry_rect(mut st, i, a, b) }
     }
     st.spaces[space_index(st, ws)].monitor = st.mons[m].info.id
 }
@@ -116,7 +116,7 @@ priv fn send_to(mut st: State, w: u64, ws: u32, follow: bool, mut out: Vec<hm.Ef
     claim(mut st, ws)
     let a = st.mons[mon_of(st, src)].info.usable
     let b = st.mons[mon_of(st, ws)].info.usable
-    st.wins[w].float_rect = st.wins[w].float_rect.translate(b.x - a.x, b.y - a.y)
+    carry_rect(mut st, w, a, b)
     set_space(mut st, w, ws)
     if follow {
         show_space(mut st, ws, mut out)
@@ -208,7 +208,10 @@ priv fn monitors_changed(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Ef
     expect_echo(mut st)
     relayout_all(mut st, .Move, mut out)
     if win_index(st, st.focused) is .Some(w) {
-        if is_visible(st, st.wins[w].ws) { return }
+        if is_visible(st, st.wins[w].ws) {
+            st.active_mon = mon_of(st, st.wins[w].ws)
+            return
+        }
     }
     focus_top(mut st, mut out)
 }
