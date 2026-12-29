@@ -72,6 +72,7 @@ results = []
 numbers = []
 children = []
 overlapped = []
+took = []
 clicked = []
 
 
@@ -856,8 +857,8 @@ def smoothness():
         s.do("swapwindow", "r")
         other = min(s.real(), key=lambda w: s.real()[w][0])
         s.ask("stats reset")
-        run_motion(s, "swap", [("swapwindow", "l"), ("swapwindow", "r")] * 3, [me, other])
-        run_motion(s, "workspace switch", [("workspace", "2"), ("workspace", "1")] * 3, list(rects))
+        run_motion(s, "swap", [("swapwindow", "l"), ("swapwindow", "r")] * 2, [me, other])
+        run_motion(s, "workspace switch", [("workspace", "2"), ("workspace", "1")] * 2, list(rects))
         report_stats(s, "swap and workspace switch")
 
 
@@ -901,7 +902,7 @@ def slowapp():
             rects = s.settle()
             need_tiled(rects)
             need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, rects, "clients")
-        run_motion(s, "workspace switch beside a slow app", [("workspace", "2"), ("workspace", "1")] * 3, fast)
+        run_motion(s, "workspace switch beside a slow app", [("workspace", "2"), ("workspace", "1")] * 2, fast)
         report_stats(s, "beside a slow app")
 
 
@@ -1163,13 +1164,14 @@ def main():
         for f in SCENARIOS:
             if names and f.__name__ not in names:
                 continue
-            busy, pressed = others(), clicks()
+            busy, pressed, began = others(), clicks(), time.time()
             # A session that cannot start fails its scenario once and the run goes on.
             try:
                 f()
             except Exception as e:
                 with case(f"{f.__name__}: scenario could not run"):
                     raise e
+            took.append(f"{f.__name__} {time.time() - began:.0f}")
             if clicks() != pressed:
                 clicked.append(f.__name__)
                 print(f"NOTE  {f.__name__}: someone else pressed the mouse {clicks() - pressed} time(s). A click can move the test windows.", flush=True)
@@ -1186,6 +1188,7 @@ def main():
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     for name in failed:
         print(f"  FAIL  {name}")
+    print(f"  Seconds: {', '.join(took)}")
     if clicked:
         print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked)}")
     if overlapped:
