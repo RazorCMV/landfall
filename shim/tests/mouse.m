@@ -5,7 +5,8 @@
 #include <time.h>
 
 enum { MARK = 0x484d4d53 };
-static unsigned moves, leaked, events[2][3];
+static unsigned moves, leaked, events[2][3], passed, native_ups;
+static CGPoint release_point;
 static uint32_t target[2];
 
 void hm_post(const hm_event *ev) {
@@ -14,6 +15,15 @@ void hm_post(const hm_event *ev) {
         return;
     }
     assert(ev->a <= 1 && ev->kind >= HM_EV_MOUSE_DOWN && ev->kind <= HM_EV_MOUSE_UP);
+    if (ev->kind == HM_EV_MOUSE_UP) {
+        assert(ev->b <= 1);
+        if (!ev->b) {
+            assert(!ev->a);
+            release_point = CGPointMake(ev->x, ev->y);
+            native_ups++;
+            return;
+        }
+    }
     events[ev->a][ev->kind - HM_EV_MOUSE_DOWN]++;
     if (ev->kind == HM_EV_MOUSE_DOWN) {
         assert(ev->b == 15);
@@ -34,17 +44,24 @@ static CGEventRef guard(CGEventTapProxy proxy, CGEventType type, CGEventRef e, v
     (void)proxy;
     (void)info;
     if (!e || CGEventGetIntegerValueField(e, kCGEventSourceUserData) != MARK) return e;
-    if (type != kCGEventMouseMoved) leaked++;
+    if (type != kCGEventMouseMoved) {
+        if (CGEventGetFlags(e) & kCGEventFlagMaskCommand) leaked++;
+        else passed++;
+    }
     return NULL;
 }
 
-static void mouse(CGEventType type, CGPoint p, CGMouseButton button) {
+static void send_mouse(CGEventType type, CGPoint p, CGMouseButton button, CGEventFlags flags) {
     CGEventRef e = CGEventCreateMouseEvent(NULL, type, p, button);
-    CGEventSetFlags(e, kCGEventFlagMaskShift | kCGEventFlagMaskCommand |
-                       kCGEventFlagMaskAlternate | kCGEventFlagMaskControl);
+    CGEventSetFlags(e, flags);
     CGEventSetIntegerValueField(e, kCGEventSourceUserData, MARK);
     CGEventPost(kCGSessionEventTap, e);
     CFRelease(e);
+}
+
+static void mouse(CGEventType type, CGPoint p, CGMouseButton button) {
+    send_mouse(type, p, button, kCGEventFlagMaskShift | kCGEventFlagMaskCommand |
+                                kCGEventFlagMaskAlternate | kCGEventFlagMaskControl);
 }
 
 int main(void) {
@@ -91,6 +108,12 @@ int main(void) {
         mouse(kCGEventRightMouseDown, point, kCGMouseButtonRight);
         mouse(kCGEventRightMouseDragged, point, kCGMouseButtonRight);
         mouse(kCGEventRightMouseUp, point, kCGMouseButtonRight);
+        send_mouse(kCGEventLeftMouseDown, point, kCGMouseButtonLeft, 0);
+        send_mouse(kCGEventLeftMouseDragged, point, kCGMouseButtonLeft, 0);
+        send_mouse(kCGEventLeftMouseUp, point, kCGMouseButtonLeft, 0);
+        send_mouse(kCGEventRightMouseDown, point, kCGMouseButtonRight, 0);
+        send_mouse(kCGEventRightMouseDragged, point, kCGMouseButtonRight, 0);
+        send_mouse(kCGEventRightMouseUp, point, kCGMouseButtonRight, 0);
         pump(.08);
         [panel setFrameOrigin:NSMakePoint(320, 100)];
         pump(.03);
@@ -112,6 +135,7 @@ int main(void) {
         fprintf(stderr, "Mouse moves %u, leaked %u, window %u, left %u, right %u\n",
             moves, leaked, wid, target[0], target[1]);
         assert(moves && moves == before && !leaked);
+        assert(passed == 6 && native_ups == 1 && CGPointEqualToPoint(release_point, point));
         for (int button = 0; button < 2; button++) {
             assert(target[button] == wid);
             for (int i = 0; i < 3; i++) assert(events[button][i] == 1);

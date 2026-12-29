@@ -22,6 +22,10 @@ priv struct Shell {
     only: str = ""
     ignored: Set<u32> = []
     stats: hm.perf.Stats
+    /// A native drag in progress: the last move or resize the user made with the button down.
+    /// It reaches the core once, when the button is released, so the core never fights the drag.
+    holding: bool = false
+    held: hm.platform.RawEvent = hm.platform.RawEvent {}
 }
 
 priv fn home() -> str needs { std.sys.Env } {
@@ -200,6 +204,27 @@ priv fn skip_unmanaged(mut sh: Shell, raw: hm.platform.RawEvent, now: u64) -> bo
     true
 }
 
+/// The user is dragging a window with the button down. Remember where it is and let the
+/// border follow, but do not tell the core yet.
+priv fn hold(mut sh: Shell, raw: hm.platform.RawEvent, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
+    if sh.holding && sh.held.wid != raw.wid { release_held(mut sh, now) }
+    // A drag that resized at any point ends as a resize, even if the last report is a move.
+    let resized = raw.kind == hm.platform.EV_WINDOW_RESIZED || (sh.holding && sh.held.kind == hm.platform.EV_WINDOW_RESIZED)
+    sh.held = raw
+    if resized { sh.held.kind = hm.platform.EV_WINDOW_RESIZED }
+    sh.holding = true
+    sh.eng.sync(raw.wid, Rect { x: raw.x, y: raw.y, w: raw.w, h: raw.h })
+}
+
+/// The button was released: the drag result goes to the core as one event.
+priv fn release_held(mut sh: Shell, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
+    if !sh.holding { return }
+    sh.holding = false
+    if hm.platform.to_event(sh.held) is .Some(ev) {
+        dispatch(mut sh, ev, now)
+    }
+}
+
 priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let sock = sock_path()
     let probe: Vec<u8> = Vec.filled(64, 0)
@@ -245,11 +270,16 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
             sh.running = false
         } else if k == hm.platform.EV_IPC {
             handle_ipc(mut sh, raw.a, now)
+        } else if k == hm.platform.EV_MOUSE_UP && raw.b == 0 {
+            release_held(mut sh, now)
+        } else if (k == hm.platform.EV_WINDOW_MOVED || k == hm.platform.EV_WINDOW_RESIZED) && raw.a != 0 {
+            hold(mut sh, raw, now)
         } else {
             if k == hm.platform.EV_WINDOW_MOVED || k == hm.platform.EV_WINDOW_RESIZED {
                 sh.eng.sync(raw.wid, Rect { x: raw.x, y: raw.y, w: raw.w, h: raw.h })
             } else if k == hm.platform.EV_WINDOW_DESTROYED {
                 sh.eng.forget(raw.wid)
+                if sh.holding && sh.held.wid == raw.wid { sh.holding = false }
             }
             if hm.platform.to_event(raw) is .Some(ev) {
                 dispatch(mut sh, ev, now)
