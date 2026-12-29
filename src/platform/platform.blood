@@ -1,0 +1,88 @@
+/// Adapter between raw shim records and the core vocabulary. Shell code: no decisions here.
+namespace hm.platform
+
+priv const STR_CAP: u64 = 512
+
+priv fn text_of(buf: [u8], n: u64) -> str {
+    let len = if n > buf.len() { buf.len() } else { n }
+    std.text.from_utf8_slice(buf[0..len]) ?? ""
+}
+
+pub fn window_title(wid: u32) -> str needs { Shim } {
+    let buf: Vec<u8> = Vec.filled(STR_CAP, 0)
+    let n = Shim.window_title(wid, mut buf)
+    text_of(buf, n)
+}
+
+pub fn window_app_id(wid: u32) -> str needs { Shim } {
+    let buf: Vec<u8> = Vec.filled(STR_CAP, 0)
+    let n = Shim.window_app_id(wid, mut buf)
+    text_of(buf, n)
+}
+
+pub fn window_app_name(wid: u32) -> str needs { Shim } {
+    let buf: Vec<u8> = Vec.filled(STR_CAP, 0)
+    let n = Shim.window_app_name(wid, mut buf)
+    text_of(buf, n)
+}
+
+priv fn rect_of(raw: RawEvent) -> hm.Rect {
+    hm.Rect { x: raw.x, y: raw.y, w: raw.w, h: raw.h }
+}
+
+/// Everything the platform knows about a window right now.
+pub fn window_info(wid: u32) -> hm.WindowInfo needs { Shim } {
+    let raw = RawWindowInfo {}
+    let _found = Shim.window_info(wid, mut raw)
+    hm.WindowInfo {
+        wid
+        pid: raw.pid
+        flags: raw.flags
+        rect: hm.Rect { x: raw.x, y: raw.y, w: raw.w, h: raw.h }
+        app_id: window_app_id(wid)
+        app_name: window_app_name(wid)
+        title: window_title(wid)
+    }
+}
+
+pub fn monitors() -> Vec<hm.Monitor> needs { Shim } {
+    let raw: Vec<RawMonitor> = Vec.filled(16, RawMonitor {})
+    let n = Shim.monitors(mut raw)
+    let out: Vec<hm.Monitor> = []
+    for i in 0..n {
+        let m = raw[i]
+        out.push(hm.Monitor {
+            id: m.id
+            is_main: m.is_main != 0
+            frame: hm.Rect { x: m.x, y: m.y, w: m.w, h: m.h }
+            usable: hm.Rect { x: m.vx, y: m.vy, w: m.vw, h: m.vh }
+            scale: m.scale
+            hz: m.hz
+        })
+    }
+    out
+}
+
+/// Maps a raw window, input or monitor event to a core event. Events the event loop
+/// handles itself (frame, ipc, quit) and unknown kinds give `.None`.
+pub fn to_event(raw: RawEvent) -> Option<hm.Event> needs { Shim } {
+    let k = raw.kind
+    if k == EV_WINDOW_CREATED { return .Some(.WindowCreated(window_info(raw.wid))) }
+    if k == EV_WINDOW_DESTROYED { return .Some(.WindowDestroyed(raw.wid)) }
+    if k == EV_WINDOW_FOCUSED { return .Some(.WindowFocused(raw.wid)) }
+    if k == EV_WINDOW_MOVED { return .Some(.WindowMoved { wid: raw.wid, rect: rect_of(raw) }) }
+    if k == EV_WINDOW_RESIZED { return .Some(.WindowResized { wid: raw.wid, rect: rect_of(raw) }) }
+    if k == EV_WINDOW_MINIMIZED { return .Some(.WindowMinimized(raw.wid)) }
+    if k == EV_WINDOW_DEMINIMIZED { return .Some(.WindowDeminimized(raw.wid)) }
+    if k == EV_APP_HIDDEN { return .Some(.AppHidden(raw.pid)) }
+    if k == EV_APP_SHOWN { return .Some(.AppShown(raw.pid)) }
+    if k == EV_TITLE_CHANGED { return .Some(.TitleChanged { wid: raw.wid, title: window_title(raw.wid) }) }
+    if k == EV_NATIVE_FULLSCREEN { return .Some(.NativeFullscreen { wid: raw.wid, on: raw.a != 0 }) }
+    if k == EV_HOTKEY { return .Some(.Hotkey { id: raw.a, repeat: raw.b != 0 }) }
+    if k == EV_MONITORS_CHANGED { return .Some(.MonitorsChanged(monitors())) }
+    if k == EV_MOUSE_MOVED { return .Some(.MouseMoved { x: raw.x, y: raw.y }) }
+    if k == EV_MOUSE_DOWN { return .Some(.MouseDown { x: raw.x, y: raw.y, button: raw.a, mods: raw.b, wid: raw.wid }) }
+    if k == EV_MOUSE_DRAG { return .Some(.MouseDrag { x: raw.x, y: raw.y, button: raw.a }) }
+    if k == EV_MOUSE_UP { return .Some(.MouseUp { x: raw.x, y: raw.y, button: raw.a }) }
+    .None
+}
