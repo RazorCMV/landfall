@@ -23,9 +23,10 @@ decoration {
 
 animations {
     enabled = true
-    # hyprmac only. Set false if apps stutter during animations.
-    # A window then takes its new size at once and only slides into place.
-    live_resize = true
+    # hyprmac only. A window takes its new size at once and slides into place.
+    # That stays smooth with every app. Set true to resize on every frame instead,
+    # which looks like Hyprland but stutters with browsers and other heavy apps.
+    live_resize = false
 
     bezier = myBezier, 0.05, 0.9, 0.1, 1.05
 

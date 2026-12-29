@@ -8,7 +8,8 @@ priv fn rule(name: str, speed: f64, curve: str) -> hm.config.AnimRule {
 
 /// Every window move is linear and takes 700 ms.
 priv fn linear_cfg() -> hm.config.Animations {
-    hm.config.Animations { rules: [rule("windows", 7.0, "linear"), rule("workspaces", 6.0, "linear")] }
+    // These tests describe interpolation of the whole rect, so they ask for it.
+    hm.config.Animations { live_resize: true, rules: [rule("windows", 7.0, "linear"), rule("workspaces", 6.0, "linear")] }
 }
 
 priv fn box(x: f64, y: f64, w: f64, h: f64) -> hm.Rect {
@@ -77,6 +78,7 @@ test "overshoot passes the target and settles on it" {
 
 test "overshoot never emits a negative size" {
     let cfg = hm.config.Animations {
+        live_resize: true
         beziers: [hm.config.Bezier { name: "wild", x1: 0.3, y1: 2.0, x2: 0.6, y2: 2.0 }]
         rules: [rule("windows", 10.0, "wild")]
     }
@@ -228,6 +230,7 @@ test "an unknown curve name uses the default bezier" {
 
 test "an opening window pops in around its center" {
     let cfg = hm.config.Animations {
+        live_resize: true
         rules: [hm.config.AnimRule { name: "windowsIn", speed: 10.0, curve: "linear", style: "popin 60%" }]
     }
     let goal = box(100.0, 100.0, 400.0, 200.0)
