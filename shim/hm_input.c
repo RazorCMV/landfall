@@ -163,7 +163,8 @@ static CGEventRef button_event(CGEventType type, CGEventRef event) {
     uint32_t mods = modifiers(CGEventGetFlags(event));
     // Own the whole gesture, including its up if a modifier was released first.
     if (down) dragging[right] = mouse_mods && mods == mouse_mods;
-    if (!dragging[right]) return event;
+    bool swallowed = dragging[right];
+    if (!swallowed && type != kCGEventLeftMouseUp) return event;
     CGPoint p = CGEventGetLocation(event);
     hm_event e = {.a = right, .b = mods, .x = p.x, .y = p.y};
     if (down) {
@@ -175,12 +176,13 @@ static CGEventRef button_event(CGEventType type, CGEventRef event) {
     } else if (up) {
         dragging[right] = false;
         e.kind = HM_EV_MOUSE_UP;
+        e.b = swallowed;
         hm_post(&e);
     } else {
         e.kind = HM_EV_MOUSE_DRAG;
         hm_post_coalesced(&e);
     }
-    return NULL;
+    return swallowed ? NULL : event;
 }
 
 static void post_move(CFRunLoopTimerRef timer, void *info) {
