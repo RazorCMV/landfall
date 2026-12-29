@@ -3,6 +3,7 @@
 //
 // Usage: realapps-ax launch APP.app [--open FILE] [ARGS...]   Prints the pid of a NEW instance.
 //        realapps-ax press PID CHAR     Presses the menu item with the shortcut Command+CHAR.
+//        realapps-ax frame PID WID X Y W H   Sets a window's frame, as an app does to itself.
 //        realapps-ax windows PID        Lists the app's windows as a JSON array.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -84,6 +85,20 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[1], "press") && argc == 4) {
             id bar = attr(app, kAXMenuBarAttribute);
             return bar && press((__bridge AXUIElementRef)bar, @(argv[3]), 0) ? 0 : 1;
+        }
+        if (!strcmp(argv[1], "frame") && argc == 8) {
+            for (id w in (NSArray *)attr(app, kAXWindowsAttribute)) {
+                AXUIElementRef e = (__bridge AXUIElementRef)w;
+                CGWindowID wid = 0;
+                _AXUIElementGetWindow(e, &wid);
+                if (wid != (CGWindowID)atoi(argv[3])) continue;
+                CGPoint p = {atof(argv[4]), atof(argv[5])};
+                CGSize s = {atof(argv[6]), atof(argv[7])};
+                AXError a = AXUIElementSetAttributeValue(e, kAXPositionAttribute, CFBridgingRelease(AXValueCreate(kAXValueCGPointType, &p)));
+                AXError b = AXUIElementSetAttributeValue(e, kAXSizeAttribute, CFBridgingRelease(AXValueCreate(kAXValueCGSizeType, &s)));
+                return a || b ? 1 : 0;
+            }
+            return 1;
         }
         if (!strcmp(argv[1], "windows")) {
             windows(app);

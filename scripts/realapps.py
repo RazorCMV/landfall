@@ -5,6 +5,7 @@ Usage: scripts/realapps.py [group...]    Without names it runs all. Groups: see 
        HYPRMAC_BIN=<file>       Tests that binary. The default is build/hyprmac.
        REALAPPS_OUT=<dir>       Keeps the raw samples and the numbers of each group.
        REALAPPS_ROUNDS=<n>      Repeats both modes n times. One round takes about 40 seconds per group.
+       REALAPPS_ONLY=<name,...> Runs only those scenarios. Example: open,close
 
 Every app is a separate instance started here and managed by pid. Instances the user runs
 are never managed, moved or closed. Bounds come from the window server (tools/winpos).
@@ -31,6 +32,7 @@ AX = str(ROOT / "build/tools/realapps-ax")
 HYPRMAC = os.environ.get("HYPRMAC_BIN", str(ROOT / "build/hyprmac"))
 OUT = os.environ.get("REALAPPS_OUT")
 ROUNDS = int(os.environ.get("REALAPPS_ROUNDS", "1"))
+ONLY = os.environ.get("REALAPPS_ONLY", "swap,togglesplit,setlayout,workspace,burst,nudge,open,close").split(",")
 
 # The first name is the reference: test windows that cost nothing to resize.
 GROUPS = {
@@ -75,6 +77,7 @@ animations {
 """
 BETWEEN = 2 * (5 + 2)   # window edge to window edge
 TOL = 2.0               # points
+GRID = 20.0             # points
 NEAR = 8.0              # points. Closer than this the curve creeps and whole-point steps get rare
 SETTLE = 1.15           # seconds. The animation takes 0.7
 LATE_MS = 1000          # any change after this is jitter
@@ -150,7 +153,7 @@ class Group:
         self.pids, self.kinds, self.procs = {}, {}, []
         self.daemon = None
         self.sock = work / "s"
-        self.rows, self.bugs, self.disturbed = [], [], 0
+        self.rows, self.bugs, self.disturbed = [], {}, 0
 
     # ---- apps ----
 
@@ -259,9 +262,10 @@ class Group:
             self.bug("focus", f"focuswindow {wid} ({self.kind_of(c[wid])}) left the focus on {self.active()}")
         return wid
 
-    def bug(self, scenario, text):
-        self.bugs.append((self.mode, scenario, text))
-        print(f"  BUG  live_resize={self.mode}  {scenario}: {text}", flush=True)
+    def bug(self, scenario, text, kind="BROKEN"):
+        """Repeats of one kind in one scenario are counted, and the first one is shown."""
+        key = (kind, self.mode, scenario)
+        self.bugs.setdefault(key, []).append(text)
 
     # ---- one measured action ----
 
@@ -361,12 +365,16 @@ class Group:
         """The windows are where hyprmac says and do not cover each other."""
         shown = {w: c for w, c in clients.items() if c["workspace"]["id"] == json.loads(self.ask("-j activeworkspace"))["id"]}
         for w, c in shown.items():
-            if w in real and far(real[w], c["rect"]) > TOL:
-                self.bug(scenario, f"{self.kind_of(c)} {w} is at {real[w]}, its tile is {c['rect']}")
+            if w not in real or far(real[w], c["rect"]) <= TOL:
+                continue
+            # Same corner, other size: the app refused. A few points are the character grid of a terminal.
+            corner, size = far(real[w][:2], c["rect"][:2]), far(real[w][2:], c["rect"][2:])
+            kind = "STUCK" if corner > TOL else "REFUSED" if size > GRID else "GRID"
+            self.bug(scenario, f"{self.kind_of(c)} {w} is at {real[w]}, its tile is {c['rect']}", kind)
         tiles = {w: real[w] for w, c in shown.items() if w in real and not c["floating"] and not c.get("fullscreen")}
         depth = overlap(tiles.values())
         if depth > 0:
-            self.bug(scenario, f"tiles overlap by {depth:g} pt: {[(self.kind_of(clients[w]), r) for w, r in tiles.items()]}")
+            self.bug(scenario, f"tiles overlap by {depth:g} pt: {[(self.kind_of(clients[w]), r) for w, r in tiles.items()]}", "OVERLAP")
 
     # ---- scenarios ----
 
@@ -376,14 +384,14 @@ class Group:
         if reply.strip() != "ok":
             raise RuntimeError(f"keyword: {reply}")
         self.leftmost()
-        for d in "rl":
+        for d in "rl" * ("swap" in ONLY):
             self.measure("swap", lambda: self.do(f"swapwindow {d}"))
-        for _ in range(2):
+        for _ in range(2 * ("togglesplit" in ONLY)):
             self.measure("togglesplit", lambda: self.do("togglesplit"))
-        for layout in ("master", "dwindle"):
+        for layout in ("master", "dwindle") * ("setlayout" in ONLY):
             self.measure("setlayout", lambda: self.do(f"setlayout {layout}"))
         me = self.leftmost()
-        for ws in "21":
+        for ws in "21" * ("workspace" in ONLY):
             self.measure("workspace", lambda: self.do(f"workspace {ws}"))
         if self.active() != me:
             self.bug("workspace", f"focus came back to {self.active()}, not {me}")
@@ -394,7 +402,21 @@ class Group:
             for i in range(30):
                 self.do("resizeactive -40 0" if 7 <= i < 22 else "resizeactive 40 0")
                 time.sleep(max(0, start + (i + 1) / 30 - time.perf_counter()))
-        self.measure("burst", burst)
+        if "burst" in ONLY:
+            self.measure("burst", burst)
+        if "nudge" in ONLY:
+            # An app that changes its own frame gets its tile back.
+            wid, c = next((w, c) for w, c in self.clients().items() if self.kind_of(c) != "?")
+            x, y, w, h = c["rect"]
+            args = [AX, "frame", str(c["pid"]), str(wid)]
+            self.measure("move only", lambda: subprocess.run(args + [str(v) for v in (x + 90, y + 60, w, h)], check=True))
+            self.measure("move+size", lambda: subprocess.run(args + [str(v) for v in (x + 90, y + 60, w - 150, h - 150)], check=True))
+            self.do("setlayout master")
+            time.sleep(1)
+            self.do("setlayout dwindle")
+            time.sleep(1)
+        if "open" not in ONLY and "close" not in ONLY:
+            return
         old = set(self.clients())
         self.measure("open", lambda: self.app(kinds[-1]), wait=2.0)
         new = set(self.clients()) - old
@@ -438,7 +460,7 @@ class Group:
         for live in (True, False) * ROUNDS:
             self.run_mode(live, kinds)
         if OUT:
-            Path(OUT, f"{self.name}-{os.getpid()}.json").write_text(json.dumps({"rows": self.rows, "bugs": self.bugs}))
+            Path(OUT, f"{self.name}-{os.getpid()}.json").write_text(json.dumps({"rows": self.rows, "bugs": [[*k, v] for k, v in self.bugs.items()]}))
 
     def close(self):
         if self.daemon:
@@ -496,7 +518,9 @@ def inside(name):
     finally:
         g.close()
         if g.rows:
-            report([r for r in g.rows])
+            report(g.rows)
+        for (kind, mode, scenario), texts in sorted(g.bugs.items()):
+            print(f"  {kind:8} live_resize={mode:5} {scenario}, {len(texts)} times: {texts[0]}")
         if g.disturbed:
             print(f"  {g.disturbed} measurements left out: another live test ran at the same time.")
         shutil.rmtree(work, ignore_errors=True)
