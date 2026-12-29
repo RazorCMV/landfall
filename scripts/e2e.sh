@@ -1,6 +1,6 @@
 #!/bin/sh
 # Live end-to-end test of build/hyprmac on this Mac. It touches only windows of tools/testwin.
-# Usage: scripts/e2e.sh [scenario...]     Without names it runs all, in four turns of under a
+# Usage: scripts/e2e.sh [scenario...]     Without names it runs all, in five turns of about a
 # minute. Names: see scripts/e2e.py.
 # HYPRMAC_BIN=<file> tests that binary instead of building this checkout.
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
@@ -53,6 +53,7 @@ trap 'cleanup; exit 130' INT TERM HUP
 
 # One turn on the screen. aero-off waits until no other live test runs.
 turn() {
+    echo "$@" >> "$work/planned"
     "$aero_off" /usr/bin/env python3 "$root/scripts/${HYPRMAC_E2E:-e2e.py}" "$work" "$@" &
     runner=$!
     wait "$runner"
@@ -68,6 +69,7 @@ else
     turn tiling focus movement workspaces floating layouts closing leaving requests extras borders second stubborn
     turn nativedrag mousebinds
     turn hotkeys races
+    turn scrolling columns scrollmotion
     turn latency smoothness moveonly slowapp idle
 fi
 [ -n "$HYPRMAC_E2E" ] || /usr/bin/env python3 "$root/scripts/e2e.py" "$work" --summary

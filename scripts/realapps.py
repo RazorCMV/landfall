@@ -6,6 +6,7 @@ Usage: scripts/realapps.py [group...]    Without names it runs all. Groups: see 
        REALAPPS_OUT=<dir>       Keeps the raw samples and the numbers of each group.
        REALAPPS_ROUNDS=<n>      Repeats both modes n times. One round takes about 40 seconds per group.
        REALAPPS_ONLY=<name,...> Runs only those scenarios. Example: open,close
+       REALAPPS_MODES=<m,...>   Values of live_resize to test. The default is false,true.
 
 Every app is a separate instance started here and managed by pid. Instances the user runs
 are never managed, moved or closed. Bounds come from the window server (tools/winpos).
@@ -29,10 +30,12 @@ WINPOS = str(ROOT / "build/tools/winpos")
 # Not hmtestwin: the e2e suite manages every process of that name.
 TESTWIN = str(ROOT / "build/tools/realapps-win")
 AX = str(ROOT / "build/tools/realapps-ax")
+INPUT = str(ROOT / "build/tools/hminput")
 HYPRMAC = os.environ.get("HYPRMAC_BIN", str(ROOT / "build/hyprmac"))
 OUT = os.environ.get("REALAPPS_OUT")
 ROUNDS = int(os.environ.get("REALAPPS_ROUNDS", "1"))
-ONLY = os.environ.get("REALAPPS_ONLY", "swap,togglesplit,setlayout,workspace,burst,nudge,dialogs,open,close").split(",")
+ONLY = os.environ.get("REALAPPS_ONLY", "swap,togglesplit,setlayout,workspace,burst,nudge,dialogs,static,focus,open,close").split(",")
+MODES = os.environ.get("REALAPPS_MODES", "false,true").split(",")
 
 # The first name is the reference: test windows that cost nothing to resize.
 GROUPS = {
@@ -42,6 +45,9 @@ GROUPS = {
     "terminal": ["terminal"] * 3,
     "textedit": ["textedit"] * 3,
     "mix": ["brave", "brave", "ghostty", "terminal"],
+    "brave4": ["brave"] * 4,
+    "native": ["textedit", "terminal", "ghostty"],
+    "pair": ["brave", "ghostty"],
 }
 APPS = {
     "brave": "/Applications/Brave Browser.app",
@@ -106,6 +112,13 @@ def others():
     folder = Path(os.environ.get("TMPDIR", "/tmp")) / "hyprmac-aero-off"
     pids = [int(f.suffix[1:]) for f in folder.glob("pid.*")]
     return [p for p in pids if p != os.getppid() and alive(p)]
+
+
+def shaken():
+    """Something else moved windows during this run: another live test, or AeroSpace, which
+    answers its command line only while it is tiling."""
+    aero = shutil.which("aerospace", path="/opt/homebrew/bin:/usr/local/bin")
+    return bool(others()) or bool(aero) and subprocess.run([aero, "list-workspaces", "--focused"], capture_output=True).returncode == 0
 
 
 def cpu_seconds(pids):
@@ -295,7 +308,7 @@ class Group:
             folder = Path(OUT)
             folder.mkdir(parents=True, exist_ok=True)
             shutil.copy(file, folder / f"{self.name}-{self.mode}-{scenario}-{t0}.txt")
-        if others():
+        if shaken():
             self.disturbed += 1
             return after
         tracks = {}
@@ -304,6 +317,8 @@ class Group:
             if f[0] != "#":
                 tracks.setdefault(int(f[2]), []).append((int(f[0]), tuple(map(float, f[3:7]))))
         self.check(scenario, after, bounds(list(self.pids.values())))
+        self.check_focus(scenario)
+        depth, covered = self.cover(tracks, set(after), t0)
         for wid in after:
             if wid not in before or wid not in tracks:
                 continue
@@ -313,20 +328,23 @@ class Group:
                 self.rows.append(m)
         # Burst and swap overlap by design of the motion. A plain layout change should not.
         self.rows.append({"scenario": scenario, "mode": self.mode, "group": self.name, "app": "*",
-                          "overlap": self.deepest(tracks, set(before) & set(after), t0),
+                          "overlap": depth, "covered": covered,
                           "daemon_cpu": used[0], "app_cpu": used[1], "pacing": stats["frame_pacing"],
                           "frame_time": stats["frame_time"], "input": stats["input_latency"]})
         return after
 
     @staticmethod
-    def deepest(tracks, wids, t0):
-        """The deepest overlap between windows at any time during the action."""
-        now, worst = {}, 0.0
+    def cover(tracks, wids, t0):
+        """The deepest overlap between windows during the action, and for how long
+        windows overlapped more than they do at the end."""
+        now, seen = {}, []
         for t, wid, r in sorted((t, w, r) for w in wids for t, r in tracks.get(w, [])):
             now[wid] = r
             if t >= t0:
-                worst = max(worst, overlap(now.values()))
-        return worst
+                seen.append((t, overlap(now.values())))
+        rest = seen[-1][1] if seen else 0.0
+        deep = [i for i, (_, d) in enumerate(seen) if d > rest + TOL]
+        return max((d for _, d in seen), default=0.0), (seen[deep[-1] + 1][0] - seen[deep[0]][0]) / 1e6 if deep else 0.0
 
     @staticmethod
     def motion(track, t0, t1):
@@ -379,10 +397,20 @@ class Group:
         if depth > 0:
             self.bug(scenario, f"tiles overlap by {depth:g} pt: {[(self.kind_of(clients[w]), r) for w, r in tiles.items()]}", "OVERLAP")
 
+    def key_window(self):
+        """The frontmost process and its focused window, from macOS."""
+        return tuple(map(int, subprocess.check_output([AX, "focus", "0"], text=True).split()[1:3]))
+
+    def check_focus(self, scenario):
+        want = self.active()
+        pid, wid = self.key_window()
+        if want and wid != want:
+            self.bug(scenario, f"hyprmac says {want} is focused, the keyboard is in {wid} of pid {pid}", "FOCUS")
+
     # ---- scenarios ----
 
-    def run_mode(self, live, kinds):
-        self.mode = "true" if live else "false"
+    def run_mode(self, mode, kinds):
+        self.mode = mode
         reply = self.ask(f"keyword animations:live_resize {self.mode}")
         if reply.strip() != "ok":
             raise RuntimeError(f"keyword: {reply}")
@@ -408,39 +436,123 @@ class Group:
         if "burst" in ONLY:
             self.measure("burst", burst)
         if "nudge" in ONLY:
-            # An app that changes its own frame gets its tile back.
-            wid, c = next((w, c) for w, c in self.clients().items() if self.kind_of(c) != "?")
-            x, y, w, h = c["rect"]
-            args = [AX, "frame", str(c["pid"]), str(wid)]
-            self.measure("move only", lambda: subprocess.run(args + [str(v) for v in (x + 90, y + 60, w, h)], check=True))
-            self.measure("move+size", lambda: subprocess.run(args + [str(v) for v in (x + 90, y + 60, w - 150, h - 150)], check=True))
-            if self.kind_of(c) != "testwin":
-                self.do(f"focuswindow address:0x{wid:x}")
-                time.sleep(0.3)
-                self.measure("menu zoom", lambda: subprocess.run([AX, "menu", str(c["pid"]), "Zoom"], check=True))
-            # A new layout puts a stuck window right again.
-            self.do("setlayout master")
-            time.sleep(1)
-            self.do("setlayout dwindle")
-            time.sleep(1)
+            self.nudge(kinds)
+        if "static" in ONLY:
+            self.static()
+        if "focus" in ONLY and len(self.clients()) == 2:
+            self.focus()
         if "dialogs" in ONLY:
             self.dialogs()
         if "open" not in ONLY and "close" not in ONLY:
             return
-        old = set(self.clients())
-        self.measure("open", lambda: self.app(kinds[-1]), wait=2.0)
-        new = set(self.clients()) - old
-        if len(new) != 1:
-            self.bug("open", f"{len(new)} new windows instead of 1")
-            return
-        wid = new.pop()
-        if self.active() != wid:
-            self.bug("open", f"focus is on {self.active()}, not on the new window {wid}")
-            self.do(f"focuswindow address:0x{wid:x}")
+        for kind in dict.fromkeys(kinds):
+            old = set(self.clients())
+            self.measure("open", lambda: self.app(kind), wait=2.0)
+            now = set(self.clients())
+            if len(now - old) != 1:
+                self.bug("open", f"{kind}: {len(now - old)} new windows instead of 1")
+                continue
+            if old - now:
+                self.bug("open", f"{kind}: the new window is a tab in place of {old - now}", "TAB")
+            wid = (now - old).pop()
+            if self.active() != wid:
+                self.bug("open", f"{kind}: focus is on {self.active()}, not on the new window {wid}", "FOCUS")
+                self.do(f"focuswindow address:0x{wid:x}")
+                time.sleep(0.3)
+            self.measure("close", lambda: self.do("killactive"), wait=1.4)
+            if set(self.clients()) != old:
+                self.bug("close", f"{kind}: windows {sorted(old)} became {sorted(self.clients())}")
+
+    def nudge(self, kinds):
+        """An app that changes its own frame gets its tile back."""
+        for kind in dict.fromkeys(kinds):
+            for what in ("move only", "move+size", "menu zoom", "zoom again"):
+                wid, c = next((w, c) for w, c in self.clients().items() if self.kind_of(c) == kind)
+                x, y, w, h = c["rect"]
+                if "zoom" in what:
+                    if kind == "testwin":
+                        continue
+                    self.do(f"focuswindow address:0x{wid:x}")
+                    time.sleep(0.3)
+                    args = [AX, "menu", str(c["pid"]), "Zoom"]
+                else:
+                    less = 150 if "size" in what else 0
+                    args = [AX, "frame", str(c["pid"]), str(wid)] + [str(v) for v in (x + 90, y + 60, w - less, h - less)]
+                self.measure(what, lambda: subprocess.run(args, check=True), wait=1.6)
+        # A new layout puts a stuck window right again.
+        self.do("setlayout master")
+        time.sleep(1)
+        self.do("setlayout dwindle")
+        time.sleep(1.2)
+        self.check("layout after zoom", self.clients(), bounds(list(self.pids.values())))
+
+    def static(self):
+        """Where the windows rest in both layouts, and what covers what."""
+        s = json.loads(subprocess.check_output([WINPOS, "--screens"]))[0]
+        for layout in ("master", "dwindle"):
+            self.do(f"setlayout {layout}")
+            time.sleep(1.4)
+            clients, real = self.clients(), bounds(list(self.pids.values()))
+            print(f"  resting, {layout}, {len(clients)} windows", flush=True)
+            for w, c in clients.items():
+                r = real.get(w, (0, 0, 0, 0))
+                off = max(0, r[0] + r[2] - s["x"] - s["w"]), max(0, r[1] + r[3] - s["y"] - s["h"])
+                over = [f"{overlap([r, real[o]]):g} pt with {self.kind_of(clients[o])} {o}" for o in clients if o != w and o in real and overlap([r, real[o]]) > 0]
+                print(f"    {self.kind_of(c)} {w}: tile {c['rect']}, real {r}, off screen {off}, overlap {over or 'none'}", flush=True)
+
+    def focus(self):
+        """How long until macOS agrees with a focus change: by dispatch, then by moving the mouse."""
+        home = subprocess.check_output([INPUT, "cursor"], text=True).split()
+        left, right = sorted(self.clients().items(), key=lambda x: x[1]["rect"][0])
+        self.do(f"focuswindow address:0x{left[0]:x}")
+        time.sleep(0.5)
+        for way in ("movefocus", "mouse"):
+            self.ask(f"keyword input:follow_mouse {int(way == 'mouse')}")
             time.sleep(0.3)
-        self.measure("close", lambda: self.do("killactive"), wait=1.4)
-        if wid in self.clients():
-            self.bug("close", f"window {wid} is still open")
+            if way == "mouse":
+                self.hover(left[1]["rect"])
+                time.sleep(0.5)
+            log = open(self.work / "focus.txt", "w")
+            watch = self.watch = subprocess.Popen([AX, "focus", "60"], stdout=log)
+            time.sleep(0.3)
+            sent = []
+            for i in range(20):
+                wid, c = right if i % 2 == 0 else left
+                sent.append((now_ns(), wid, c))
+                if way == "mouse":
+                    self.hover(c["rect"])
+                    # hminput moves in steps. The clock starts when the cursor has arrived.
+                    sent[-1] = (now_ns(), wid, c)
+                else:
+                    self.do("movefocus r" if i % 2 == 0 else "movefocus l")
+                time.sleep(0.6)
+                if self.active() != wid:
+                    self.bug(way, f"hyprmac focus is on {self.active()}, not {wid} ({self.kind_of(c)})", "FOCUS")
+            watch.terminate()
+            watch.wait()
+            seen = [tuple(map(int, line.split())) for line in (self.work / "focus.txt").read_text().splitlines()]
+            for name, hit in (("app in front", lambda f, w, c: f[1] == c["pid"]), ("window has the keyboard", lambda f, w, c: f[2] == w)):
+                times = {}
+                for i, (t, wid, c) in enumerate(sent):
+                    # Hovering changes focus while the cursor is still on its way.
+                    start, end = t - (300_000_000 if way == "mouse" else 0), sent[i + 1][0] - 300_000_000 if i < 19 else t + 10**9
+                    held = [f for f in seen if f[0] < end]
+                    since = None
+                    for f in reversed(held):
+                        if not hit(f, wid, c):
+                            break
+                        since = f[0]
+                    if since is None:
+                        self.bug(way, f"{name}: {held[-1][1:]} instead of {self.kind_of(c)} {wid}", "FOCUS")
+                    else:
+                        times.setdefault(self.kind_of(c), []).append((max(since, start) - t) / 1e6)
+                for kind, ms in times.items():
+                    print(f"  {way}, {name}, to {kind}: median {statistics.median(ms):.0f} ms, worst {max(ms):.0f} ms, {len(ms)} of 10", flush=True)
+        self.ask("keyword input:follow_mouse 0")
+        subprocess.run([INPUT, "move", *home])
+
+    def hover(self, rect):
+        subprocess.run([INPUT, "move", str(rect[0] + rect[2] / 2), str(rect[1] + rect[3] / 2)], check=True)
 
     def dialogs(self):
         """Tabs, sheets and panels must not become tiles or move the tiles."""
@@ -448,6 +560,11 @@ class Group:
                                 ("brave", "t", "new tab"), ("terminal", "t", "new tab"), ("ghostty", "t", "new tab")):
             if kind not in self.pids:
                 continue
+            while others():
+                time.sleep(0.5)
+            wid = next(w for w, c in self.clients().items() if self.kind_of(c) == kind)
+            self.do(f"focuswindow address:0x{wid:x}")
+            time.sleep(0.5)
             before, active = self.clients(), self.active()
             if not self.shortcut(kind, key):
                 self.bug(what, f"{kind}: no menu item for Command+{key.upper()}", "SKIPPED")
@@ -459,14 +576,20 @@ class Group:
             moved = [(w, before[w]["rect"], after[w]["rect"]) for w in before if w in after and far(before[w]["rect"], after[w]["rect"]) > TOL]
             if "tab" not in what and any(state == "tiled" for _, state in seen):
                 self.bug(what, f"{kind}: it became a tile at {seen}")
-            print(f"  {what} in {kind}: new windows {seen}, gone {gone}, moved {moved}, focus {active} -> {self.active()}", flush=True)
-            self.check(what, after, real)
+            noise = " (disturbed, ignore this)" if shaken() else ""
+            print(f"  {what} in {kind}: new windows {seen}, gone {gone}, moved {moved}, focus {active} -> {self.active()}{noise}", flush=True)
+            if not noise:
+                self.check(what, after, real)
+                self.check_focus(what)
             # Escape through the Cancel button of the front window, or close the extra tab.
             if "tab" in what:
                 self.shortcut(kind, "w")
             else:
                 subprocess.run([AX, "cancel", str(self.pids[kind])])
             time.sleep(1.2)
+            if shaken():
+                self.disturbed += 1
+                continue
             back = self.clients()
             if set(back) != set(before):
                 self.bug(what, f"{kind}: windows {sorted(before)} became {sorted(back)} after closing it")
@@ -501,8 +624,8 @@ class Group:
                 print(f"  {kind} {pid}: {subprocess.check_output([AX, 'windows', str(pid)], text=True).strip()}", flush=True)
         if len(got) != len(kinds):
             self.bug("start", f"{len(got)} managed windows, expected {len(kinds)}")
-        for live in (True, False) * ROUNDS:
-            self.run_mode(live, kinds)
+        for mode in MODES * ROUNDS:
+            self.run_mode(mode, kinds)
         if OUT:
             Path(OUT, f"{self.name}-{os.getpid()}.json").write_text(json.dumps({"rows": self.rows, "bugs": [[*k, v] for k, v in self.bugs.items()]}))
 
@@ -538,11 +661,11 @@ def report(rows):
         v = lambda k: [r[k] for r in g if r[k] is not None]
         print(f"  {mode:5} {scenario:11} {app:8} {med(v('pos_rate')):5.0f} {med(v('size_rate')):6.0f} {med(v('sizes')):5.0f} {med(v('gap')):5.0f} "
               f"{max(v('gap')):5.0f} {med(v('lag')):5.0f} {med(v('settle')):6.0f} {max(v('settle')):6.0f} {max(v('back')):5.0f} {sum(v('late')):4}")
-    print(f"  {'live':5} {'scenario':11} {'overlap':>7} {'fps':>5} {'dropped':>7} {'worst ms':>8} {'tick p99 us':>11} {'daemon cpu':>10} {'app cpu ms':>10}")
+    print(f"  {'live':5} {'scenario':11} {'overlap':>7} {'for ms':>6} {'fps':>5} {'dropped':>7} {'worst ms':>8} {'tick p99 us':>11} {'daemon cpu':>10} {'app cpu ms':>10}")
     for mode, scenario in dict.fromkeys((r["mode"], r["scenario"]) for r in rows):
         g = [r for r in rows if (r["mode"], r["scenario"], r["app"]) == (mode, scenario, "*")]
         p = [r["pacing"] for r in g]
-        print(f"  {mode:5} {scenario:11} {max(r['overlap'] for r in g):7.0f} {med([x['fps'] for x in p]):5.1f} {sum(x['dropped_frames'] for x in p):7} "
+        print(f"  {mode:5} {scenario:11} {max(r['overlap'] for r in g):7.0f} {max(r['covered'] for r in g):6.0f} {med([x['fps'] for x in p]):5.1f} {sum(x['dropped_frames'] for x in p):7} "
               f"{max(x['worst_interval_ns'] for x in p) / 1e6:8.0f} {max(r['frame_time']['p99_ns'] for r in g) / 1e3:11.0f} "
               f"{med([r['daemon_cpu'] for r in g]) * 1000:7.0f} ms {med([r['app_cpu'] for r in g]) * 1000:10.0f}")
 
@@ -569,7 +692,7 @@ def inside(name):
             hits = {k[2]: v for k, v in g.bugs.items() if k[:2] == (kind, mode)}
             print(f"  {kind:8} live_resize={mode:5} in {', '.join(f'{n} ({len(v)})' for n, v in hits.items())}. First: {next(iter(hits.values()))[0]}")
         if g.disturbed:
-            print(f"  {g.disturbed} measurements left out: another live test ran at the same time.")
+            print(f"  {g.disturbed} measurements left out: another live test or AeroSpace was active.")
         shutil.rmtree(work, ignore_errors=True)
     return 0
 
@@ -588,9 +711,7 @@ def main():
     aero = AERO_OFF if AERO_OFF.exists() else ROOT / "scripts/aero-off"
     status = 0
     for name in names:
-        # Not holding aero-off while waiting: two waiting tests would block each other.
-        while others():
-            time.sleep(1)
+        # One turn per group, so other live tests get the screen in between.
         status |= subprocess.run([aero, sys.executable, __file__, "--inside", name]).returncode
     return status
 

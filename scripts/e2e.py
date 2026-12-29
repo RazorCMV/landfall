@@ -93,7 +93,7 @@ class case:
     """One PASS/FAIL/SKIP line. A failure inside the block never leaves it."""
 
     def __init__(self, name):
-        self.name, self.note = name, ""
+        self.name, self.note, self.ok = name, "", False
 
     def __enter__(self):
         return self
@@ -104,7 +104,7 @@ class case:
         if isinstance(err, Skipped):
             print(f"SKIP  {self.name}  | {err}", flush=True)
             return True
-        ok = err is None
+        ok = self.ok = err is None
         text = self.note if ok else (str(err) if isinstance(err, Failed) else f"{kind.__name__}: {err}")
         results.append((ok, self.name))
         print(f"{'PASS' if ok else 'FAIL'}  {self.name}{'  | ' + text if text else ''}", flush=True)
@@ -1263,22 +1263,27 @@ def hotkeys():
                         got = [line for a in s.apps for line in a.lines() if line[:2] == ["keydown", str(F13)]]
                         lags.append((int(got[-1][3]) - t) / 1e6)
                     number("key press to an app receiving it", f"median {statistics.median(lags):.1f} ms, worst {max(lags):.1f} ms (an unbound key)")
-            with case(f"hotkey: key press shows within {MAX_LATENCY_FRAMES:g} frames, {mode} (median of 30)"):
-                pressed = []
-                right = s.real()[me][0] > FULL[2] / 3
-                with Watch(s) as w:
-                    for i in range(30):
-                        pressed.append(press(s, F19 if right == (i % 2 == 0) else F18))
-                        time.sleep((0.2 if anim else 0.08) + random.random() * 0.02)
-                lags = []
-                for t, end in zip(pressed, pressed[1:] + [pressed[-1] + 10**9]):
-                    seen = [w.between(wid, t, end) for wid in s.wids()]
-                    if any(seen):
-                        lags.append((min(x[0][0] for x in seen if x) - t) / 1e6)
-                need(lags, "no key press moved a window")
-                number(f"key press to first real change, {mode}", f"median {statistics.median(lags):.1f} ms, worst {max(lags):.1f} ms, {len(lags)} runs")
-                need(len(lags) == 30, f"{30 - len(lags)} of 30 presses changed nothing")
-                need(statistics.median(lags) <= MAX_LATENCY_FRAMES * FRAME_MS, f"median {statistics.median(lags):.1f} ms")
+            right = s.real()[me][0] > FULL[2] / 3
+            key_latency(s, mode, [F19 if right == (i % 2 == 0) else F18 for i in range(30)], 0.2 if anim else 0.08)
+
+
+def key_latency(s, label, codes, pause):
+    """Presses the keys and checks how soon a window really moves after each one."""
+    with case(f"hotkey: key press shows within {MAX_LATENCY_FRAMES:g} frames, {label} (median of {len(codes)})"):
+        pressed = []
+        with Watch(s) as w:
+            for code in codes:
+                pressed.append(press(s, code))
+                time.sleep(pause + random.random() * 0.02)
+        lags = []
+        for t, end in zip(pressed, pressed[1:] + [pressed[-1] + 10**9]):
+            seen = [w.between(wid, t, end) for wid in s.wids()]
+            if any(seen):
+                lags.append((min(x[0][0] for x in seen if x) - t) / 1e6)
+        need(lags, "no key press moved a window")
+        number(f"key press to first real change, {label}", f"median {statistics.median(lags):.1f} ms, worst {max(lags):.1f} ms, {len(lags)} runs")
+        need(len(lags) == len(codes), f"{len(codes) - len(lags)} of {len(codes)} presses changed nothing")
+        need(statistics.median(lags) <= MAX_LATENCY_FRAMES * FRAME_MS, f"median {statistics.median(lags):.1f} ms")
 
 
 def mousebinds():
@@ -1450,6 +1455,314 @@ def races():
             hminput("move", *map(float, back))
 
 
+TAPE = "general {{\n    layout = scrolling\n}}\nscrolling {{\n    column_width = {width}\n}}\n"
+
+
+def need_scrolling():
+    if not (ROOT / "src/layout/scrolling.blood").exists():
+        raise Skipped("the scrolling layout is not on main yet")
+
+
+def column_width(share):
+    """Width of a window in a column of that share. The gaps come off both sides."""
+    return share * USABLE[2] - BETWEEN
+
+
+# A column at the screen edge has gaps_out on one side, one in the middle has gaps_in on both.
+WIDTH_TOL = 12
+
+
+def need_tape(rects, columns):
+    """Checks columns, given left to right as lists of windows top to bottom.
+
+    Columns in view stand side by side with the gaps between them, at full height. The others are
+    parked in the bottom corner on their side. Returns the indexes of the columns in view.
+    """
+    need(set(rects) == {w for c in columns for w in c}, f"windows are {sorted(rects)}, expected {columns}")
+    view = [i for i, c in enumerate(columns) if not all(parked(rects[w]) for w in c)]
+    need(view, "every column is parked")
+    need(view == list(range(view[0], view[-1] + 1)), f"columns {view} are in view, with a hole between them")
+    top, height = TILED_ALONE[1], TILED_ALONE[3]
+    for i in view:
+        stack = [rects[w] for w in columns[i]]
+        need(all(abs(r[0] - stack[0][0]) <= TOL and abs(r[2] - stack[0][2]) <= TOL for r in stack), f"column {i + 1} is not straight: {[fmt(r) for r in stack]}")
+        need(abs(stack[0][1] - top) <= TOL and abs(stack[-1][1] + stack[-1][3] - top - height) <= TOL, f"column {i + 1} does not fill the height: {[fmt(r) for r in stack]}")
+        for a, b in zip(stack, stack[1:]):
+            need(abs(b[1] - a[1] - a[3] - BETWEEN) <= TOL, f"gap inside column {i + 1} is {b[1] - a[1] - a[3]:g}, expected {BETWEEN}")
+        need(visible(stack[0])[0] > 0, f"column {i + 1} is outside the screen but not parked: {fmt(stack[0])}")
+    for i, j in zip(view, view[1:]):
+        a, b = rects[columns[i][0]], rects[columns[j][0]]
+        need(abs(b[0] - a[0] - a[2] - BETWEEN) <= TOL, f"gap between columns {i + 1} and {j + 1} is {b[0] - a[0] - a[2]:g}, expected {BETWEEN}")
+    for i, c in enumerate(columns):
+        if i in view:
+            continue
+        for w in c:
+            r = rects[w]
+            left = r[0] < FULL[0]
+            need(left == (i < view[0]), f"column {i + 1} is parked at {fmt(r)}, on the wrong side")
+    return view
+
+
+def need_in_view(r):
+    need(r[0] >= FULL[0] - TOL and r[0] + r[2] <= FULL[0] + FULL[2] + TOL and not parked(r), f"the focused column is at {fmt(r)}, not fully in view")
+
+
+def columns_of(rects):
+    """Columns in view, read from the real bounds: lists of windows, left to right, top to bottom."""
+    out = []
+    for w, r in sorted(rects.items(), key=lambda i: (round(i[1][0]), i[1][1])):
+        if parked(r):
+            continue
+        if out and abs(rects[out[-1][0]][0] - r[0]) <= TOL:
+            out[-1].append(w)
+        else:
+            out.append([w])
+    return out
+
+
+def go(s, order, i):
+    """Focuses the window at place i of the tape, one column at a time."""
+    for _ in range(2 * len(order)):
+        at = order.index(s.active())
+        if at == i:
+            return s.settle()
+        s.do("layoutmsg", "focus", "r" if at < i else "l")
+    raise Failed(f"layoutmsg focus never reaches column {i + 1}")
+
+
+def shift(before, after):
+    """How far the tape moved, from a window in view both times. Left is negative."""
+    both = [w for w in before if w in after and not parked(before[w]) and not parked(after[w])]
+    need(both, "no column stayed in view, so the scroll cannot be measured")
+    moves = [after[w][0] - before[w][0] for w in both]
+    need(max(moves) - min(moves) <= TOL, f"columns moved by different amounts: {moves}")
+    return moves[0]
+
+
+def scrolling():
+    """Hyprland's scrolling layout: columns on an endless tape."""
+    half = TAPE.format(width=0.5)
+    with case("scrolling: the layout exists") as there:
+        need_scrolling()
+        with Session(0, extra=half) as s:
+            need(s.json("getoption general:layout").get("str") == "scrolling", f"layout is {s.ask('getoption general:layout')}")
+    # A layout that is not there would fail every line below for the same reason.
+    if not there.ok:
+        return
+    with Session(0, extra=half) as s:
+        order = []
+        for n in range(1, 6):
+            with case(f"scrolling: {n} window(s) stand in columns, the newest in view") as c:
+                order.append(s.open())
+                rects = s.settle()
+                if n == 1:
+                    need(far(rects[order[0]], TILED_ALONE) <= TOL, f"a lone column is at {fmt(rects[order[0]])}, expected {fmt(TILED_ALONE)}")
+                    continue
+                view = need_tape(rects, [[w] for w in order])
+                need_in_view(rects[order[-1]])
+                need(len(view) == 2, f"columns {[i + 1 for i in view]} are in view, expected two halves")
+                for i in view:
+                    need(abs(rects[order[i]][2] - column_width(0.5)) <= WIDTH_TOL, f"column {i + 1} is {rects[order[i]][2]:g} wide, expected about {column_width(0.5):g}")
+                c.note = " ".join(fmt(rects[order[i]]) for i in view)
+        tape = [[w] for w in order]
+        with case("scrolling: focus scrolls every column fully into view, both ways"):
+            for i in (3, 2, 1, 0, 1, 2, 3, 4):
+                rects = go(s, order, i)
+                need_tape(rects, tape)
+                need_in_view(rects[order[i]])
+                need(s.key() == order[i], f"the keyboard is in {s.key()}, expected {order[i]}")
+        with case("scrolling: movefocus scrolls too"):
+            go(s, order, 2)
+            for d, i in (("l", 1), ("l", 0), ("r", 1), ("r", 2)):
+                rects = s.do("movefocus", d)
+                need(s.active() == order[i], f"movefocus {d} went to {s.active()}, expected {order[i]}")
+                need_in_view(rects[order[i]])
+        with case("scrolling: focus wraps around at both ends"):
+            go(s, order, 4)
+            need_in_view(s.do("layoutmsg", "focus", "r")[order[0]])
+            need(s.active() == order[0], f"focus r from the last column went to {s.active()}, expected {order[0]}")
+            need_in_view(s.do("layoutmsg", "focus", "l")[order[4]])
+            need(s.active() == order[4], f"focus l from the first column went to {s.active()}, expected {order[4]}")
+        with case("scrolling: only columns in view have a border ring"):
+            rects = go(s, order, 2)
+            need_rings(s, [w for w in order if not parked(rects[w])])
+        pitch = column_width(0.5) + BETWEEN
+        with case("scrolling: move +col and -col scroll by one column"):
+            go(s, order, 0)
+            # Focus sits at the edge that the view moves toward, so a version of move that also
+            # takes the focus along scrolls by the same amount.
+            before = go(s, order, 1)
+            after = s.do("layoutmsg", "move", "+col")
+            need_tape(after, tape)
+            need(abs(shift(before, after) + pitch) <= WIDTH_TOL, f"+col moved the tape by {shift(before, after):g}, expected {-pitch:g}")
+            before = go(s, order, 1)
+            after = s.do("layoutmsg", "move", "-col")
+            need_tape(after, tape)
+            need(abs(shift(before, after) - pitch) <= WIDTH_TOL, f"-col moved the tape by {shift(before, after):g}, expected {pitch:g}")
+        with case("scrolling: move by points leaves a column partly in view, at its true place") as c:
+            go(s, order, 1)
+            before = go(s, order, 2)
+            after = s.do("layoutmsg", "move", "+200")
+            moved = shift(before, after)
+            need(abs(abs(moved) - 200) <= TOL, f"the tape moved by {moved:g}, expected 200")
+            view = need_tape(after, tape)
+            cut = [w for i in view for w in tape[i] if after[w][0] < FULL[0] or after[w][0] + after[w][2] > FULL[2]]
+            need(cut, "no column is cut by the screen edge")
+            need_rings(s, [tape[i][0] for i in view])
+            c.note = " ".join(fmt(after[tape[i][0]]) for i in view)
+            back = s.do("layoutmsg", "move", "-200")
+            need(abs(shift(before, back)) <= TOL, f"-200 did not undo it: off by {shift(before, back):g}")
+        with case("scrolling: workspace 2 and back keeps the scroll position"):
+            before = go(s, order, 2)
+            need(all(parked(r) for r in s.do("workspace", "2").values()), "not every window is parked on workspace 2")
+            after = s.do("workspace", "1")
+            for w in order:
+                need(parked(after[w]) == parked(before[w]) and (parked(after[w]) or far(after[w], before[w]) <= TOL),
+                     f"window {w} is at {fmt(after[w])}, was at {fmt(before[w])}")
+            need(s.active() == order[2], f"focus is on {s.active()}, expected {order[2]}")
+        with case("scrolling: closing a column closes the gap"):
+            go(s, order, 2)
+            s.do("killactive")
+            order.pop(2)
+            need_tape(s.settle(), [[w] for w in order])
+            need_in_view(s.real()[s.active()])
+        with case("scrolling: kill brings parked columns back on screen"):
+            go(s, order, 0)
+            need(any(parked(r) for r in s.real().values()), "no column was parked first")
+            s.ask("kill")
+            need(s.daemon.wait(5) == 0, f"exit code {s.daemon.returncode}")
+            bad = [r for r in s.settle().values() if visible(r)[0] * visible(r)[1] < 0.95 * r[2] * r[3]]
+            need(not bad, f"still off screen: {' '.join(fmt(r) for r in bad)}")
+
+
+def columns():
+    """Changing the columns of the scrolling layout."""
+    half = TAPE.format(width=0.5)
+    with case("columns: the layout exists") as there:
+        need_scrolling()
+    if not there.ok:
+        return
+    with Session(3, extra=half) as s:
+        order = s.wids()
+        with case("columns: colresize sets and changes the real width"):
+            go(s, order, 1)
+            me = order[1]
+            for arg, share in (("0.667", 0.667), ("0.5", 0.5), ("+0.2", 0.7), ("-0.2", 0.5), ("+conf", 0.667), ("-conf", 0.5)):
+                rects = s.do("layoutmsg", "colresize", arg)
+                need(abs(rects[me][2] - column_width(share)) <= WIDTH_TOL, f"colresize {arg}: width is {rects[me][2]:g}, expected about {column_width(share):g}")
+                need_tape(rects, [[w] for w in order])
+                need_in_view(rects[me])
+        with case("columns: colresize all changes every column"):
+            rects = s.do("layoutmsg", "colresize", "all", "0.333")
+            need(len(need_tape(rects, [[w] for w in order])) == 3, "three columns of a third are not all in view")
+            for w in order:
+                need(abs(rects[w][2] - column_width(0.333)) <= WIDTH_TOL, f"window {w} is {rects[w][2]:g} wide")
+            s.do("layoutmsg", "colresize", "all", "0.5")
+        with case("columns: fit all shows every column"):
+            view = need_tape(s.do("layoutmsg", "fit", "all"), [[w] for w in order])
+            need(len(view) == 3, f"columns {view} are in view")
+            for w in order:
+                need_in_view(s.real()[w])
+        with case("columns: fit active fills the screen with one column"):
+            got = s.do("layoutmsg", "fit", "active")[s.active()]
+            need(far(got, TILED_ALONE) <= WIDTH_TOL, f"it is at {fmt(got)}, expected {fmt(TILED_ALONE)}")
+            s.do("layoutmsg", "colresize", "all", "0.5")
+        with case("columns: center puts the column in the middle"):
+            go(s, order, 1)
+            r = s.do("layoutmsg", "center")[order[1]]
+            need(abs(r[0] + r[2] / 2 - FULL[0] - FULL[2] / 2) <= WIDTH_TOL, f"it is at {fmt(r)}")
+        with case("columns: swapcol exchanges two columns"):
+            go(s, order, 0)
+            before = s.real()
+            after = s.do("layoutmsg", "swapcol", "r")
+            order[0], order[1] = order[1], order[0]
+            need_tape(after, [[w] for w in order])
+            need(s.active() == order[1], f"focus went to {s.active()}, expected {order[1]}")
+            need(far(after[order[0]], before[order[1]]) <= WIDTH_TOL, f"window {order[0]} is at {fmt(after[order[0]])}, expected {fmt(before[order[1]])}")
+        with case("columns: consume stacks two windows in one column"):
+            go(s, order, 0)
+            rects = s.do("layoutmsg", "consume")
+            stacks = columns_of(rects)
+            pair = next((c for c in stacks if len(c) == 2), None)
+            need(pair and s.active() in pair, f"columns in view are {stacks}, expected {s.active()} stacked with one more")
+            need_tape(rects, stacks)
+        with case("columns: expel gives the window its own column again"):
+            rects = s.do("layoutmsg", "expel")
+            need(all(len(c) == 1 for c in columns_of(rects)), f"columns in view are {columns_of(rects)}")
+            need(all(abs(r[3] - TILED_ALONE[3]) <= TOL for r in rects.values() if not parked(r)), "a column is not full height")
+        with case("columns: promote moves a stacked window to a new column"):
+            first = min((w for w, r in s.real().items() if not parked(r)), key=lambda w: s.real()[w][0])
+            s.focus(first)
+            stacked = columns_of(s.do("layoutmsg", "consume"))
+            need(any(len(c) == 2 for c in stacked), "consume did not stack two windows, so nothing was tested")
+            rects = s.do("layoutmsg", "promote")
+            need(all(len(c) == 1 for c in columns_of(rects)), f"columns in view are {columns_of(rects)}")
+            need_in_view(rects[s.active()])
+        with case("columns: a lone column keeps its width with fullscreen_on_one_column off"):
+            need(s.ask("keyword scrolling:fullscreen_on_one_column false").strip() == "ok", "keyword was refused")
+            for _ in range(2):
+                s.do("killactive")
+            (r,) = s.settle().values()
+            need(abs(r[2] - column_width(0.5)) <= WIDTH_TOL, f"width is {r[2]:g}, expected about {column_width(0.5):g}")
+    with Session(4) as s:
+        with case("columns: dwindle to scrolling and back keeps every window"):
+            need_tiled(s.real())
+            rects = s.do("setlayout", "scrolling")
+            need(set(rects) == set(s.wids()), "a window is missing")
+            need(any(parked(r) for r in rects.values()), "four halves fit the screen, so this is not the scrolling layout")
+            need_in_view(rects[s.active()])
+            need_tiled(s.do("setlayout", "dwindle"))
+        with case("columns: keyword general:layout switches the layout"):
+            need(s.ask("keyword general:layout scrolling").strip() == "ok", "keyword was refused")
+            need(any(parked(r) for r in s.settle().values()), "nothing changed")
+            s.ask("keyword general:layout dwindle")
+            need_tiled(s.settle())
+
+
+def scrollmotion():
+    """How a scroll looks and how soon it starts."""
+    with case("scroll: the layout exists") as there:
+        need_scrolling()
+    if not there.ok:
+        return
+    with Session(5, anim=True, live=False, extra=TAPE.format(width=0.5)) as s:
+        order = s.wids()
+        go(s, order, 0)
+        go(s, order, 1)
+        marks, moves, sizes, slides = [], [], 0, []
+        with Watch(s) as w:
+            # From columns 1 and 2 in view to 4 and 5, and back. Only the first step left does not scroll.
+            for d in "rrrllll":
+                marks.append((now_ns(), d))
+                s.send("layoutmsg", "focus", d)
+                time.sleep(ANIM_MS / 1000 + 0.2)
+        with case("scroll: columns that stay in view move without changing size"):
+            for (start, d), (end, _) in zip(marks, marks[1:] + [(now_ns(), "")]):
+                for wid in order:
+                    steps = w.between(wid, start, end)
+                    if len(steps) < 2:
+                        continue
+                    origin, target = w.before(wid, start), steps[-1][1]
+                    if parked(target):
+                        continue
+                    if parked(origin):
+                        slides.append(max(abs(r[1] - TILED_ALONE[1]) for _, r in steps[1:]))
+                        continue
+                    moves.append(motion(w, wid, start, end))
+                    sizes += len({r[2:] for _, r in steps} | {origin[2:]}) - 1
+            need(moves, "no column moved while it stayed in view")
+            need(not sizes, f"{sizes} size changes during a scroll")
+        if moves:
+            report_motion("scroll", moves)
+        if slides:
+            number("a column scrolling into view", f"is up to {max(slides):.0f} pt away from its row on the way, {len(slides)} columns")
+    # Full-width columns, so every step scrolls the whole screen.
+    binds = f"bind = {RARE}, f19, layoutmsg, focus l\nbind = {RARE}, f18, layoutmsg, focus r\n"
+    for anim in (False, True):
+        with Session(3, anim=anim, live=False, anim_ms=100, extra=TAPE.format(width=1.0) + binds) as s:
+            key_latency(s, f"scroll step, animations {'on' if anim else 'off'}", [F18 if i % 2 else F19 for i in range(30)], 0.2 if anim else 0.08)
+
+
 def idle():
     with Session(3, anim=True) as s:
         s.do("swapwindow", "l")
@@ -1467,7 +1780,7 @@ def idle():
             need(later - cpu < 0.02, c.note)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, latency, smoothness, moveonly, slowapp, idle]
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, scrollmotion, latency, smoothness, moveonly, slowapp, idle]
 
 
 def main():
@@ -1510,6 +1823,10 @@ def summary():
     path = WORK / "summary.jsonl"
     turns = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
     done, figures, times, clicked_in, shared = (sum((t[i] for t in turns), []) for i in range(5))
+    # A turn that never started must not look like a clean one.
+    planned = (WORK / "planned").read_text().split()
+    ran = {t.split()[0] for t in times}
+    done += [[False, f"{name}: did not run to the end"] for name in planned if name not in ran]
     failed = [name for ok, name in done if not ok]
     print("\nNumbers")
     for name, text in figures:
@@ -1522,6 +1839,7 @@ def summary():
         print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked_in)}")
     if shared:
         print(f"  Overlapped with another live test, so less certain: {', '.join(shared)}")
+    return 1 if failed or not done else 0
 
 
 if __name__ == "__main__":
