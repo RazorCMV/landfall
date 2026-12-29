@@ -33,7 +33,7 @@ struct window {
     unsigned pending;
     hm_frame frame;
     hm_frame applied;
-    bool awaiting_readback;
+    uint64_t suppress_until;
     unsigned retries;
 };
 
@@ -195,13 +195,20 @@ static bool read_info(Window *w, hm_window_info *info) {
     return ok;
 }
 
-static void refresh(Window *w) {
+static bool matches_frame(hm_window_info i, hm_frame f) {
+    return i.x == f.x && i.y == f.y && i.w == f.w && i.h == f.h;
+}
+
+static void refresh(Window *w, bool written) {
     hm_window_info old = w->info, now = old;
-    if (!read_info(w, &now)) return;
+    if (!read_info(w, &now)) {
+        w->applied.wid = 0;
+        return;
+    }
     bool moved = now.x != old.x || now.y != old.y;
     bool resized = now.w != old.w || now.h != old.h;
-    bool self = w->awaiting_readback;
-    w->awaiting_readback = false;
+    bool self = written || hm_now_ns() < w->suppress_until;
+    if (!self || matches_frame(now, w->applied)) w->suppress_until = 0;
     bool dragging = false;
     if (!self && (moved || resized)) {
         w->applied.wid = 0;
@@ -209,9 +216,12 @@ static void refresh(Window *w) {
     }
     os_unfair_lock_lock(&lock);
     w->info = now;
+    if (!w->app->stopped && (written || moved || resized)) {
+        os_unfair_lock_unlock(&lock);
+        hm_border_frame_applied(now.wid, now.x, now.y, now.w, now.h);
+        os_unfair_lock_lock(&lock);
+    }
     if (!w->app->stopped) {
-        if (self || moved || resized)
-            hm_border_frame_applied(now.wid, now.x, now.y, now.w, now.h);
         if ((now.flags ^ old.flags) & HM_WIN_MINIMIZED)
             emit(w, now.flags & HM_WIN_MINIMIZED ? HM_EV_WINDOW_MINIMIZED : HM_EV_WINDOW_DEMINIMIZED, 0);
         if ((now.flags ^ old.flags) & HM_WIN_FULLSCREEN)
@@ -234,7 +244,7 @@ static bool changed(Window *w, hm_frame f) {
     hm_frame last = w->applied;
     // Repeating a clamped request cannot improve its result.
     if (last.wid && last.x == f.x && last.y == f.y && last.w == f.w && last.h == f.h) return false;
-    return i.x != f.x || i.y != f.y || i.w != f.w || i.h != f.h;
+    return !matches_frame(i, f);
 }
 
 static void apply(Window *w, hm_frame f) {
@@ -254,9 +264,12 @@ static void apply(Window *w, hm_frame f) {
     if (size) resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
     // AX notifications are asynchronous and carry no origin. Record the actual
     // result, including app size constraints, before processing notifications.
-    w->applied = !position && !resize ? f : (hm_frame){0};
-    w->awaiting_readback = true;
-    refresh(w);
+    w->applied = f;
+    if (position || resize) w->applied.wid = 0;
+    // Some clients acknowledge AX before moving, or resize in several steps.
+    // Stop filtering at the requested frame or after two AX timeout intervals.
+    w->suppress_until = hm_now_ns() + 80 * NSEC_PER_MSEC;
+    refresh(w, true);
     // AX can time out after accepting a write. Recheck before retrying, and
     // always use the newest target if the caller replaced it in the meantime.
     if ((position == kAXErrorCannotComplete || resize == kAXErrorCannotComplete) && w->retries < 4) {
@@ -537,7 +550,7 @@ static void drain(void *ctx) {
             remove_window(w);
             continue;
         }
-        if (flags & GEOMETRY) refresh(w);
+        if (flags & GEOMETRY) refresh(w, false);
         if (flags & TITLE) update_title(w);
         if ((flags & FRAME) && changed(w, f)) {
             if (!checked) {
