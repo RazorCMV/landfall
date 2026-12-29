@@ -31,7 +31,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/hme2e.XXXXXX") || exit 1
 
 cleanup() {
     trap - EXIT INT TERM HUP
-    [ -n "$runner" ] && kill "$runner" 2>/dev/null && wait "$runner" 2>/dev/null
+    # Stop the Python part, not aero-off: that one must live on to turn AeroSpace back on.
+    if [ -n "$runner" ]; then
+        kill "$(cat "$work/runner.pid" 2>/dev/null)" 2>/dev/null
+        wait "$runner" 2>/dev/null
+    fi
     # The runner stops its own children. This catches what a crashed runner left behind.
     while read -r pid name; do
         case $(ps -o comm= -p "$pid" 2>/dev/null) in *"$name") kill -9 "$pid" 2>/dev/null ;; esac

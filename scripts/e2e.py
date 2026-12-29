@@ -801,6 +801,7 @@ SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, le
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
+    (WORK / "runner.pid").write_text(str(os.getpid()))
     names = sys.argv[2:]
     unknown = set(names) - {f.__name__ for f in SCENARIOS}
     if unknown:
