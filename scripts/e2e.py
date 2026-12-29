@@ -1,0 +1,833 @@
+"""The scenarios behind scripts/e2e.sh. Run that script, not this file.
+
+Positions come from the window server (tools/winpos) and focus from the test app itself.
+hyprmac's own answers are only compared against those. One failed case is one FAIL line.
+"""
+
+import json
+import os
+import random
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WINPOS = str(ROOT / "build/tools/winpos")
+TESTWIN = str(ROOT / "build/tools/hmtestwin")
+HYPRMAC = os.environ["HYPRMAC_BIN"]
+WORK = Path(sys.argv[1])
+
+GAPS_IN, GAPS_OUT, BORDER = 6, 12, 2
+EDGE = GAPS_OUT + BORDER            # window edge to screen edge
+BETWEEN = 2 * (GAPS_IN + BORDER)    # window edge to window edge
+TOL = 2.0                           # points
+SLIVER = 60                         # a parked window may show at most this much, each way
+ANIM_MS = 500
+SLOW_MS = 80
+
+# What "as fast and as smooth as Hyprland" means here. The window server shows new
+# positions once per display refresh, so frames are the unit.
+MAX_LATENCY_FRAMES = 2.0            # median, dispatch to first real change
+MAX_WORST_LATENCY_MS = 100.0
+MAX_IPC_MS = 5.0
+MIN_RATE = 0.8                      # share of refreshes that show a new position
+MAX_GAP_FRAMES = 3.0
+
+CONFIG = """
+general {{
+    gaps_in = {gi}
+    gaps_out = {go}
+    border_size = {b}
+    layout = dwindle
+}}
+dwindle {{
+    preserve_split = true
+    force_split = 2
+}}
+input {{
+    follow_mouse = 0
+}}
+animations {{
+    enabled = {anim}
+    bezier = linear, 0, 0, 1, 1
+    animation = global, 1, {ds}, linear
+    animation = windows, 1, {ds}, linear
+    animation = windowsIn, 1, {ds}, linear
+    animation = windowsMove, 1, {ds}, linear
+    animation = workspaces, 1, {ds}, linear
+}}
+"""
+
+results = []
+numbers = []
+children = []
+
+
+class Failed(Exception):
+    pass
+
+
+def need(cond, message):
+    if not cond:
+        raise Failed(message)
+
+
+class case:
+    """One PASS/FAIL line. A failure inside the block never leaves it."""
+
+    def __init__(self, name):
+        self.name, self.note = name, ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, err, tb):
+        if err is not None and not isinstance(err, Exception):
+            return False
+        ok = err is None
+        text = self.note if ok else (str(err) if isinstance(err, Failed) else f"{kind.__name__}: {err}")
+        results.append((ok, self.name))
+        print(f"{'PASS' if ok else 'FAIL'}  {self.name}{'  | ' + text if text else ''}", flush=True)
+        return True
+
+
+def number(name, text):
+    numbers.append((name, text))
+    print(f"      {name}: {text}", flush=True)
+
+
+def now_ns():
+    return time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)  # the clock winpos --watch uses
+
+
+def spawn(args, **kw):
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, **kw)
+    children.append(p)
+    with open(WORK / "pids", "a") as f:
+        f.write(f"{p.pid} {os.path.basename(args[0])}\n")
+    return p
+
+
+def stop(p, sig=signal.SIGTERM, timeout=3):
+    if p.poll() is None:
+        p.send_signal(sig)
+        try:
+            p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+
+
+def fmt(r):
+    return "(" + ",".join(f"{v:g}" for v in r) + ")"
+
+
+def far(a, b):
+    return max(abs(p - q) for p, q in zip(a, b))
+
+
+def screen():
+    s = json.loads(subprocess.check_output([WINPOS, "--screens"]))[0]
+    return s, (s["x"], s["y"], s["w"], s["h"]), (s["vx"], s["vy"], s["vw"], s["vh"])
+
+
+SCREEN, FULL, USABLE = screen()
+FRAME_MS = 1000 / SCREEN["hz"]
+
+
+def inset(r, d):
+    return (r[0] + d, r[1] + d, r[2] - 2 * d, r[3] - 2 * d)
+
+
+TILED_ALONE = inset(USABLE, EDGE)
+
+
+def visible(r):
+    """Width and height of the part of r that is on the screen."""
+    w = min(r[0] + r[2], FULL[0] + FULL[2]) - max(r[0], FULL[0])
+    h = min(r[1] + r[3], FULL[1] + FULL[3]) - max(r[1], FULL[1])
+    return max(w, 0), max(h, 0)
+
+
+def parked(r):
+    w, h = visible(r)
+    return w <= SLIVER and h <= SLIVER and r[1] > FULL[1] + FULL[3] / 2
+
+
+def shared(a, b, axis):
+    """Length of the overlap of a and b along an axis (0 x, 1 y)."""
+    return min(a[axis] + a[axis + 2], b[axis] + b[axis + 2]) - max(a[axis], b[axis])
+
+
+def beside(rects, wid, d):
+    """Windows that geometry allows as the neighbor of wid in direction d."""
+    me, out = rects[wid], []
+    for o, r in rects.items():
+        if o == wid:
+            continue
+        gap, axis = {
+            "l": (me[0] - (r[0] + r[2]), 1),
+            "r": (r[0] - (me[0] + me[2]), 1),
+            "u": (me[1] - (r[1] + r[3]), 0),
+            "d": (r[1] - (me[1] + me[3]), 0),
+        }[d]
+        if abs(gap - BETWEEN) <= TOL and shared(me, r, axis) > BETWEEN:
+            out.append(o)
+    return out
+
+
+def need_tiled(rects):
+    """The windows fill the usable area with the configured gaps."""
+    need(rects, "no windows")
+    inner = TILED_ALONE
+    for wid, r in rects.items():
+        out = max(inner[0] - r[0], inner[1] - r[1], r[0] + r[2] - inner[0] - inner[2], r[1] + r[3] - inner[1] - inner[3])
+        need(out <= TOL, f"window {wid} {fmt(r)} is {out:g} pt outside the gapped area {fmt(inner)}")
+    items = list(rects.items())
+    for i, (a, ra) in enumerate(items):
+        for b, rb in items[i + 1:]:
+            gap = max(-shared(ra, rb, 0), -shared(ra, rb, 1))
+            need(gap >= 0, f"windows {a} {fmt(ra)} and {b} {fmt(rb)} overlap")
+            need(gap >= BETWEEN - TOL, f"gap between {a} {fmt(ra)} and {b} {fmt(rb)} is {gap:g}, expected {BETWEEN}")
+    # With the gaps added back, tiles cover the area exactly. Less means a hole.
+    covered = sum((r[2] + BETWEEN) * (r[3] + BETWEEN) for r in rects.values())
+    share = covered / ((inner[2] + BETWEEN) * (inner[3] + BETWEEN))
+    need(abs(share - 1) <= 0.02, f"tiles cover {share:.1%} of the area: {[fmt(r) for r in rects.values()]}")
+
+
+def need_same(got, want, what, tol=TOL):
+    need(got.keys() == want.keys(), f"{what}: windows {sorted(got)} instead of {sorted(want)}")
+    for wid in want:
+        need(far(got[wid], want[wid]) <= tol, f"{what}: window {wid} is at {fmt(got[wid])}, expected {fmt(want[wid])}")
+
+
+class App:
+    """One hmtestwin process."""
+
+    count = 0
+
+    def __init__(self, first=1, slow=0):
+        App.count += 1
+        self.log = WORK / f"testwin-{App.count}.log"
+        args = [TESTWIN, "1", "--first", str(first)] + (["--slow", str(slow)] if slow else [])
+        self.proc = spawn(args, stdout=open(self.log, "w"), stderr=subprocess.DEVNULL)
+
+    def lines(self):
+        return [line.split() for line in self.log.read_text().splitlines()]
+
+    def wids(self):
+        out = []
+        for line in self.lines():
+            if line[0] == "open":
+                out.append(int(line[1]))
+            elif line[0] == "close":
+                out.remove(int(line[1]))
+        return out
+
+
+class Session:
+    """A daemon with its own config and socket, plus test windows."""
+
+    def __init__(self, windows, anim=False):
+        self.windows, self.anim = windows, anim
+        self.apps = []
+
+    def __enter__(self):
+        try:
+            self.start_daemon()
+            for _ in range(self.windows):
+                self.open()
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def __exit__(self, *_):
+        self.close()
+
+    def start_daemon(self):
+        conf = WORK / "test.conf"
+        conf.write_text(CONFIG.format(gi=GAPS_IN, go=GAPS_OUT, b=BORDER, anim="true" if self.anim else "false", ds=ANIM_MS / 100))
+        self.sock = WORK / "hyprmac.sock"
+        # Its own TMPDIR gives this daemon its own socket.
+        self.env = dict(os.environ, TMPDIR=str(WORK), HYPRMAC_CONFIG=str(conf), HYPRMAC_ONLY="hmtestwin")
+        self.err = WORK / "daemon.log"
+        self.daemon = spawn([HYPRMAC], env=self.env, stdout=open(self.err, "w"), stderr=subprocess.STDOUT)
+        end = time.time() + 5
+        while time.time() < end and self.daemon.poll() is None:
+            try:
+                self.ask("version")
+                return
+            except OSError:
+                time.sleep(0.02)
+        raise Failed(f"the daemon did not start. exit={self.daemon.poll()} output: {self.err.read_text().strip()[-300:]}")
+
+    def close(self):
+        if hasattr(self, "daemon"):
+            stop(self.daemon)
+        for a in self.apps:
+            stop(a.proc)
+
+    def ask(self, request):
+        code = self.daemon.poll()
+        need(code is None, f"the daemon is gone. exit={code} output: {self.err.read_text().strip()[-300:]}")
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(3)
+            s.connect(str(self.sock))
+            s.sendall(request.encode() + b"\n")
+            out = b""
+            while part := s.recv(65536):
+                out += part
+            return out.decode()
+
+    def json(self, query):
+        text = self.ask("-j " + query)
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise Failed(f"-j {query} is not JSON: {text[:200]!r}")
+
+    def send(self, *dispatch):
+        """Dispatch without waiting for the result to show."""
+        text = " ".join(("dispatch",) + dispatch)
+        reply = self.ask(text)
+        need(reply.strip() == "ok", f"'{text}' replied {reply[:200]!r}")
+
+    def do(self, *dispatch):
+        self.send(*dispatch)
+        return self.settle()
+
+    def wids(self):
+        return [w for a in self.apps for w in a.wids()]
+
+    def raw(self):
+        out = json.loads(subprocess.check_output([WINPOS, "hmtestwin", "--pid", ",".join(str(a.proc.pid) for a in self.apps)]))
+        known = set(self.wids())
+        # An app also owns hidden helper windows, such as its menu bar.
+        return [w for w in out if w["wid"] in known]
+
+    def real(self):
+        return {w["wid"]: (w["x"], w["y"], w["w"], w["h"]) for w in self.raw()}
+
+    def settle(self, quiet=0.25, timeout=4.0):
+        """Real bounds once nothing has moved for a while."""
+        if self.anim:
+            quiet += 0.1
+        last, since, end = self.real(), time.time(), time.time() + timeout
+        while time.time() < end:
+            time.sleep(0.03)
+            got = self.real()
+            if got != last:
+                last, since = got, time.time()
+            elif time.time() - since >= quiet:
+                return got
+        raise Failed(f"windows still move after {timeout:g} s: {last}")
+
+    def open(self, slow=0):
+        """Opens one window and returns its id once the layout has settled."""
+        before = self.wids()
+        home = next((a for a in self.apps if a.proc.poll() is None and not slow and not a.slow), None)
+        if home:
+            home.proc.send_signal(signal.SIGUSR1)
+        else:
+            a = App(first=len(before) + 1, slow=slow)
+            a.slow = slow
+            self.apps.append(a)
+        end = time.time() + 5
+        while len(self.wids()) == len(before):
+            need(time.time() < end, "hmtestwin did not open a window")
+            time.sleep(0.02)
+        self.settle()
+        return (set(self.wids()) - set(before)).pop()
+
+    def active(self):
+        w = self.json("activewindow")
+        return int(w["address"], 16) if w.get("address") else 0
+
+    def clients(self):
+        return {int(c["address"], 16): c for c in self.json("clients")}
+
+    def key(self):
+        """The window that really has the keyboard, according to the test apps."""
+        log = [(a, line) for a in self.apps for line in a.lines()]
+        state = 0
+        for a in self.apps:
+            mine = 0
+            for line in a.lines():
+                if line[0] == "key":
+                    mine = int(line[1])
+                elif line[0] in ("unkey", "close") and mine == int(line[1]):
+                    mine = 0
+            state = mine or state
+        return state if log else 0
+
+    def focus(self, wid):
+        for _ in range(len(self.wids()) + 1):
+            if self.active() == wid:
+                return
+            self.do("cyclenext")
+        raise Failed(f"cyclenext never reaches window {wid}")
+
+
+class Watch:
+    """winpos --watch around a block of code. Changes are read after it ends."""
+
+    def __init__(self, session):
+        self.s = session
+
+    def __enter__(self):
+        self.file = WORK / "watch.txt"
+        self.file.unlink(missing_ok=True)
+        pids = ",".join(str(a.proc.pid) for a in self.s.apps)
+        self.proc = spawn([WINPOS, "--watch", str(self.file), "hmtestwin", "--pid", pids, "--seconds", "60"])
+        end = time.time() + 5
+        while not (self.file.exists() and self.file.stat().st_size):
+            need(time.time() < end, "winpos --watch did not start")
+            time.sleep(0.01)
+        time.sleep(0.05)
+        return self
+
+    def __exit__(self, *_):
+        stop(self.proc)
+        known, self.changes = set(self.s.wids()), {}
+        for line in self.file.read_text().splitlines():
+            f = line.split()
+            if f[0] == "#":
+                self.rate = int(f[2]) / float(f[4])
+                self.hole_ms = int(f[6]) / 1e6
+            elif int(f[2]) in known:
+                self.changes.setdefault(int(f[2]), []).append((int(f[0]), tuple(map(float, f[3:7]))))
+
+    def between(self, wid, start, end):
+        return [c for c in self.changes.get(wid, []) if start <= c[0] < end]
+
+    def before(self, wid, t):
+        return [r for at, r in self.changes[wid] if at < t][-1]
+
+
+def motion(watch, wid, start, end):
+    """How one window moved between two times."""
+    steps = watch.between(wid, start, end)
+    need(len(steps) >= 2, f"window {wid} changed position {len(steps)} time(s): no animation")
+    origin, target = watch.before(wid, start), steps[-1][1]
+    back, prev = 0.0, origin
+    for _, r in steps:
+        for a, b, o, t in zip(prev, r, origin, target):
+            back = max(back, (a - b) if t >= o else (b - a))
+        prev = r
+    times = [t for t, _ in steps]
+    span = (times[-1] - times[0]) / 1e6
+    return {
+        "lag": (times[0] - start) / 1e6,
+        "span": span,
+        "rate": (len(steps) - 1) / span * 1000 if span else 0,
+        "gap": max(b - a for a, b in zip(times, times[1:])) / 1e6,
+        "back": back,
+        "steps": len(steps),
+    }
+
+
+def report_motion(label, moves):
+    """Prints and checks a set of motions of the same kind."""
+    med = lambda k: statistics.median(m[k] for m in moves)
+    worst = lambda k: max(m[k] for m in moves)
+    slowest = min(m["rate"] for m in moves)
+    number(label, f"duration {med('span'):.0f} ms, first move after {med('lag'):.1f} ms, "
+                  f"{med('rate'):.0f} positions/s (lowest {slowest:.0f}), largest gap {worst('gap'):.0f} ms, "
+                  f"largest step back {worst('back'):g} pt, {len(moves)} motions")
+    with case(f"{label}: duration near {ANIM_MS} ms") as c:
+        c.note = f"{med('span'):.0f} ms"
+        need(abs(med("span") - ANIM_MS) <= 100, c.note)
+    with case(f"{label}: at least {MIN_RATE * SCREEN['hz']:.0f} positions/s") as c:
+        c.note = f"median {med('rate'):.0f}, lowest {slowest:.0f}"
+        need(med("rate") >= MIN_RATE * SCREEN["hz"], c.note)
+    with case(f"{label}: no gap over {MAX_GAP_FRAMES * FRAME_MS:.0f} ms") as c:
+        c.note = f"largest {worst('gap'):.0f} ms"
+        need(worst("gap") <= MAX_GAP_FRAMES * FRAME_MS, c.note)
+    with case(f"{label}: never jumps back") as c:
+        c.note = f"largest step back {worst('back'):g} pt"
+        need(worst("back") <= 1.0, c.note)
+
+
+# ---- scenarios ----
+
+
+def tiling():
+    with Session(0) as s:
+        for n in range(1, 5):
+            with case(f"tiling: {n} window(s) fill the area with gaps, no overlap") as c:
+                s.open()
+                rects = s.real()
+                need(len(rects) == n, f"{len(rects)} windows on screen, expected {n}")
+                need_tiled(rects)
+                c.note = " ".join(fmt(r) for r in rects.values())
+            with case(f"tiling: {n} window(s) match -j clients within {TOL:g} pt"):
+                need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, s.real(), "clients")
+
+
+def focus():
+    with Session(4) as s:
+        rects = s.real()
+        moved = {}
+        # In the dwindle spiral this walk makes at least one real move each way.
+        for d in "lllrdrluludrdrr":
+            before = s.active()
+            allowed = beside(rects, before, d) or [before]
+            try:
+                s.do("movefocus", d)
+                after = s.active()
+                key = s.key()
+                good = after in allowed
+                text = f"from {before} {fmt(rects[before])}: active {after}, expected one of {allowed}"
+                if good and key != after:
+                    good, text = False, f"active is {after} but the keyboard is in {key}"
+            except Exception as e:
+                good, after, text = False, before, str(e)
+            m = moved.setdefault(d, {"moves": 0, "bad": []})
+            m["moves"] += after != before
+            if not good:
+                m["bad"].append(text)
+        for d, m in moved.items():
+            with case(f"focus: movefocus {d} follows geometry and moves the keyboard") as c:
+                need(not m["bad"], "; ".join(m["bad"]))
+                need(m["moves"], "focus never moved")
+                c.note = f"{m['moves']} moves"
+        with case("focus: moving focus does not move windows"):
+            need_same(s.real(), rects, "bounds")
+        with case("focus: cyclenext visits every window"):
+            seen = set()
+            for _ in rects:
+                s.do("cyclenext")
+                seen.add(s.active())
+            need(seen == set(rects), f"visited {sorted(seen)} of {sorted(rects)}")
+
+
+def movement():
+    with Session(4) as s:
+        for d, back in (("r", "l"), ("d", "u")):
+            with case(f"movement: swapwindow {d} exchanges real bounds") as c:
+                before = s.real()
+                me = next(w for w in before if beside(before, w, d))
+                s.focus(me)
+                after = s.do("swapwindow", d)
+                other = [w for w in beside(before, me, d) if far(after[me], before[w]) <= TOL]
+                need(other, f"window {me} went {fmt(before[me])} -> {fmt(after[me])}, not to a neighbor's place")
+                want = dict(before, **{})
+                want[me], want[other[0]] = before[other[0]], before[me]
+                need_same(after, want, "after swap")
+                need(s.active() == me, f"focus went to {s.active()}, expected {me}")
+                c.note = f"{fmt(before[me])} -> {fmt(after[me])}"
+        for d in "lr":
+            with case(f"movement: movewindow {d} moves the window and stays tiled") as c:
+                before = s.real()
+                me = next(w for w in before if beside(before, w, d))
+                s.focus(me)
+                after = s.do("movewindow", d)
+                need(far(after[me], before[me]) > TOL, f"window {me} stayed at {fmt(before[me])}")
+                need_tiled(after)
+                c.note = f"{fmt(before[me])} -> {fmt(after[me])}"
+        with case("movement: 20 fast swaps end in a clean layout"):
+            for i in range(20):
+                s.send("swapwindow", "lrud"[i % 4])
+            rects = s.settle()
+            need_tiled(rects)
+            need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, rects, "clients")
+
+
+def workspaces():
+    with Session(3) as s:
+        home = s.real()
+        with case("workspace: 2 parks every window in a bottom corner") as c:
+            after = s.do("workspace", "2")
+            bad = {w: r for w, r in after.items() if not parked(r)}
+            need(not bad, "not parked: " + ", ".join(f"{w} {fmt(r)} shows {visible(r)}" for w, r in bad.items()))
+            c.note = "visible slivers " + " ".join("%gx%g" % visible(r) for r in after.values())
+        with case("workspace: activeworkspace and activewindow follow"):
+            need(s.json("activeworkspace")["id"] == 2, f"active workspace is {s.json('activeworkspace')}")
+            need(s.active() == 0, f"active window is {s.active()} on an empty workspace")
+        with case("workspace: 1 restores exact bounds and focus"):
+            need_same(s.do("workspace", "1"), home, "restored", tol=0.5)
+            need(s.active() == s.key() != 0, f"active {s.active()}, keyboard in {s.key()}")
+        with case("workspace: 20 fast switches end where they started"):
+            for i in range(20):
+                s.send("workspace", "2" if i % 2 == 0 else "1")
+            need_same(s.settle(), home, "after switching", tol=0.5)
+        with case("workspace: movetoworkspace 2 takes the active window along") as c:
+            me = s.active()
+            after = s.do("movetoworkspace", "2")
+            need(far(after[me], TILED_ALONE) <= TOL, f"window {me} is at {fmt(after[me])}, expected {fmt(TILED_ALONE)}")
+            others = [w for w in home if w != me]
+            need(all(parked(after[w]) for w in others), "the others are not parked: " + " ".join(fmt(after[w]) for w in others))
+            need(s.clients()[me]["workspace"]["id"] == 2, f"clients says {s.clients()[me]['workspace']}")
+        with case("workspace: the window left behind is parked and the rest re-tile"):
+            after = s.do("workspace", "1")
+            need(parked(after[me]), f"window {me} is at {fmt(after[me])}")
+            need_tiled({w: r for w, r in after.items() if w != me})
+        with case("workspace: movetoworkspacesilent 2 stays on workspace 1"):
+            gone = s.active()
+            after = s.do("movetoworkspacesilent", "2")
+            need(s.json("activeworkspace")["id"] == 1, "the workspace changed")
+            need(parked(after[gone]), f"window {gone} is at {fmt(after[gone])}")
+            need_tiled({w: r for w, r in after.items() if w not in (me, gone)})
+        with case("workspace: 2 shows both moved windows tiled"):
+            after = s.do("workspace", "2")
+            need_tiled({w: after[w] for w in (me, gone)})
+
+
+def floating():
+    with Session(3) as s:
+        home = s.real()
+        me = s.active()
+        with case("floating: togglefloating re-tiles the rest and floats on top") as c:
+            after = s.do("togglefloating")
+            need_tiled({w: r for w, r in after.items() if w != me})
+            need(s.clients()[me]["floating"], "clients does not say floating")
+            order = [w["wid"] for w in s.raw()]
+            need(order[0] == me, f"front to back is {order}, expected {me} first")
+            c.note = f"floats at {fmt(after[me])}"
+        with case("floating: togglefloating again tiles everything"):
+            need_tiled(s.do("togglefloating"))
+        with case("fullscreen: 1 fills the usable area with gaps"):
+            home = s.real()
+            after = s.do("fullscreen", "1")
+            need(far(after[me], TILED_ALONE) <= TOL, f"window is at {fmt(after[me])}, expected {fmt(TILED_ALONE)}")
+        with case("fullscreen: 1 again restores the layout"):
+            need_same(s.do("fullscreen", "1"), home, "restored")
+        with case("fullscreen: 0 covers the monitor") as c:
+            after = s.do("fullscreen", "0")
+            # macOS keeps the title bar below the menu bar, so only the top edge may differ.
+            r, bottom = after[me], FULL[1] + FULL[3]
+            need(r[1] <= USABLE[1] + TOL and abs(r[1] + r[3] - bottom) <= TOL and abs(r[0] - FULL[0]) <= TOL and abs(r[2] - FULL[2]) <= TOL,
+                 f"window is at {fmt(r)}, monitor is {fmt(FULL)}, usable is {fmt(USABLE)}")
+            c.note = fmt(r)
+        with case("fullscreen: 0 again restores the layout"):
+            need_same(s.do("fullscreen", "0"), home, "restored")
+
+
+def layouts():
+    with Session(2) as s:
+        a, b = s.real()
+        with case("resizeactive: 100 0 moves the split by 100 pt") as c:
+            before = s.real()
+            me = s.active()
+            after = s.do("resizeactive", "100", "0")
+            grew = after[me][2] - before[me][2]
+            need(abs(abs(grew) - 100) <= 2 * TOL, f"width went {before[me][2]:g} -> {after[me][2]:g}")
+            need_tiled(after)
+            c.note = f"active window {'right' if before[me][0] > 100 else 'left'} of the split: width {grew:+g}"
+        with case("resizeactive: -100 0 undoes it"):
+            need_same(s.do("resizeactive", "-100", "0"), before, "restored")
+        with case("togglesplit: side by side becomes stacked"):
+            need(shared(before[a], before[b], 1) > 0, "the windows did not start side by side")
+            after = s.do("togglesplit")
+            need(shared(after[a], after[b], 0) > 0, f"still side by side: {fmt(after[a])} {fmt(after[b])}")
+            need_tiled(after)
+        with case("togglesplit: again restores the layout"):
+            need_same(s.do("togglesplit"), before, "restored")
+        with case("setlayout: master gives one master and a stack") as c:
+            s.open()
+            after = s.do("setlayout", "master")
+            need_tiled(after)
+            left = [r for r in after.values() if abs(r[0] - TILED_ALONE[0]) <= TOL]
+            need(len(left) == 1 and abs(left[0][3] - TILED_ALONE[3]) <= TOL, f"no full-height master: {[fmt(r) for r in after.values()]}")
+            c.note = f"master is {(left[0][2] + BETWEEN) / (TILED_ALONE[2] + BETWEEN):.0%} wide"
+        with case("setlayout: layoutmsg swapwithmaster changes the master"):
+            before = s.real()
+            master = min(before, key=lambda w: before[w][0])
+            s.focus(next(w for w in before if w != master))
+            me = s.active()
+            after = s.do("layoutmsg", "swapwithmaster")
+            need(far(after[me], before[master]) <= TOL, f"window {me} is at {fmt(after[me])}, expected {fmt(before[master])}")
+        with case("setlayout: dwindle tiles again"):
+            need_tiled(s.do("setlayout", "dwindle"))
+
+
+def closing():
+    with Session(4) as s:
+        with case("close: killactive closes the active window and the rest re-tile"):
+            me = s.active()
+            after = s.do("killactive")
+            need(me not in s.wids(), f"window {me} is still open")
+            need(len(after) == 3, f"{len(after)} windows left, expected 3")
+            need_tiled(after)
+        with case("close: focus moves to a remaining window"):
+            need(s.active() in s.wids() and s.active() == s.key(), f"active {s.active()}, keyboard in {s.key()}, open {s.wids()}")
+        with case("close: a window closed by its app re-tiles the rest"):
+            s.apps[0].proc.send_signal(signal.SIGUSR2)
+            time.sleep(0.2)
+            after = s.settle()
+            need(len(after) == 2, f"{len(after)} windows left, expected 2")
+            need_tiled(after)
+        with case("close: an app that dies re-tiles the rest"):
+            s.open(slow=1)
+            doomed = s.apps.pop()
+            doomed.proc.kill()
+            doomed.proc.wait()
+            time.sleep(0.3)
+            need_tiled(s.settle())
+            need(set(s.clients()) == set(s.wids()), f"clients lists {sorted(s.clients())}, open are {s.wids()}")
+
+
+def leaving():
+    for how in ("kill", "SIGTERM"):
+        with case(f"exit: {how} brings every window back on screen") as c:
+            with Session(3) as s:
+                s.do("movetoworkspacesilent", "3")
+                s.do("workspace", "2")
+                need(all(parked(r) for r in s.real().values()), "the windows were not parked first")
+                t = time.time()
+                if how == "kill":
+                    s.ask("kill")
+                else:
+                    s.daemon.terminate()
+                try:
+                    code = s.daemon.wait(5)
+                except subprocess.TimeoutExpired:
+                    raise Failed("the daemon still runs after 5 s")
+                took = time.time() - t
+                after = s.settle()
+                bad = [r for r in after.values() if visible(r)[0] * visible(r)[1] < 0.95 * r[2] * r[3]]
+                need(not bad, f"still off screen: {' '.join(fmt(r) + ' shows %gx%g' % visible(r) for r in bad)}")
+                need(code == 0, f"exit code {code}: {s.err.read_text().strip()[-300:]}")
+                need(not s.sock.exists(), "the socket file is still there")
+                c.note = f"exit took {took * 1000:.0f} ms"
+
+
+def latency():
+    with Session(2) as s:
+        with case(f"latency: version round trip under {MAX_IPC_MS:g} ms (median of 200)") as c:
+            trips = []
+            for _ in range(200):
+                t = time.perf_counter()
+                s.ask("version")
+                trips.append((time.perf_counter() - t) * 1000)
+            number("ipc round trip", f"median {statistics.median(trips):.2f} ms, worst {max(trips):.2f} ms")
+            cli = []
+            for _ in range(20):
+                t = time.perf_counter()
+                subprocess.run([HYPRMAC, "version"], env=s.env, stdout=subprocess.DEVNULL, check=True)
+                cli.append((time.perf_counter() - t) * 1000)
+            number("ipc through the command line", f"median {statistics.median(cli):.1f} ms, worst {max(cli):.1f} ms")
+            need(statistics.median(trips) <= MAX_IPC_MS, f"median {statistics.median(trips):.2f} ms")
+        with case(f"latency: swapwindow shows within {MAX_LATENCY_FRAMES:g} frames (median of 30)") as c:
+            sent = []
+            with Watch(s) as w:
+                me = s.active()
+                d = "l" if s.real()[me][0] > FULL[2] / 3 else "r"
+                for _ in range(30):
+                    sent.append(now_ns())
+                    s.send("swapwindow", d)
+                    d = "r" if d == "l" else "l"
+                    # A random phase against the display refresh.
+                    time.sleep(0.25 + random.random() * 0.02)
+            first, last, missed = [], [], 0
+            for i, t in enumerate(sent):
+                end = sent[i + 1] if i + 1 < len(sent) else t + 10**9
+                seen = [w.between(wid, t, end) for wid in s.wids()]
+                if not all(seen):
+                    missed += 1
+                    continue
+                first.append((min(x[0][0] for x in seen) - t) / 1e6)
+                last.append((max(x[-1][0] for x in seen) - t) / 1e6)
+            need(first, "no swap changed the real bounds")
+            number("dispatch to first real change", f"median {statistics.median(first):.1f} ms, worst {max(first):.1f} ms, {len(first)} runs")
+            number("dispatch to both windows in place", f"median {statistics.median(last):.1f} ms, worst {max(last):.1f} ms")
+            number("sampler", f"{w.rate:.0f} samples/s, largest hole {w.hole_ms:.1f} ms")
+            need(not missed, f"{missed} of 30 swaps did not move both windows")
+            need(statistics.median(first) <= MAX_LATENCY_FRAMES * FRAME_MS, f"median {statistics.median(first):.1f} ms, a frame is {FRAME_MS:.1f} ms")
+            need(max(first) <= MAX_WORST_LATENCY_MS, f"worst {max(first):.1f} ms")
+
+
+def run_motion(s, label, steps, subjects):
+    """Runs dispatches one by one and reports how the subject windows moved."""
+    marks = []
+    with Watch(s) as w:
+        for d in steps:
+            marks.append(now_ns())
+            s.send(*d)
+            time.sleep(ANIM_MS / 1000 + 0.5)
+        marks.append(now_ns())
+    moves = {}
+    with case(f"{label}: every window animates") as c:
+        for i in range(len(steps)):
+            for wid in s.wids():
+                if w.between(wid, marks[i], marks[i + 1]) or wid in subjects:
+                    moves.setdefault(wid, []).append(motion(w, wid, marks[i], marks[i + 1]))
+        c.note = f"sampler: {w.rate:.0f} samples/s, largest hole {w.hole_ms:.1f} ms"
+    mine = [m for wid in subjects for m in moves.get(wid, [])]
+    if mine:
+        report_motion(label, mine)
+    return moves
+
+
+def smoothness():
+    with Session(3, anim=True) as s:
+        rects = s.real()
+        me = min(rects, key=lambda w: rects[w][0])
+        s.focus(me)
+        # The half-screen window trades places with a quarter: it moves and resizes.
+        s.do("swapwindow", "r")
+        other = min(s.real(), key=lambda w: s.real()[w][0])
+        run_motion(s, "swap", [("swapwindow", "l"), ("swapwindow", "r")] * 3, [me, other])
+        run_motion(s, "workspace switch", [("workspace", "2"), ("workspace", "1")] * 3, list(rects))
+
+
+def slowapp():
+    with Session(0, anim=True) as s:
+        slow = s.open(slow=SLOW_MS)
+        fast = [s.open(), s.open()]
+        rects = s.real()
+        me = next(w for w in beside(rects, slow, "r") if w in fast)
+        s.focus(me)
+        moves = run_motion(s, "swap beside a slow app", [("swapwindow", "l"), ("swapwindow", "r")] * 3, [me])
+        if moves.get(slow):
+            m = moves[slow]
+            number(f"the slow app itself ({SLOW_MS} ms per resize)", f"{statistics.median(x['rate'] for x in m):.0f} positions/s, "
+                   f"largest gap {max(x['gap'] for x in m):.0f} ms, duration {statistics.median(x['span'] for x in m):.0f} ms")
+        with case("slow app: every window ends in place"):
+            rects = s.settle()
+            need_tiled(rects)
+            need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, rects, "clients")
+        run_motion(s, "workspace switch beside a slow app", [("workspace", "2"), ("workspace", "1")] * 3, fast)
+
+
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, latency, smoothness, slowapp]
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
+    names = sys.argv[2:]
+    unknown = set(names) - {f.__name__ for f in SCENARIOS}
+    if unknown:
+        sys.exit(f"Unknown scenario: {', '.join(sorted(unknown))}. Known: {', '.join(f.__name__ for f in SCENARIOS)}")
+    print(f"screen {fmt(FULL)}, usable {fmt(USABLE)}, {SCREEN['hz']} Hz", flush=True)
+    try:
+        for f in SCENARIOS:
+            if names and f.__name__ not in names:
+                continue
+            # A session that cannot start fails its scenario once and the run goes on.
+            try:
+                f()
+            except Exception as e:
+                with case(f"{f.__name__}: scenario could not run"):
+                    raise e
+    finally:
+        for p in children:
+            stop(p)
+    failed = [name for ok, name in results if not ok]
+    print("\nNumbers")
+    for name, text in numbers:
+        print(f"  {name}: {text}")
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    for name in failed:
+        print(f"  FAIL  {name}")
+    return 1 if failed or not results else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

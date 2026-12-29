@@ -1,0 +1,106 @@
+// hmtestwin: opens plain windows for live tests and logs what the OS does to them.
+//
+// Usage: hmtestwin N [--first K] [--slow MS]
+//   --first K   number the windows from K (default 1), so two instances do not share titles
+//   --slow MS   block the main thread for MS on every resize, like a slow app
+// SIGUSR1 opens one more window. SIGUSR2 closes the newest one. SIGTERM quits.
+// Stdout, one line per event: "open WID TITLE", "close WID", "key WID", "unkey WID".
+#import <AppKit/AppKit.h>
+
+static int next_number = 1;
+static useconds_t slow_us = 0;
+static NSMutableArray<NSWindow *> *windows;
+
+@interface View : NSView
+@property(strong) NSColor *color;
+@end
+
+@implementation View
+- (void)drawRect:(NSRect)dirty {
+    [self.color setFill];
+    NSRectFill(self.bounds);
+    NSDictionary *style = @{NSFontAttributeName : [NSFont boldSystemFontOfSize:48], NSForegroundColorAttributeName : NSColor.whiteColor};
+    [self.window.title drawAtPoint:NSMakePoint(24, 24) withAttributes:style];
+}
+@end
+
+@interface Delegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@end
+
+@implementation Delegate
+- (void)windowDidResize:(NSNotification *)n {
+    if (slow_us) usleep(slow_us);
+}
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    printf("key %ld\n", (long)[(NSWindow *)n.object windowNumber]);
+}
+- (void)windowDidResignKey:(NSNotification *)n {
+    printf("unkey %ld\n", (long)[(NSWindow *)n.object windowNumber]);
+}
+- (void)windowWillClose:(NSNotification *)n {
+    printf("close %ld\n", (long)[(NSWindow *)n.object windowNumber]);
+    [windows removeObject:n.object];
+}
+@end
+
+static Delegate *delegate;
+
+static void open_window(void) {
+    int i = next_number++;
+    NSRect visible = NSScreen.mainScreen.visibleFrame;
+    NSRect r = NSMakeRect(NSMinX(visible) + 60 + 40 * (i % 8), NSMinY(visible) + 60 + 40 * (i % 8), 520, 360);
+    NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:r styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+    w.releasedWhenClosed = NO;
+    w.restorable = NO;
+    // The system open and close zoom would show up as motion that hyprmac did not cause.
+    w.animationBehavior = NSWindowAnimationBehaviorNone;
+    w.tabbingMode = NSWindowTabbingModeDisallowed;
+    w.minSize = NSMakeSize(80, 60);
+    w.title = [NSString stringWithFormat:@"hm-test-%d", i];
+    View *v = [View new];
+    v.color = [NSColor colorWithHue:fmod(i * 0.381966, 1.0) saturation:0.75 brightness:0.7 alpha:1];
+    w.contentView = v;
+    w.delegate = delegate;
+    [windows addObject:w];
+    [w makeKeyAndOrderFront:nil];
+    printf("open %ld %s\n", (long)w.windowNumber, w.title.UTF8String);
+}
+
+static void on_signal(int sig, dispatch_block_t block) {
+    static NSMutableArray *sources;
+    if (!sources) sources = [NSMutableArray new];
+    signal(sig, SIG_IGN);
+    dispatch_source_t s = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, sig, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(s, block);
+    dispatch_resume(s);
+    [sources addObject:s];
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        int count = 1;
+        for (int i = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "--first") && i + 1 < argc) next_number = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--slow") && i + 1 < argc) slow_us = (useconds_t)atoi(argv[++i]) * 1000;
+            else count = atoi(argv[i]);
+        }
+        windows = [NSMutableArray new];
+        delegate = [Delegate new];
+        NSApplication *app = NSApplication.sharedApplication;
+        app.delegate = delegate;
+        app.activationPolicy = NSApplicationActivationPolicyRegular;
+        on_signal(SIGUSR1, ^{ open_window(); });
+        on_signal(SIGUSR2, ^{ [windows.lastObject close]; });
+        // exit() instead of terminate: a test process must never be held open.
+        on_signal(SIGTERM, ^{ exit(0); });
+        on_signal(SIGINT, ^{ exit(0); });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [app activateIgnoringOtherApps:YES];
+            for (int i = 0; i < count; i++) open_window();
+        });
+        [app run];
+    }
+    return 0;
+}
