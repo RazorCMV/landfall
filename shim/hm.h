@@ -49,7 +49,8 @@ enum {
     HM_WIN_MINIMIZED = 4,
     HM_WIN_FULLSCREEN = 8,  // native macOS fullscreen
     HM_WIN_DIALOG = 16,     // dialog / sheet / panel: should float
-    HM_WIN_MOVABLE = 32
+    HM_WIN_MOVABLE = 32,
+    HM_WIN_HIDDEN = 64      // its app is hidden (Cmd+H) right now
 };
 
 typedef struct {

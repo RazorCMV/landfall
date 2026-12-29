@@ -32,6 +32,8 @@ pub const WIN_MINIMIZED: u32 = 4
 pub const WIN_FULLSCREEN: u32 = 8
 pub const WIN_DIALOG: u32 = 16
 pub const WIN_MOVABLE: u32 = 32
+/// The window's app is hidden (Cmd+H) at the moment it is reported.
+pub const WIN_HIDDEN: u32 = 64
 
 /// What the platform knows about a window when it appears.
 pub struct WindowInfo {
