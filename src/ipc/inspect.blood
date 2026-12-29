@@ -1,0 +1,150 @@
+/// Replies that read the config (`binds`, `getoption`) and `--batch` splitting.
+namespace hm.ipc
+
+/// Field names and order follow `hyprctl -j binds`.
+@derive(std.Json)
+priv struct BindView {
+    locked: bool = false
+    mouse: bool = false
+    release: bool = false
+    repeat: bool = false
+    @std.Json(rename: "longPress")
+    long_press: bool = false
+    non_consuming: bool = false
+    has_description: bool = false
+    modmask: u32
+    submap: str = ""
+    key: str
+    keycode: u32 = 0
+    catch_all: bool = false
+    description: str = ""
+    dispatcher: str
+    arg: str
+}
+
+pub fn format_binds(cfg: hm.config.Config, json: bool) -> str {
+    let list: Vec<BindView> = []
+    for b in cfg.binds {
+        let t = hm.config.dispatch_text(b.dispatch)
+        list.push(BindView {
+            repeat: b.repeat
+            modmask: modmask(b.mods)
+            key: b.key.clone()
+            dispatcher: t.name.clone()
+            arg: t.args.clone()
+        })
+    }
+    // Hyprland lists `bindm` under the `mouse` dispatcher.
+    for m in cfg.mouse_binds {
+        list.push(BindView {
+            mouse: true
+            modmask: modmask(m.mods)
+            key: "mouse:${272 + m.button}"
+            dispatcher: "mouse"
+            arg: if m.resize { "resizewindow" } else { "movewindow" }
+        })
+    }
+    if json { return std.json.encode(list) }
+    let out = ""
+    for b in list {
+        let kind = if b.mouse { "bindm" } else if b.repeat { "binde" } else { "bind" }
+        // A newline in an argument would break the line-based format.
+        let arg = b.arg.replace("\n", " ")
+        out.push("$kind\n\tmodmask: ${b.modmask}\n\tsubmap: \n\tkey: ${b.key}\n\tkeycode: 0\n\tcatchall: false\n\tdescription: \n\tdispatcher: ${b.dispatcher}\n\targ: $arg\n\n")
+    }
+    out
+}
+
+/// hyprctl uses the X11 modifier bits, which differ from `hm.MOD_*`.
+priv fn modmask(mods: u32) -> u32 {
+    let out: u32 = 0
+    if mods & hm.MOD_SHIFT != 0 { out |= 1 }
+    if mods & hm.MOD_CTRL != 0 { out |= 4 }
+    if mods & hm.MOD_ALT != 0 { out |= 8 }
+    if mods & hm.MOD_SUPER != 0 { out |= 64 }
+    out
+}
+
+/// The `getoption` reply. JSON carries the value under its type: `int`, `float`, `str` or `custom`.
+pub fn format_option(cfg: hm.config.Config, name: str, json: bool) -> str {
+    let .Some(value) = hm.config.get_option(cfg, name) else { return "no such option" }
+    let kind: str = match name {
+        "general:col.active_border" | "general:col.inactive_border" => "custom"
+        "general:layout" | "master:new_status" | "master:orientation" => "str"
+        _ => if value.contains(".") { "float" } else { "int" }
+    }
+    if !json { return "$kind: $value" }
+    let quoted = kind == "str" || kind == "custom"
+    let encoded = if quoted { std.json.encode(value.clone()) } else { value.clone() }
+    "{\"option\":${std.json.encode(name.clone())},\"$kind\":$encoded}"
+}
+
+/// Splits `--batch "a ; b"` into its requests. Any other line comes back as the only item.
+/// A `-j` before `--batch` applies to every request.
+pub fn split_batch(line: str) -> Vec<str> {
+    let rest = "${line.trim()}"
+    let json = false
+    while (first_word(rest) == "-j" || first_word(rest) == "--json") {
+        json = true
+        rest = after_first_word(rest)
+    }
+    if rest.starts_with("j/") {
+        json = true
+        rest = "${rest[2..]}"
+    }
+    if rest.starts_with("[[BATCH]]") {
+        rest = "${rest[9..]}"
+    } else if first_word(rest) == "--batch" {
+        rest = after_first_word(rest)
+    } else {
+        return [line.clone()]
+    }
+
+    let out: Vec<str> = []
+    for part in split_commands(unwrap_quotes(rest.trim())) {
+        out.push(if json { "-j $part" } else { part.clone() })
+    }
+    out
+}
+
+/// The CLI joins its arguments, but a socket client may keep the quotes around the batch.
+priv fn unwrap_quotes(s: str) -> str {
+    if s.len() < 2 { return s.clone() }
+    let first = s.byte(0)
+    if (first != '"' && first != '\'') || s.byte(s.len() - 1) != first { return s.clone() }
+    for i in 1..s.len() - 1 {
+        // `"a" ; b "c"` is not one quoted batch.
+        if s.byte(i) == first { return s.clone() }
+    }
+    "${s[1..s.len() - 1]}"
+}
+
+/// Splits on `;` outside quotes. A quote only counts when it starts a word and is closed,
+/// so the apostrophe in `it's` stays ordinary text.
+priv fn split_commands(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let skip: u64 = 0
+    for i in 0..s.len() {
+        if i < skip { continue }
+        let c = s.byte(i)
+        if (c == '"' || c == '\'') && (i == 0 || s.byte(i - 1) == ' ') {
+            for k in i + 1..s.len() {
+                if s.byte(k) == c {
+                    skip = k + 1
+                    break
+                }
+            }
+        } else if c == ';' {
+            push_command(mut out, s[start..i])
+            start = i + 1
+        }
+    }
+    push_command(mut out, s[start..])
+    out
+}
+
+priv fn push_command(mut out: Vec<str>, part: str) {
+    let command = part.trim()
+    if !command.is_empty() { out.push(command.clone()) }
+}

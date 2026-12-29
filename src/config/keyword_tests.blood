@@ -1,0 +1,147 @@
+namespace hm.config
+
+priv fn option(c: Config, name: str) -> str {
+    get_option(c, name) ?? "<none>"
+}
+
+priv fn changed(c: Config, name: str, value: str) -> Config {
+    let r = apply_keyword(c, name, value)
+    assert r.error == ""
+    r.config.clone()
+}
+
+priv fn expect_change(name: str, value: str, shown: str) {
+    let c = changed(Config {}, name, value)
+    assert option(c, name) == shown
+}
+
+test "every option changes and reads back" {
+    expect_change("general:gaps_in", "10", "10")
+    expect_change("general:gaps_out", "2.5", "2.5")
+    expect_change("general:border_size", "4", "4")
+    expect_change("general:col.active_border", "rgba(ff0000ff) rgba(00ff00ff) 45deg", "ffff0000 ff00ff00 45deg")
+    expect_change("general:col.inactive_border", "rgba(01020304)", "04010203 0deg")
+    expect_change("general:layout", "master", "master")
+    expect_change("general:resize_on_border", "true", "1")
+    expect_change("decoration:rounding", "0", "0")
+    expect_change("dwindle:preserve_split", "no", "0")
+    expect_change("dwindle:force_split", "2", "2")
+    expect_change("dwindle:default_split_ratio", "1.2", "1.200000")
+    expect_change("dwindle:pseudotile", "off", "0")
+    expect_change("master:mfact", "0.05", "0.050000")
+    expect_change("master:new_status", "master", "master")
+    expect_change("master:orientation", "center", "center")
+    expect_change("input:follow_mouse", "0", "0")
+    expect_change("animations:enabled", "0", "0")
+    expect_change("animations:live_resize", "false", "0")
+}
+
+test "defaults read as hyprctl prints them" {
+    let c = Config {}
+    assert option(c, "general:gaps_in") == "5"
+    assert option(c, "general:col.active_border") == "ee33ccff ee00ff99 45deg"
+    assert option(c, "master:mfact") == "0.550000"
+    assert option(c, "dwindle:default_split_ratio") == "1.000000"
+    assert option(c, "animations:enabled") == "1"
+    assert option(c, "workspaces") == "10"
+    assert get_option(c, "general:nope").is_none()
+    assert get_option(c, "bind").is_none()
+}
+
+test "a change keeps every other value" {
+    let c = changed(changed(Config {}, "general:gaps_in", "7"), "  general:gaps_out ", " 9 ")
+    assert c.general.gaps_in == 7.0 && c.general.gaps_out == 9.0
+    assert c.general.border_size == 2.0
+}
+
+priv fn expect_error(name: str, value: str, error: str) {
+    let c = changed(changed(Config {}, "general:gaps_in", "7"), "bind", "SUPER,T,killactive")
+    let r = apply_keyword(c, name, value)
+    assert r.error == error
+    assert r.config.general.gaps_in == 7.0
+    assert r.config.binds.len() == 1
+    assert r.config.mouse_binds.len() == 0 && r.config.rules.len() == 0
+    assert r.config.animations.rules.len() == 0 && r.config.animations.beziers.len() == 0
+    assert r.config.exec_once.len() == 0
+    assert option(r.config, "general:col.active_border") == option(c, "general:col.active_border")
+}
+
+test "bad names and values leave the config alone" {
+    expect_error("general:nope", "1", "general:nope: unknown option.")
+    expect_error("splash", "1", "splash: unknown option.")
+    expect_error("", "1", ": unknown option.")
+    expect_error("general:gaps_in", "abc", "general:gaps_in: expected a number, got 'abc'.")
+    expect_error("general:gaps_in", "-1", "general:gaps_in: value cannot be negative.")
+    expect_error("general:gaps_in", "", "general:gaps_in: expected a value.")
+    expect_error("general:col.active_border", "rgba(ff0000ff) red", "general:col.active_border: bad color 'red', use rgba(33ccffee).")
+    expect_error("general:layout", "spiral", "general:layout: unknown value 'spiral'.")
+    expect_error("animations:enabled", "maybe", "animations:enabled: expected true or false, got 'maybe'.")
+    expect_error("master:mfact", "2", "master:mfact: mfact must be from 0 to 1.")
+    expect_error("workspaces", "3", "workspaces: this option cannot be changed.")
+    expect_error("exec", "open .", "exec: use dispatch exec to run a command.")
+    expect_error("exec-once", "open .", "exec-once: use dispatch exec to run a command.")
+    expect_error("bind", "SUPER,T", "bind: bind needs modifiers, a key and a dispatcher.")
+    expect_error("bind", "SUPER,T,dance", "bind: unknown dispatcher 'dance'.")
+    expect_error("bind", "SUPER,XF86AudioPlay,killactive", "bind: hyprmac does not support this key.")
+    expect_error("bindm", "SUPER,mouse:274,movewindow", "bindm: hyprmac does not support this key.")
+    expect_error("windowrule", "float, xwayland:1", "windowrule: hyprmac cannot check this window match.")
+    expect_error("bezier", "b,1", "bezier: bezier needs a name and four numbers.")
+}
+
+test "bind, mouse bind, animation, bezier and window rule keywords" {
+    let c = changed(Config {}, "bind", "SUPER,T,exec,open -na Terminal")
+    assert c.binds.len() == 1
+    assert c.binds[0].mods == hm.MOD_SUPER && c.binds[0].key == "t" && !c.binds[0].repeat
+    assert dispatch_text(c.binds[0].dispatch) == DispatchText { name: "exec", args: "open -na Terminal" }
+    let d = changed(c, "binde", "ALT,L,resizeactive,40 0")
+    assert d.binds.len() == 2 && d.binds[1].repeat
+    let e = changed(d, "bindm", "ALT,mouse:273,resizewindow")
+    assert e.mouse_binds.len() == 1 && e.mouse_binds[0].resize
+    let f = changed(changed(e, "bezier", "snap, 0.1, 1, 0.1, 1"), "animation", "windows,1,3,snap")
+    assert f.animations.beziers.len() == 1
+    assert f.animations.rules.len() == 1 && f.animations.rules[0].speed == 3.0
+    let g = changed(f, "windowrule", "float, class:^(com.apple.finder)$")
+    assert g.rules.len() == 1 && g.rules[0].action == "float"
+    assert g.binds.len() == 2
+}
+
+test "dispatch text round trips every variant" {
+    let cases: Vec<(Dispatch, str, str)> = [
+        (.Exec("open -a Safari, please"), "exec", "open -a Safari, please")
+        (.KillActive, "killactive", "")
+        (.MoveFocus(.Left), "movefocus", "l")
+        (.MoveWindow(.Right), "movewindow", "r")
+        (.SwapWindow(.Up), "swapwindow", "u")
+        (.Workspace(.Id(3)), "workspace", "3")
+        (.Workspace(.Next), "workspace", "+1")
+        (.MoveToWorkspace(.Prev), "movetoworkspace", "-1")
+        (.MoveToWorkspaceSilent(.Previous), "movetoworkspacesilent", "previous")
+        (.ToggleFloating, "togglefloating", "")
+        (.Fullscreen(0), "fullscreen", "0")
+        (.Fullscreen(1), "fullscreen", "1")
+        (.ToggleSplit, "togglesplit", "")
+        (.Pseudo, "pseudo", "")
+        (.ResizeActive { dx: -40.0, dy: 0.0 }, "resizeactive", "-40 0")
+        (.MoveActive { dx: 12.5, dy: -0.25 }, "moveactive", "12.5 -0.25")
+        (.CenterWindow, "centerwindow", "")
+        (.CycleNext { prev: false }, "cyclenext", "")
+        (.CycleNext { prev: true }, "cyclenext", "prev")
+        (.FocusMonitor(.Down), "focusmonitor", "d")
+        (.MoveWindowToMonitor(.Left), "movewindow", "mon:l")
+        (.LayoutMsg("swapwithmaster auto"), "layoutmsg", "swapwithmaster auto")
+        (.SetLayout("master"), "setlayout", "master")
+        (.Reload, "reload", "")
+        (.Exit, "exit", "")
+    ]
+    for c in cases {
+        match c {
+            (d, name, args) => {
+                let text = dispatch_text(d)
+                assert text == DispatchText { name: name.clone(), args: args.clone() }
+                let back = parse_dispatch(text.name, text.args)
+                assert back.is_some()
+                assert dispatch_text(back.unwrap_or(.Exit)) == text
+            }
+        }
+    }
+}

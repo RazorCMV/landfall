@@ -7,6 +7,7 @@ hyprmac's own answers are only compared against those. One failed case is one FA
 import json
 import os
 import random
+import shutil
 import signal
 import socket
 import statistics
@@ -20,6 +21,8 @@ WINPOS = str(ROOT / "build/tools/winpos")
 TESTWIN = str(ROOT / "build/tools/hmtestwin")
 HYPRMAC = os.environ["HYPRMAC_BIN"]
 WORK = Path(sys.argv[1])
+# HYPRMAC_E2E_KEEP=<dir> keeps the raw motion samples for a closer look.
+KEEP = Path(os.environ["HYPRMAC_E2E_KEEP"]) if os.environ.get("HYPRMAC_E2E_KEEP") else None
 
 GAPS_IN, GAPS_OUT, BORDER = 6, 12, 2
 EDGE = GAPS_OUT + BORDER            # window edge to screen edge
@@ -35,7 +38,7 @@ MAX_LATENCY_FRAMES = 2.0            # median, dispatch to first real change
 MAX_WORST_LATENCY_MS = 100.0
 MAX_IPC_MS = 5.0
 MIN_RATE = 0.8                      # share of refreshes that show a new position
-MAX_GAP_FRAMES = 3.0
+MAX_GAP_FRAMES = 3                  # positions change once per refresh, so gaps are whole frames
 
 CONFIG = """
 general {{
@@ -53,6 +56,7 @@ input {{
 }}
 animations {{
     enabled = {anim}
+    live_resize = {live}
     bezier = linear, 0, 0, 1, 1
     animation = global, 1, {ds}, linear
     animation = windows, 1, {ds}, linear
@@ -65,6 +69,7 @@ animations {{
 results = []
 numbers = []
 children = []
+overlapped = []
 
 
 class Failed(Exception):
@@ -105,7 +110,8 @@ def now_ns():
 
 
 def spawn(args, **kw):
-    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, **kw)
+    kw.setdefault("stdin", subprocess.DEVNULL)
+    p = subprocess.Popen(args, **kw)
     children.append(p)
     with open(WORK / "pids", "a") as f:
         f.write(f"{p.pid} {os.path.basename(args[0])}\n")
@@ -128,6 +134,34 @@ def fmt(r):
 
 def far(a, b):
     return max(abs(p - q) for p, q in zip(a, b))
+
+
+lister = None
+
+
+def bounds(pids):
+    """Every window of those processes, as the window server sees it now."""
+    global lister
+    if not lister:
+        lister = spawn([WINPOS, "--serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    lister.stdin.write(",".join(map(str, pids)) + "\n")
+    lister.stdin.flush()
+    return json.loads(lister.stdout.readline())
+
+
+def others():
+    """Live tests of other agents. They share the cursor, focus and CPU with this run."""
+    folder = Path(os.environ.get("TMPDIR", "/tmp")) / "hyprmac-aero-off"
+    out = []
+    for f in folder.glob("pid.*"):
+        pid = int(f.suffix[1:])
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            continue
+        if pid != os.getppid():
+            out.append(pid)
+    return out
 
 
 def screen():
@@ -232,8 +266,8 @@ class App:
 class Session:
     """A daemon with its own config and socket, plus test windows."""
 
-    def __init__(self, windows, anim=False):
-        self.windows, self.anim = windows, anim
+    def __init__(self, windows, anim=False, live=True):
+        self.windows, self.anim, self.live = windows, anim, live
         self.apps = []
 
     def __enter__(self):
@@ -251,7 +285,8 @@ class Session:
 
     def start_daemon(self):
         conf = WORK / "test.conf"
-        conf.write_text(CONFIG.format(gi=GAPS_IN, go=GAPS_OUT, b=BORDER, anim="true" if self.anim else "false", ds=ANIM_MS / 100))
+        conf.write_text(CONFIG.format(gi=GAPS_IN, go=GAPS_OUT, b=BORDER, anim="true" if self.anim else "false",
+                                      live="true" if self.live else "false", ds=ANIM_MS / 100))
         self.sock = WORK / "hyprmac.sock"
         # Its own TMPDIR gives this daemon its own socket.
         self.env = dict(os.environ, TMPDIR=str(WORK), HYPRMAC_CONFIG=str(conf), HYPRMAC_ONLY="hmtestwin")
@@ -305,7 +340,9 @@ class Session:
         return [w for a in self.apps for w in a.wids()]
 
     def raw(self):
-        out = json.loads(subprocess.check_output([WINPOS, "hmtestwin", "--pid", ",".join(str(a.proc.pid) for a in self.apps)]))
+        if not self.apps:
+            return []
+        out = bounds([a.proc.pid for a in self.apps])
         known = set(self.wids())
         # An app also owns hidden helper windows, such as its menu bar.
         return [w for w in out if w["wid"] in known]
@@ -313,13 +350,13 @@ class Session:
     def real(self):
         return {w["wid"]: (w["x"], w["y"], w["w"], w["h"]) for w in self.raw()}
 
-    def settle(self, quiet=0.25, timeout=4.0):
+    def settle(self, quiet=0.15, timeout=4.0):
         """Real bounds once nothing has moved for a while."""
         if self.anim:
             quiet += 0.1
         last, since, end = self.real(), time.time(), time.time() + timeout
         while time.time() < end:
-            time.sleep(0.03)
+            time.sleep(0.01)
             got = self.real()
             if got != last:
                 last, since = got, time.time()
@@ -393,6 +430,9 @@ class Watch:
 
     def __exit__(self, *_):
         stop(self.proc)
+        if KEEP:
+            KEEP.mkdir(parents=True, exist_ok=True)
+            shutil.copy(self.file, KEEP / f"watch-{time.time_ns()}.txt")
         known, self.changes = set(self.s.wids()), {}
         for line in self.file.read_text().splitlines():
             f = line.split()
@@ -445,9 +485,10 @@ def report_motion(label, moves):
     with case(f"{label}: at least {MIN_RATE * SCREEN['hz']:.0f} positions/s") as c:
         c.note = f"median {med('rate'):.0f}, lowest {slowest:.0f}"
         need(med("rate") >= MIN_RATE * SCREEN["hz"], c.note)
-    with case(f"{label}: no gap over {MAX_GAP_FRAMES * FRAME_MS:.0f} ms") as c:
-        c.note = f"largest {worst('gap'):.0f} ms"
-        need(worst("gap") <= MAX_GAP_FRAMES * FRAME_MS, c.note)
+    with case(f"{label}: no gap over {MAX_GAP_FRAMES} frames") as c:
+        frames = round(worst("gap") / FRAME_MS)
+        c.note = f"largest {worst('gap'):.0f} ms, {frames} frames"
+        need(frames <= MAX_GAP_FRAMES, c.note)
     with case(f"{label}: never jumps back") as c:
         c.note = f"largest step back {worst('back'):g} pt"
         need(worst("back") <= 1.0, c.note)
@@ -472,11 +513,18 @@ def tiling():
 def focus():
     with Session(4) as s:
         rects = s.real()
-        moved = {}
+        moved, edges, bad_edges = {}, 0, []
         # In the dwindle spiral this walk makes at least one real move each way.
         for d in "lllrdrluludrdrr":
             before = s.active()
-            allowed = beside(rects, before, d) or [before]
+            allowed = beside(rects, before, d)
+            at_edge = not allowed
+            if at_edge:
+                # Hyprland then wraps to the opposite edge. Staying put is just as predictable.
+                axis = 0 if d in "lr" else 1
+                far_side = lambda r: r[axis] + r[axis + 2] if d in "lu" else -r[axis]
+                limit = max(far_side(r) for r in rects.values())
+                allowed = [before] + [w for w, r in rects.items() if far_side(r) >= limit - TOL]
             try:
                 s.do("movefocus", d)
                 after = s.active()
@@ -487,6 +535,11 @@ def focus():
                     good, text = False, f"active is {after} but the keyboard is in {key}"
             except Exception as e:
                 good, after, text = False, before, str(e)
+            if at_edge:
+                edges += 1
+                if not good:
+                    bad_edges.append(f"{d} {text}")
+                continue
             m = moved.setdefault(d, {"moves": 0, "bad": []})
             m["moves"] += after != before
             if not good:
@@ -496,6 +549,9 @@ def focus():
                 need(not m["bad"], "; ".join(m["bad"]))
                 need(m["moves"], "focus never moved")
                 c.note = f"{m['moves']} moves"
+        with case("focus: at an edge, focus stays or wraps to the opposite edge") as c:
+            need(not bad_edges, "; ".join(bad_edges))
+            c.note = f"{edges} presses"
         with case("focus: moving focus does not move windows"):
             need_same(s.real(), rects, "bounds")
         with case("focus: cyclenext visits every window"):
@@ -723,7 +779,7 @@ def latency():
                     s.send("swapwindow", d)
                     d = "r" if d == "l" else "l"
                     # A random phase against the display refresh.
-                    time.sleep(0.25 + random.random() * 0.02)
+                    time.sleep(0.15 + random.random() * 0.02)
             first, last, missed = [], [], 0
             for i, t in enumerate(sent):
                 end = sent[i + 1] if i + 1 < len(sent) else t + 10**9
@@ -749,7 +805,7 @@ def run_motion(s, label, steps, subjects):
         for d in steps:
             marks.append(now_ns())
             s.send(*d)
-            time.sleep(ANIM_MS / 1000 + 0.5)
+            time.sleep(ANIM_MS / 1000 + 0.2)
         marks.append(now_ns())
     moves = {}
     with case(f"{label}: every window animates") as c:
@@ -776,6 +832,18 @@ def smoothness():
         run_motion(s, "workspace switch", [("workspace", "2"), ("workspace", "1")] * 3, list(rects))
 
 
+def moveonly():
+    """live_resize = false: a window takes its new size at once and only its position animates."""
+    with Session(3, anim=True, live=False) as s:
+        rects = s.real()
+        me = min(rects, key=lambda w: rects[w][0])
+        s.focus(me)
+        s.do("swapwindow", "r")
+        run_motion(s, "swap without live resize", [("swapwindow", "l"), ("swapwindow", "r")] * 2, [me])
+        with case("swap without live resize: ends in a clean layout"):
+            need_tiled(s.settle())
+
+
 def slowapp():
     with Session(0, anim=True) as s:
         slow = s.open(slow=SLOW_MS)
@@ -795,7 +863,7 @@ def slowapp():
         run_motion(s, "workspace switch beside a slow app", [("workspace", "2"), ("workspace", "1")] * 3, fast)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, latency, smoothness, slowapp]
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, latency, smoothness, moveonly, slowapp]
 
 
 def main():
@@ -811,12 +879,16 @@ def main():
         for f in SCENARIOS:
             if names and f.__name__ not in names:
                 continue
+            busy = others()
             # A session that cannot start fails its scenario once and the run goes on.
             try:
                 f()
             except Exception as e:
                 with case(f"{f.__name__}: scenario could not run"):
                     raise e
+            if busy or others():
+                overlapped.append(f.__name__)
+                print(f"NOTE  {f.__name__} overlapped with another live test on this Mac", flush=True)
     finally:
         for p in children:
             stop(p)
@@ -827,6 +899,8 @@ def main():
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     for name in failed:
         print(f"  FAIL  {name}")
+    if overlapped:
+        print(f"  Overlapped with another live test, so less certain: {', '.join(overlapped)}")
     return 1 if failed or not results else 0
 
 

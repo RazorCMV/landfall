@@ -9,7 +9,7 @@ void hm_post(const hm_event *ev);
 // overwritten instead. Use for MOUSE_MOVED, MOUSE_DRAG, FRAME, WINDOW_MOVED, WINDOW_RESIZED.
 void hm_post_coalesced(const hm_event *ev);
 
-// Thread-safe. Report actual window geometry after AX writes and native moves.
+// Thread-safe. Reports the actual frame after an AX write or external change.
 void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h);
 
 // Module hooks called by hm_init / hm_shutdown on the main thread. Each returns 0 on success.

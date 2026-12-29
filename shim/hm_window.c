@@ -197,6 +197,8 @@ static void refresh(Window *w) {
     os_unfair_lock_lock(&lock);
     w->info = now;
     if (!w->app->stopped) {
+        if (self || moved || resized)
+            hm_border_frame_applied(now.wid, now.x, now.y, now.w, now.h);
         if ((now.flags ^ old.flags) & HM_WIN_MINIMIZED)
             emit(w, now.flags & HM_WIN_MINIMIZED ? HM_EV_WINDOW_MINIMIZED : HM_EV_WINDOW_DEMINIMIZED, 0);
         if ((now.flags ^ old.flags) & HM_WIN_FULLSCREEN)

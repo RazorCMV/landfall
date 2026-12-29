@@ -1,0 +1,84 @@
+namespace hm.ipc
+
+priv fn config() -> hm.config.Config {
+    hm.config.parse("bind = SUPER SHIFT, Q, killactive\nbinde = CTRL ALT, L, resizeactive, 40 0\nbind = ALT, return, exec, say \"a, b\"\nbindm = ALT, mouse:273, resizewindow").config.clone()
+}
+
+test "binds json uses hyprctl names and modifier bits" {
+    let text = format_binds(config(), true)
+    let list: Vec<BindView> = std.json.decode(text)?
+    assert list.len() == 4
+    assert list[0].modmask == 65 && list[0].key == "q" && list[0].dispatcher == "killactive" && list[0].arg == ""
+    assert list[1].modmask == 12 && list[1].repeat && list[1].arg == "40 0"
+    assert list[2].dispatcher == "exec" && list[2].arg == "say \"a, b\""
+    assert list[3].mouse && list[3].key == "mouse:273" && list[3].dispatcher == "mouse" && list[3].arg == "resizewindow"
+    assert text.contains(r#""longPress":false"#)
+    assert format_binds(hm.config.Config {}, true) == "[]"
+}
+
+test "binds plain text" {
+    let text = format_binds(config(), false)
+    assert text.starts_with("bind\n\tmodmask: 65\n\tsubmap: \n\tkey: q\n")
+    assert text.contains("\n\nbinde\n\tmodmask: 12\n")
+    assert text.contains("\n\nbindm\n")
+    assert text.contains("\tdispatcher: resizeactive\n\targ: 40 0\n")
+    assert format_binds(hm.config.Config {}, false) == ""
+}
+
+test "getoption replies" {
+    let c = hm.config.Config {}
+    assert format_option(c, "general:gaps_in", false) == "int: 5"
+    assert format_option(c, "general:gaps_in", true) == r#"{"option":"general:gaps_in","int":5}"#
+    assert format_option(c, "master:mfact", true) == r#"{"option":"master:mfact","float":0.550000}"#
+    assert format_option(c, "general:layout", true) == r#"{"option":"general:layout","str":"dwindle"}"#
+    assert format_option(c, "general:col.inactive_border", false) == "custom: aa595959 0deg"
+    assert format_option(c, "nope", true) == "no such option"
+}
+
+test "new requests parse" {
+    let k = parse("keyword general:gaps_in 10")
+    assert k.request == Request.Keyword { name: "general:gaps_in", value: "10" }
+    assert !k.json
+    assert parse("keyword bind SUPER,T,exec,open -na Terminal").request == Request.Keyword { name: "bind", value: "SUPER,T,exec,open -na Terminal" }
+    assert parse("/keyword  general:col.active_border   rgba(ff0000ff) rgba(00ff00ff) 45deg\n").request == Request.Keyword { name: "general:col.active_border", value: "rgba(ff0000ff) rgba(00ff00ff) 45deg" }
+    assert parse("keyword general:gaps_in").request == Request.Keyword { name: "general:gaps_in", value: "" }
+    assert parse("keyword").request == Request.Unknown("keyword")
+    for line in ["-j getoption general:gaps_in", "getoption general:gaps_in -j", "j/getoption general:gaps_in"] {
+        let got = parse(line)
+        assert got.request == Request.GetOption("general:gaps_in") && got.json
+    }
+    assert parse("getoption general:gaps_in").request == Request.GetOption("general:gaps_in")
+    assert parse("getoption").request == Request.Unknown("getoption")
+    assert parse("getoption a b").request == Request.Unknown("getoption a b")
+    assert parse("binds").request == Request.Binds
+    assert parse("-j binds").request == Request.Binds && parse("-j binds").json
+    assert format(.Binds, hm.Snapshot {}, false) == "ok"
+    for word in ["keyword <name> <value>", "getoption <name>", "binds", "--batch"] {
+        assert usage().contains(word)
+    }
+}
+
+priv fn expect_batch(line: str, parts: [str]) {
+    let got = split_batch(line)
+    assert got.len() == parts.len()
+    for i in 0..parts.len() {
+        assert (got.get_cloned(i) ?? "") == parts[i]
+    }
+}
+
+test "batch splitting" {
+    let two = ["dispatch workspace 2", "dispatch movefocus l"]
+    expect_batch(r#"--batch "dispatch workspace 2 ; dispatch movefocus l""#, two)
+    expect_batch("--batch dispatch workspace 2 ; dispatch movefocus l", two)
+    expect_batch("  --batch   '  dispatch workspace 2;dispatch movefocus l ;; '  ", two)
+    expect_batch("[[BATCH]]dispatch workspace 2;dispatch movefocus l", two)
+    expect_batch("-j --batch monitors ; clients", ["-j monitors", "-j clients"])
+    expect_batch("j/[[BATCH]]monitors", ["-j monitors"])
+    expect_batch(r#"--batch "dispatch exec sh -c 'a; b' ; binds""#, ["dispatch exec sh -c 'a; b'", "binds"])
+    expect_batch("--batch dispatch exec say it's ; binds", ["dispatch exec say it's", "binds"])
+    expect_batch(r#"--batch dispatch exec "a;b" ; dispatch exec "c""#, [r#"dispatch exec "a;b""#, r#"dispatch exec "c""#])
+    expect_batch("--batch", [])
+    expect_batch("clients", ["clients"])
+    expect_batch("dispatch exec a ; b", ["dispatch exec a ; b"])
+    expect_batch("", [""])
+}

@@ -1,0 +1,168 @@
+/// `hyprctl keyword` and `getoption` on a loaded config, and the text form of dispatchers.
+/// `parse` always starts from the defaults, so this calls the same per-line helpers it uses.
+namespace hm.config
+
+pub struct KeywordResult {
+    config: Config
+    /// Empty on success.
+    error: str
+}
+
+@derive(Eq, Show)
+pub struct DispatchText {
+    name: str
+    args: str
+}
+
+/// Changes one value. On failure `config` is the input, unchanged.
+pub fn apply_keyword(cfg: Config, name: str, value: str) -> KeywordResult {
+    let key = name.trim()
+    let next = cfg.clone()
+    try {
+        opt_apply(mut next, key, value.trim())?
+        KeywordResult { config: next.clone(), error: "" }
+    } catch {
+        Bad { why } => KeywordResult { config: cfg.clone(), error: "$key: $why." }
+    }
+}
+
+priv fn opt_apply(mut c: Config, name: str, value: str) fails { Bad } {
+    // The parser skips what it cannot honour. A runtime change must not reply ok for that.
+    if bind_flags(name) is .Some(flags) {
+        let before = c.binds.len() + c.mouse_binds.len()
+        bind(mut c, flags, value)?
+        if c.binds.len() + c.mouse_binds.len() == before {
+            fail Bad { why: "hyprmac does not support this key" }
+        }
+        return
+    }
+    match name {
+        "bezier" => bezier(mut c, value)?
+        "animation" => animation(mut c, value)?
+        "windowrule" | "windowrulev2" => {
+            let before = c.rules.len()
+            window_rule(mut c, value)?
+            if c.rules.len() == before { fail Bad { why: "hyprmac cannot check this window match" } }
+        }
+        // `exec_once` only runs at start, so adding to it now would do nothing.
+        "exec" | "exec-once" => { fail Bad { why: "use dispatch exec to run a command" } }
+        "workspaces" => { fail Bad { why: "this option cannot be changed" } }
+        _ => {
+            if get_option(c, name).is_none() { fail Bad { why: "unknown option" } }
+            if value.is_empty() { fail Bad { why: "expected a value" } }
+            setting(mut c, name, value)?
+        }
+    }
+}
+
+/// The value as hyprctl prints it: bools are 1 or 0, floats have six decimals and colors
+/// are AARRGGBB.
+pub fn get_option(cfg: Config, name: str) -> Option<str> {
+    let value: str = match name {
+        "general:gaps_in" => opt_number(cfg.general.gaps_in)
+        "general:gaps_out" => opt_number(cfg.general.gaps_out)
+        "general:border_size" => opt_number(cfg.general.border_size)
+        "general:col.active_border" => {
+            let g = cfg.general
+            "${opt_color(g.col_active_a)} ${opt_color(g.col_active_b)} ${opt_number(g.col_active_angle)}deg"
+        }
+        "general:col.inactive_border" => "${opt_color(cfg.general.col_inactive)} 0deg"
+        "general:layout" => cfg.general.layout.clone()
+        "general:resize_on_border" => opt_bool(cfg.general.resize_on_border)
+        "decoration:rounding" => opt_number(cfg.decoration.rounding)
+        "dwindle:preserve_split" => opt_bool(cfg.dwindle.preserve_split)
+        "dwindle:force_split" => "${cfg.dwindle.force_split}"
+        "dwindle:default_split_ratio" => opt_fixed(cfg.dwindle.default_split_ratio)
+        "dwindle:pseudotile" => opt_bool(cfg.dwindle.pseudotile)
+        "master:mfact" => opt_fixed(cfg.master.mfact)
+        "master:new_status" => cfg.master.new_status.clone()
+        "master:orientation" => cfg.master.orientation.clone()
+        "input:follow_mouse" => "${cfg.input.follow_mouse}"
+        "animations:enabled" => opt_bool(cfg.animations.enabled)
+        "animations:live_resize" => opt_bool(cfg.animations.live_resize)
+        "workspaces" => "${cfg.workspaces}"
+        _ => { return .None }
+    }
+    .Some(value)
+}
+
+/// `parse_dispatch(t.name, t.args)` gives `d` back.
+pub fn dispatch_text(d: Dispatch) -> DispatchText {
+    match d {
+        .Exec(cmd) => opt_text("exec", cmd)
+        .KillActive => opt_text("killactive", "")
+        .MoveFocus(dir) => opt_text("movefocus", opt_dir(dir))
+        .MoveWindow(dir) => opt_text("movewindow", opt_dir(dir))
+        .SwapWindow(dir) => opt_text("swapwindow", opt_dir(dir))
+        .Workspace(t) => opt_text("workspace", opt_target(t))
+        .MoveToWorkspace(t) => opt_text("movetoworkspace", opt_target(t))
+        .MoveToWorkspaceSilent(t) => opt_text("movetoworkspacesilent", opt_target(t))
+        .ToggleFloating => opt_text("togglefloating", "")
+        .Fullscreen(mode) => opt_text("fullscreen", "$mode")
+        .ToggleSplit => opt_text("togglesplit", "")
+        .Pseudo => opt_text("pseudo", "")
+        .ResizeActive { dx, dy } => opt_text("resizeactive", "${opt_number(dx)} ${opt_number(dy)}")
+        .MoveActive { dx, dy } => opt_text("moveactive", "${opt_number(dx)} ${opt_number(dy)}")
+        .CenterWindow => opt_text("centerwindow", "")
+        .CycleNext { prev } => opt_text("cyclenext", if prev { "prev" } else { "" })
+        .FocusMonitor(dir) => opt_text("focusmonitor", opt_dir(dir))
+        .MoveWindowToMonitor(dir) => opt_text("movewindow", "mon:${opt_dir(dir)}")
+        .LayoutMsg(msg) => opt_text("layoutmsg", msg)
+        .SetLayout(layout) => opt_text("setlayout", layout)
+        .Reload => opt_text("reload", "")
+        .Exit => opt_text("exit", "")
+    }
+}
+
+priv fn opt_text(name: str, args: str) -> DispatchText {
+    DispatchText { name: name.clone(), args: args.clone() }
+}
+
+priv fn opt_dir(d: hm.Dir) -> str {
+    match d {
+        .Left => "l"
+        .Right => "r"
+        .Up => "u"
+        .Down => "d"
+    }
+}
+
+priv fn opt_target(t: WsTarget) -> str {
+    match t {
+        .Id(n) => "$n"
+        .Next => "+1"
+        .Prev => "-1"
+        .Previous => "previous"
+    }
+}
+
+priv fn opt_bool(b: bool) -> str {
+    if b { "1" } else { "0" }
+}
+
+/// Whole numbers print without a decimal point. The parser does not read exponents.
+priv fn opt_number(v: f64) -> str {
+    if std.f64.round(v) == v { return "${std.f64.round(v).to_i64()}" }
+    let s = "$v"
+    if s.contains("e") { opt_fixed(v) } else { s }
+}
+
+priv fn opt_fixed(v: f64) -> str {
+    let micros = std.f64.round(v.abs() * 1000000.0).to_i64()
+    let sign = if v < 0.0 && micros != 0 { "-" } else { "" }
+    // The leading 1 keeps the zeros of the fraction.
+    let fraction = "${1000000 + micros % 1000000}"
+    "$sign${micros / 1000000}.${fraction[1..]}"
+}
+
+/// 0xRRGGBBAA as `aarrggbb`.
+priv fn opt_color(rgba: u32) -> str {
+    let argb = std.u32.rotate_left(rgba, 24)
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0u32..8 {
+        let nibble = ((argb >> (28 - 4 * i)) & 15).to_u64()
+        out.push(digits[nibble..nibble + 1])
+    }
+    out
+}
