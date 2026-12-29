@@ -28,6 +28,7 @@ static unsigned hotkeys, repeats, passed, leaked;
 static atomic_bool done;
 static char path[104];
 static uint32_t queued;
+static uint8_t large[512 * 1024];
 
 void hm_test_tap_enter(void) { entered = ns(); }
 
@@ -122,13 +123,31 @@ static void *requests(void *context) {
     fd = raw_client();
     assert(write(fd, "dead\n", 5) == 5);
     close(fd);
+    int slow = raw_client();
+    assert(write(slow, "large\n", 6) == 6);
+    usleep(10000);
     uint64_t start = ns();
     for (int i = 0; i < 100; i++) {
         int64_t n = hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"ping", 4, (uint8_t *)buf, 4);
         assert(n == 4 && !memcmp(buf, "ping", 4));
     }
     printf("IPC 100 round trips mean %.2f us\n", (ns() - start) / 100000.);
+    size_t total = 0;
+    for (;;) {
+        ssize_t n = read(slow, buf, sizeof(buf));
+        if (n == 0) break;
+        assert(n > 0 && total + n <= sizeof(large) && !memcmp(buf, large + total, n));
+        total += n;
+    }
+    assert(total == sizeof(large));
+    close(slow);
     close(stalled);
+    assert(hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"ping", 4, (uint8_t *)buf, 2) == -1);
+    start = ns();
+    assert(hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"wait", 4, (uint8_t *)buf, 4) == -1);
+    double seconds = (ns() - start) / 1e9;
+    printf("IPC timeout %.3f s, slow reader received %zu bytes\n", seconds, total);
+    assert(seconds > 1.95 && seconds < 2.2);
     atomic_store(&done, true);
     return NULL;
 }
@@ -142,6 +161,7 @@ static void test_ipc(void) {
     assert(!hm_ipc_listen((uint8_t *)path, strlen(path)));
     struct stat st;
     assert(!stat(path, &st) && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600);
+    for (size_t i = 0; i < sizeof(large); i++) large[i] = (uint8_t)i;
     pthread_t thread;
     assert(!pthread_create(&thread, NULL, requests, NULL));
     uint64_t deadline = ns() + 5000000000;
@@ -152,12 +172,24 @@ static void test_ipc(void) {
         uint8_t buf[256];
         size_t n = hm_ipc_read(queued, buf, sizeof(buf));
         assert(n);
-        hm_ipc_reply(queued, buf, n);
+        if (n == 5 && !memcmp(buf, "large", 5)) {
+            hm_ipc_reply(queued, large, sizeof(large));
+        } else if (n != 4 || memcmp(buf, "wait", 4)) {
+            hm_ipc_reply(queued, buf, n);
+        }
         queued = 0;
     }
     pthread_join(thread, NULL);
     hm_ipc_stop();
     assert(access(path, F_OK) && errno == ENOENT);
+    fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
+    assert(fd >= 0);
+    close(fd);
+    assert(hm_ipc_listen((uint8_t *)path, strlen(path)) == -1);
+    assert(!stat(path, &st) && S_ISREG(st.st_mode));
+    unlink(path);
+    assert(!hm_ipc_listen((uint8_t *)path, strlen(path)));
+    hm_ipc_stop();
 }
 
 static void test_exec(const char *program) {

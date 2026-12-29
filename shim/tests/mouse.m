@@ -62,11 +62,18 @@ int main(void) {
         pump(.05);
         uint32_t wid = (uint32_t)panel.windowNumber;
         CGPoint point = CGPointMake(180, CGDisplayBounds(CGMainDisplayID()).size.height - 160);
-        assert(hm_window_at(point.x, point.y) == wid);
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        assert(hm_window_at(point.x, point.y) == wid);
+        printf("Cold hit test %.2f us\n", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1000.);
+        start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         for (int i = 0; i < 1000; i++) assert(hm_window_at(point.x, point.y) == wid);
         printf("Cached hit test mean %.2f ns\n", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1000.);
         assert(!hm_input_start());
+        hm_mouse_follow(1);
+        pump(.06);
+        start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        assert(hm_window_at(point.x, point.y) == wid);
+        printf("Refresh hit test %.2f us\n", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1000.);
         CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
             CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
             CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventRightMouseUp) |
@@ -77,7 +84,6 @@ int main(void) {
         CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, tap, 0);
         CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         hm_mouse_mod(15);
-        hm_mouse_follow(1);
         for (int i = 0; i < 8; i++) mouse(kCGEventMouseMoved, point, kCGMouseButtonLeft);
         mouse(kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
         mouse(kCGEventLeftMouseDragged, point, kCGMouseButtonLeft);
@@ -86,6 +92,12 @@ int main(void) {
         mouse(kCGEventRightMouseDragged, point, kCGMouseButtonRight);
         mouse(kCGEventRightMouseUp, point, kCGMouseButtonRight);
         pump(.08);
+        [panel setFrameOrigin:NSMakePoint(320, 100)];
+        pump(.03);
+        hm_window_at(point.x + 220, point.y);
+        pump(.08);
+        assert(hm_window_at(point.x + 220, point.y) == wid);
+        assert(hm_window_at(point.x, point.y) != wid);
         hm_mouse_follow(0);
         unsigned before = moves;
         mouse(kCGEventMouseMoved, point, kCGMouseButtonLeft);
