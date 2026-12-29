@@ -94,8 +94,8 @@ int main(int argc, char **argv) {
                 if (wid != (CGWindowID)atoi(argv[3])) continue;
                 CGPoint p = {atof(argv[4]), atof(argv[5])};
                 CGSize s = {atof(argv[6]), atof(argv[7])};
-                AXError a = AXUIElementSetAttributeValue(e, kAXPositionAttribute, CFBridgingRelease(AXValueCreate(kAXValueCGPointType, &p)));
-                AXError b = AXUIElementSetAttributeValue(e, kAXSizeAttribute, CFBridgingRelease(AXValueCreate(kAXValueCGSizeType, &s)));
+                AXError a = AXUIElementSetAttributeValue(e, kAXPositionAttribute, (__bridge CFTypeRef)CFBridgingRelease(AXValueCreate(kAXValueCGPointType, &p)));
+                AXError b = AXUIElementSetAttributeValue(e, kAXSizeAttribute, (__bridge CFTypeRef)CFBridgingRelease(AXValueCreate(kAXValueCGSizeType, &s)));
                 return a || b ? 1 : 0;
             }
             return 1;

@@ -151,7 +151,7 @@ class Group:
     def __init__(self, name, work):
         self.name, self.work = name, work
         self.pids, self.kinds, self.procs = {}, {}, []
-        self.daemon = None
+        self.daemon = self.watch = None
         self.sock = work / "s"
         self.rows, self.bugs, self.disturbed = [], {}, 0
 
@@ -275,7 +275,7 @@ class Group:
         file = self.work / "watch.txt"
         file.unlink(missing_ok=True)
         before = self.clients()
-        watch = subprocess.Popen([WINPOS, "--watch", str(file), "-", "--pid", ",".join(map(str, self.pids.values())), "--seconds", "30"])
+        self.watch = watch = subprocess.Popen([WINPOS, "--watch", str(file), "-", "--pid", ",".join(map(str, self.pids.values())), "--seconds", "30"])
         while not (file.exists() and file.stat().st_size):
             time.sleep(0.01)
         time.sleep(0.05)
@@ -463,6 +463,8 @@ class Group:
             Path(OUT, f"{self.name}-{os.getpid()}.json").write_text(json.dumps({"rows": self.rows, "bugs": [[*k, v] for k, v in self.bugs.items()]}))
 
     def close(self):
+        if self.watch and self.watch.poll() is None:
+            self.watch.kill()
         if self.daemon:
             try:
                 self.ask("kill")
