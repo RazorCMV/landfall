@@ -1,5 +1,5 @@
 // Run from the repo root. Use the real input tap to verify global hotkeys.
-// clang -O2 -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,input,stubs}.c -o /tmp/hm-window-test
+// clang -O2 -DHM_WINDOW_TEST -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,input,stubs}.c -o /tmp/hm-window-test
 // scripts/aero-off /tmp/hm-window-test
 #include "hm_internal.h"
 #include <ApplicationServices/ApplicationServices.h>
@@ -7,6 +7,7 @@
 #include <objc/message.h>
 #include <dispatch/dispatch.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -104,7 +105,18 @@ static void open_extra(void *unused) {
     fixture_window(4);
 }
 
-static void fixture(void) {
+static void ordered_windows(void *app) {
+    send0(id, app, "orderedWindows");
+}
+
+static void moved(id self, SEL cmd, id note) {
+    (void)self; (void)cmd; (void)note;
+    // Chromium checks occlusion on its main queue after each move.
+    dispatch_async_f(dispatch_get_main_queue(), send0(id, objc_getClass("NSApplication"), "sharedApplication"),
+                     ordered_windows);
+}
+
+static void fixture(bool ordered) {
     dispatch_source_t parent = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, getppid(),
                                                        DISPATCH_PROC_EXIT, dispatch_get_main_queue());
     dispatch_source_set_event_handler_f(parent, parent_gone);
@@ -135,11 +147,21 @@ static void fixture(void) {
             dispatch_resume(rename);
         }
     }
+    if (ordered) {
+        Class cls = objc_allocateClassPair(objc_getClass("NSObject"), "MotionObserver", 0);
+        SEL selector = sel_registerName("moved:");
+        class_addMethod(cls, selector, (IMP)moved, "v@:@");
+        objc_registerClassPair(cls);
+        id center = send0(id, objc_getClass("NSNotificationCenter"), "defaultCenter");
+        ((void (*)(id, SEL, id, SEL, CFStringRef, id))objc_msgSend)(
+            center, sel_registerName("addObserver:selector:name:object:"), send0(id, cls, "new"),
+            selector, CFSTR("NSWindowDidMoveNotification"), nil);
+    }
     send0(void, nsapp, "run");
 }
 
-static void launch(char *path) {
-    char *args[] = {path, "fixture", NULL};
+static void launch(char *path, bool ordered) {
+    char *args[] = {path, ordered ? "ordered" : "fixture", NULL};
     extern char **environ;
     require(posix_spawn(&child, path, NULL, NULL, args, environ) == 0, "spawn");
 
@@ -323,6 +345,9 @@ static void parked_resize_test(hm_monitor m) {
             hm_set_frames(&parked, 1);
             pump(100);
             hm_frame actual = border_frame();
+            hm_window_info cached;
+            require(hm_window_info_get(home.wid, &cached) && cached.x == actual.x && cached.y == actual.y,
+                    "parked cache and border agree");
             require(matches(0, actual) && actual.w == home.w && actual.y >= m.y + m.h - 60 &&
                     (right ? actual.x >= m.x + m.w - 60 : actual.x + actual.w <= m.x + 60),
                     "park in bottom corner");
@@ -335,6 +360,41 @@ static void parked_resize_test(hm_monitor m) {
         }
     }
 }
+
+#ifdef HM_WINDOW_TEST
+static atomic_int measured_pid;
+static atomic_uint writes;
+static atomic_ullong queue_ns;
+
+void hm_test_drain(pid_t pid, unsigned frames, uint64_t elapsed) {
+    if (pid != measured_pid) return;
+    writes += frames;
+    queue_ns += elapsed;
+}
+
+static void motion_test(int n, bool ordered) {
+    hm_frame frames[4];
+    for (int i = 0; i < n; i++)
+        frames[i] = (hm_frame){.wid = ids[i], .x = 80 + 240*i, .y = 220, .w = 205, .h = 155};
+    hm_set_frames(frames, n);
+    pump(300);
+    writes = queue_ns = 0;
+    measured_pid = child;
+    uint64_t start = hm_now_ns();
+    for (int tick = 1; tick <= 120; tick++) {
+        for (int i = 0; i < n; i++) frames[i].x += 2;
+        hm_set_frames(frames, n);
+        uint64_t end = start + tick * 1000000000ull / 60;
+        while (hm_now_ns() < end) pump(1);
+    }
+    pump(250);
+    measured_pid = 0;
+    printf("%d window%s, orderedWindows %s: %u/%d writes, %.2f fps/window, %.1f us/batch on app queue\n",
+           n, n == 1 ? "" : "s", ordered ? "on" : "off", (unsigned)writes, n*120, writes / (2.0*n), queue_ns / 120000.);
+    for (int i = 0; i < n; i++) require(matches(i, frames[i]), "motion reached final frame");
+    require(!events[HM_EV_WINDOW_MOVED] && !events[HM_EV_WINDOW_RESIZED], "motion echo");
+}
+#endif
 
 static void animation_test(void) {
     hm_frame frames[4];
@@ -492,12 +552,12 @@ static void tab_test(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1) { fixture(); return 0; }
+    if (argc > 1) { fixture(!strcmp(argv[1], "ordered")); return 0; }
     setbuf(stdout, NULL);
     require(AXIsProcessTrusted(), "Accessibility permission");
     queue_test();
     atexit(cleanup);
-    launch(argv[0]);
+    launch(argv[0], false);
     offscreen();
     border.wid = ids[0];
     require(!hm_init(), "init");
@@ -528,7 +588,21 @@ int main(int argc, char **argv) {
     pump(100);
     require(matches(0, f), "move and resize");
     latency_test(f);
+    // Emulate an app finishing one point behind its acknowledged move.
+    f.x = 250;
+    hm_set_frames(&f, 1);
+    pump(20);
+    require(matches(0, f), "last move applied");
+    CGPoint late = {f.x - 1, f.y};
+    AXValueRef correction = AXValueCreate(kAXValueCGPointType, &late);
+    require(!AXUIElementSetAttributeValue(windows[0], kAXPositionAttribute, correction), "late move");
+    CFRelease(correction);
+    pump(150);
+    require(matches(0, f) && matches(0, border_frame()), "final position corrected");
     parked_resize_test(m);
+#ifdef HM_WINDOW_TEST
+    motion_test(4, false);
+#endif
     animation_test();
     pump(150);
     printf("echoes: %d moved, %d resized\n", events[HM_EV_WINDOW_MOVED], events[HM_EV_WINDOW_RESIZED]);
@@ -571,7 +645,8 @@ int main(int argc, char **argv) {
     await_count(HM_EV_QUIT, 1, "terminate");
     kill(getpid(), SIGHUP);
     await_count(HM_EV_QUIT, 2, "hangup");
-    f.x += 50;
+    require(hm_window_info_get(ids[0], &info), "final cache");
+    f = (hm_frame){.wid = ids[0], .x = info.x + 50, .y = info.y, .w = info.w, .h = info.h};
     hm_set_frames(&f, 1);
     hm_shutdown();
     require(matches(0, f), "shutdown flush");
@@ -580,12 +655,20 @@ int main(int argc, char **argv) {
     memset(events, 0, sizeof events);
     require(!hm_init(), "reinit");
     pump(100);
-    launch(argv[0]);
+    launch(argv[0], false);
     await_count(HM_EV_WINDOW_CREATED, 4, "launch discovery");
     isolation_test(argv[0]);
     tab_test();
     cleanup();
     await_count(HM_EV_WINDOW_DESTROYED, 5, "termination");
+#ifdef HM_WINDOW_TEST
+    memset(events, 0, sizeof events);
+    launch(argv[0], true);
+    await_count(HM_EV_WINDOW_CREATED, 4, "occlusion fixture");
+    motion_test(1, true);
+    motion_test(4, true);
+    cleanup();
+#endif
     hm_shutdown();
     puts("PASS");
     return 0;
