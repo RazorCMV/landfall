@@ -1,6 +1,11 @@
 /// Geometry: where every window goes, and the `Place` effects that take it there.
 namespace hm.wm
 
+/// macOS does not let a window leave the screen: it keeps this much of the width visible at
+/// the left and right edge, and this much of the height at the bottom.
+const KEPT_W: f64 = hm.layout.MIN_PEEK
+const KEPT_H: f64 = 32.0
+
 /// Parking spot for a window of a hidden workspace: a bottom corner of its monitor.
 /// macOS refuses to move a window fully off-screen and leaves a small sliver in the
 /// corner. `right` picks the preferred corner. A corner that would push the window onto
@@ -25,12 +30,12 @@ priv fn corner(frame: hm.Rect, r: hm.Rect, right: bool) -> hm.Rect {
 }
 
 /// True when a window parked at `r` would show on another monitor, there or where macOS
-/// moves it to: it keeps 40 points of the width and 32 of the height on screen.
+/// moves it to.
 priv fn spills(st: State, r: hm.Rect, mon: u64) -> bool {
     let f = st.mons[mon].info.frame
     let kept = hm.Rect {
-        x: max2(min2(r.x, f.right() - 40.0), f.x - r.w + 40.0)
-        y: min2(r.y, f.bottom() - 32.0)
+        x: max2(min2(r.x, f.right() - KEPT_W), f.x - r.w + KEPT_W)
+        y: min2(r.y, f.bottom() - KEPT_H)
         w: r.w
         h: r.h
     }
@@ -42,11 +47,12 @@ priv fn spills(st: State, r: hm.Rect, mon: u64) -> bool {
     false
 }
 
-/// `r` moved sideways until it is just off the screen. `.None` when it would show on another
-/// monitor there.
+/// `r` moved sideways as far as macOS lets it go. Any further and it would be pulled back at
+/// the end of its slide. `.None` when it would show on another monitor there.
 priv fn past_edge(st: State, r: hm.Rect, mon: u64, right: bool) -> Option<hm.Rect> {
     let f = st.mons[mon].info.frame
-    let out = hm.Rect { x: if right { f.right() } else { f.x - r.w }, ..r }
+    let kept = min2(KEPT_W, r.w)
+    let out = hm.Rect { x: if right { f.right() - kept } else { f.x - r.w + kept }, ..r }
     if spills(st, out, mon) { .None } else { .Some(out) }
 }
 

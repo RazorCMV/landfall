@@ -250,7 +250,7 @@ priv fn keep_float(mut st: State, w: u64, r: hm.Rect) {
 /// 40 points to the side and 32 up. The same for the edge it slides across on its way.
 priv fn is_near_park(w: Win, r: hm.Rect) -> bool {
     if w.edge is .Some(e) {
-        if (hm.absf(r.x - e.x) <= 41.0 || hm.absf(r.right() - e.right()) <= 41.0) && hm.absf(r.y - e.y) <= 2.0 { return true }
+        if (hm.absf(r.x - e.x) <= 2.0 || hm.absf(r.right() - e.right()) <= 2.0) && hm.absf(r.y - e.y) <= 2.0 { return true }
     }
     let .Some(p) = w.parked else { return false }
     // In a left corner the right edges meet, whatever width the app insists on.

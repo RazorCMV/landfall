@@ -404,3 +404,20 @@ test "exit after an interrupted switch leaves no window parked" {
         }
     }
 }
+
+test "a slide ends and starts with exactly the strip that macOS keeps on screen" {
+    let far = screen(1, 0.0, true)
+    far.frame.x = -1200.0
+    far.usable.x = -1200.0
+    let st = State.new(hm.config.Config {}, [far])
+    let _ = open(mut st, 1)
+    let home = at(st, 1)
+    let left = placed(run(mut st, .Workspace(.Id(3))), 1).via ?? hm.Rect {}
+    assert left.right() - far.frame.x == 40.0 && left.y == home.y && left.w == home.w && left.h == home.h
+    assert placed(run(mut st, .Workspace(.Id(1))), 1).from == .Some(left)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = open(mut st, 2)
+    let right = placed(run(mut st, .Workspace(.Id(1))), 2).via ?? hm.Rect {}
+    assert far.frame.right() - right.x == 40.0
+    assert placed(run(mut st, .Workspace(.Id(2))), 2).from == .Some(right)
+}

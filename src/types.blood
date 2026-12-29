@@ -109,7 +109,7 @@ pub enum Effect {
     /// Put a window at `rect`. If `from` is set, start the animation there instead of
     /// at the window's current rect.
     Place { wid: u32, rect: Rect, from: Option<Rect>, anim: AnimKind }
-    /// Take a window out of view: slide it to `via`, just past the edge of its screen, and when
+    /// Take a window out of view: slide it to `via`, at the edge of its screen, and when
     /// the slide ends jump to `rect`, its parking spot. A `Place` or `Park` before that cancels
     /// the jump and goes on from where the window is, even if it has a `from`.
     Park { wid: u32, via: Rect, rect: Rect, anim: AnimKind }

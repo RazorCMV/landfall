@@ -99,10 +99,10 @@ priv fn ws_of(st: State, wid: u32) -> i32 { view(st, wid).workspace }
 
 priv fn at(st: State, wid: u32) -> hm.Rect { rect(st, wid) ?? hm.Rect {} }
 
-/// `home` moved sideways to just off a 1000 wide screen.
-priv fn off_left(home: hm.Rect) -> Option<hm.Rect> { .Some(hm.Rect { x: 0.0 - home.w, ..home }) }
+/// `home` moved sideways until 40 points of it are left on a 1000 wide screen.
+priv fn off_left(home: hm.Rect) -> Option<hm.Rect> { .Some(hm.Rect { x: 40.0 - home.w, ..home }) }
 
-priv fn off_right(home: hm.Rect) -> Option<hm.Rect> { .Some(hm.Rect { x: 1000.0, ..home }) }
+priv fn off_right(home: hm.Rect) -> Option<hm.Rect> { .Some(hm.Rect { x: 960.0, ..home }) }
 
 priv fn sits_right(r: hm.Rect) -> bool { r.x == 999.0 && r.y == 799.0 }
 
