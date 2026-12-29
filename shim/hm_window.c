@@ -61,6 +61,8 @@ static App *apps;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static pid_t active;
 static uint32_t focused, wanted_focus;
+static uint32_t pressed;
+static bool deferred, dragged;
 static id listener;
 
 static Window *lookup(uint32_t wid) {
@@ -111,6 +113,26 @@ static void request(Window *w, unsigned flags) {
     dispatch_source_merge_data(w->app->work, WORK);
 }
 
+void hm_window_press(uint32_t wid) {
+    os_unfair_lock_lock(&lock);
+    // A click can outlast the animation. Resume its last target unless a
+    // native move or resize already handed control back to the core.
+    if (pressed && deferred && !dragged) {
+        Window *w = lookup(pressed);
+        if (w) request(w, FRAME);
+    }
+    pressed = wid;
+    deferred = dragged = false;
+    os_unfair_lock_unlock(&lock);
+}
+
+// Caller holds lock. Check again on the writer after any slow AX reads.
+static bool defer_frame(Window *w) {
+    if (pressed != w->info.wid) return false;
+    deferred = true;
+    return true;
+}
+
 // On macOS 27.3, AX clamps AppKit windows to leave 40 pt visible left/right or 32 pt at the bottom.
 void hm_set_frames(const hm_frame *frames, size_t n) {
     os_unfair_lock_lock(&lock);
@@ -118,7 +140,7 @@ void hm_set_frames(const hm_frame *frames, size_t n) {
         Window *w = lookup(frames[i].wid);
         if (!w) continue;
         w->frame = frames[i];
-        request(w, FRAME);
+        if (!defer_frame(w)) request(w, FRAME);
     }
     os_unfair_lock_unlock(&lock);
 }
@@ -249,10 +271,6 @@ static bool matches_frame(hm_window_info i, hm_frame f) {
     return i.x == f.x && i.y == f.y && i.w == f.w && i.h == f.h;
 }
 
-static bool left_down(void) {
-    return CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft);
-}
-
 static void publish_info(Window *w, hm_window_info now, bool written, bool dragging) {
     hm_window_info old = w->info;
     bool moved = now.x != old.x || now.y != old.y;
@@ -271,6 +289,8 @@ static void publish_info(Window *w, hm_window_info now, bool written, bool dragg
         os_unfair_lock_lock(&lock);
     }
     if (!w->app->stopped) {
+        dragging = dragging && pressed == now.wid;
+        if (!self && dragging && (moved || resized)) dragged = true;
         if ((now.flags ^ old.flags) & HM_WIN_MINIMIZED)
             emit(w, now.flags & HM_WIN_MINIMIZED ? HM_EV_WINDOW_MINIMIZED : HM_EV_WINDOW_DEMINIMIZED, 0);
         if ((now.flags ^ old.flags) & HM_WIN_FULLSCREEN)
@@ -299,7 +319,7 @@ static bool changed(Window *w, hm_frame f) {
 
 static bool still_current(Window *w, hm_frame f) {
     os_unfair_lock_lock(&lock);
-    bool current = !w->app->stopped && same_frame(w->frame, f);
+    bool current = !w->app->stopped && same_frame(w->frame, f) && pressed != f.wid;
     os_unfair_lock_unlock(&lock);
     return current;
 }
@@ -329,7 +349,11 @@ static void settle_positions(App *a, bool flush) {
         }
         w->settle_at = 0;
         hm_frame f = w->applied;
-        if (!still_current(w, f)) continue;
+        os_unfair_lock_lock(&lock);
+        bool held = pressed == w->info.wid;
+        bool current = !a->stopped && (held || same_frame(w->frame, f));
+        os_unfair_lock_unlock(&lock);
+        if (!current) continue;
         hm_window_info now = w->info;
         if (!read_info(w, &now)) {
             if (!flush && w->retries++ < 2) {
@@ -339,7 +363,7 @@ static void settle_positions(App *a, bool flush) {
             continue;
         }
         w->retries = 0;
-        bool dragging = left_down() && !matches_frame(now, f);
+        bool dragging = held && !matches_frame(now, f);
         if (!dragging && (now.x != f.x || now.y != f.y) &&
             center_visible(f.x, f.y, CGSizeMake(f.w, f.h)) && still_current(w, f)) {
             CGPoint p = {f.x, f.y};
@@ -365,6 +389,14 @@ static void settle_timer(void *ctx) {
     dispatch_source_merge_data(a->work, SETTLE);
 }
 
+// A press may have arrived while the first half of a move + resize was in AX.
+static bool interrupted(Window *w) {
+    os_unfair_lock_lock(&lock);
+    bool held = defer_frame(w);
+    os_unfair_lock_unlock(&lock);
+    return held;
+}
+
 static void apply(Window *w, hm_frame f) {
     hm_window_info i = w->info;
     bool move = i.x != f.x || i.y != f.y;
@@ -374,16 +406,20 @@ static void apply(Window *w, hm_frame f) {
     // AppKit can silently refuse to shrink a parked window. Only shrink
     // before moving if the smaller frame would still be on a display.
     AXError resize = 0, position = 0;
-    bool size_last = size;
+    bool size_last = size, paused = false;
     if (size && move && (f.w < i.w || f.h < i.h)) {
         CGSize smaller = {fmin(i.w, f.w), fmin(i.h, f.h)};
         if (center_visible(i.x, i.y, smaller)) {
             resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &smaller);
             size_last = !CGSizeEqualToSize(smaller, s);
+            paused = interrupted(w);
         }
     }
-    if (move) position = set_value(w, kAXPositionAttribute, kAXValueCGPointType, &p);
-    if (size_last) resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
+    if (move && !paused) {
+        position = set_value(w, kAXPositionAttribute, kAXValueCGPointType, &p);
+        if (size_last) paused = interrupted(w);
+    }
+    if (size_last && !paused) resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
 
     hm_window_info now = i;
     if (!size && !position) {
@@ -400,7 +436,7 @@ static void apply(Window *w, hm_frame f) {
     }
     w->settle_at = 0;
     bool valid = read_info(w, &now);
-    if (valid && size && !matches_frame(now, f) && center_visible(now.x, now.y, s)) {
+    if (valid && size && !paused && !matches_frame(now, f) && center_visible(now.x, now.y, s)) {
         // Retry a refused size once at the new position. Resizing can also
         // shift the origin. Publish only the final, possibly clamped frame.
         if ((now.w != f.w || now.h != f.h) && still_current(w, f)) {
@@ -416,7 +452,7 @@ static void apply(Window *w, hm_frame f) {
     // AX notifications are asynchronous and carry no origin. Record the actual
     // result, including app size constraints, before processing notifications.
     w->applied = f;
-    if (!valid || position || resize) w->applied.wid = 0;
+    if (paused || !valid || position || resize) w->applied.wid = 0;
     // Some clients acknowledge AX before moving, or resize in several steps.
     // Stop filtering at the requested frame or after two AX timeout intervals.
     w->suppress_until = hm_now_ns() + 80 * NSEC_PER_MSEC;
@@ -760,11 +796,12 @@ static void drain(void *ctx) {
         os_unfair_lock_lock(&lock);
         unsigned flags = w->pending;
         w->pending = 0;
+        if ((flags & FRAME) && defer_frame(w)) flags &= ~FRAME;
         hm_frame f = w->frame;
         bool stop = a->stopped;
+        bool dragging = (flags & MOTION) && pressed == w->info.wid;
         os_unfair_lock_unlock(&lock);
         if (stop) break;
-        bool dragging = (flags & MOTION) && left_down();
         if ((flags & GEOMETRY) || ((flags & MOTION) && (!w->settle_at || dragging))) {
             hm_window_info now = w->info;
             if (read_info(w, &now)) publish_info(w, now, false, dragging);
@@ -788,7 +825,7 @@ static void drain(void *ctx) {
             os_unfair_lock_lock(&lock);
             f = w->frame;
             w->pending &= ~FRAME;
-            stop = a->stopped;
+            stop = a->stopped || defer_frame(w);
             os_unfair_lock_unlock(&lock);
             if (!stop && changed(w, f)) {
                 apply(w, f);
