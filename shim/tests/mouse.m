@@ -1,15 +1,18 @@
-// clang -O2 -Wall -Wextra -Werror shim/tests/mouse.m shim/hm_input.c shim/hm_border.m shim/hm_stubs.c -framework QuartzCore -framework Cocoa -framework CoreGraphics -o build/mouse
+// clang -O2 -Wall -Wextra -Werror -DHM_MOUSE_TEST shim/tests/mouse.m shim/hm_input.c shim/hm_border.m shim/hm_stubs.c -framework QuartzCore -framework Cocoa -framework CoreGraphics -o build/mouse
 #include "../hm_internal.h"
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
 #include <time.h>
 
 enum { MARK = 0x484d4d53 };
+extern void hm_test_tap_timeout(void);
 static unsigned moves, leaked, events[2][3], passed, native_ups;
 static CGPoint release_point;
 static uint32_t target[2];
 
 void hm_post(const hm_event *ev) {
+    uint64_t at = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    assert(ev->t_ns <= at && at - ev->t_ns < 500000000);
     if (ev->kind == HM_EV_MOUSE_MOVED) {
         moves++;
         return;
@@ -64,6 +67,34 @@ static void mouse(CGEventType type, CGPoint p, CGMouseButton button) {
                                 kCGEventFlagMaskAlternate | kCGEventFlagMaskControl);
 }
 
+static CGPoint cursor(void) {
+    CGEventRef e = CGEventCreate(NULL);
+    CGPoint p = CGEventGetLocation(e);
+    CFRelease(e);
+    return p;
+}
+
+static void warp_and_move(CGPoint point) {
+    CGPoint original = cursor();
+    CGPoint next = CGPointMake(point.x + 5, point.y);
+    CGEventRef e = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, next, kCGMouseButtonLeft);
+    CGEventSetFlags(e, 0);
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    hm_warp_cursor(point.x, point.y);
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
+    CGPoint last;
+    do {
+        pump(.001);
+        last = cursor();
+    } while (!CGPointEqualToPoint(last, next) && clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-start < 100000000);
+    double ms = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e6;
+    if (CGPointEqualToPoint(last, next) || CGPointEqualToPoint(last, point))
+        hm_warp_cursor(original.x, original.y);
+    fprintf(stderr, "Warp to synthetic movement %.2f ms\n", ms);
+    assert(CGPointEqualToPoint(last, next) && ms < 100);
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -100,6 +131,7 @@ int main(void) {
         assert(tap);
         CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, tap, 0);
         CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        warp_and_move(point);
         hm_mouse_mod(15);
         for (int i = 0; i < 8; i++) mouse(kCGEventMouseMoved, point, kCGMouseButtonLeft);
         mouse(kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
@@ -115,6 +147,16 @@ int main(void) {
         send_mouse(kCGEventRightMouseDragged, point, kCGMouseButtonRight, 0);
         send_mouse(kCGEventRightMouseUp, point, kCGMouseButtonRight, 0);
         pump(.08);
+        assert(passed == 6 && native_ups == 1 && CGPointEqualToPoint(release_point, point));
+        mouse(kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
+        mouse(kCGEventRightMouseDown, point, kCGMouseButtonRight);
+        pump(.03);
+        hm_test_tap_timeout();
+        hm_test_tap_timeout();
+        assert(events[0][2] == 2 && events[1][2] == 2);
+        send_mouse(kCGEventLeftMouseUp, point, kCGMouseButtonLeft, 0);
+        send_mouse(kCGEventRightMouseUp, point, kCGMouseButtonRight, 0);
+        pump(.03);
         [panel setFrameOrigin:NSMakePoint(320, 100)];
         pump(.03);
         hm_window_at(point.x + 220, point.y);
@@ -135,10 +177,10 @@ int main(void) {
         fprintf(stderr, "Mouse moves %u, leaked %u, window %u, left %u, right %u\n",
             moves, leaked, wid, target[0], target[1]);
         assert(moves && moves == before && !leaked);
-        assert(passed == 6 && native_ups == 1 && CGPointEqualToPoint(release_point, point));
+        assert(passed == 8 && native_ups == 2);
         for (int button = 0; button < 2; button++) {
             assert(target[button] == wid);
-            for (int i = 0; i < 3; i++) assert(events[button][i] == 1);
+            assert(events[button][0] == 2 && events[button][1] == 1 && events[button][2] == 2);
         }
     }
     return 0;

@@ -18,6 +18,7 @@ static bool captured[KEY_COUNT];
 static CFMachPortRef input_tap, follow_tap;
 static uint32_t mouse_mods;
 static bool dragging[2], following;
+static CGPoint drag_point[2];
 static CFRunLoopTimerRef follow_timer;
 static hm_event last_move;
 static uint64_t move_interval, next_move;
@@ -41,7 +42,8 @@ static uint64_t now(void) {
 }
 
 void hm_warp_cursor(double x, double y) {
-    CGWarpMouseCursorPosition(CGPointMake(x, y));
+    if (CGWarpMouseCursorPosition(CGPointMake(x, y)) == kCGErrorSuccess)
+        CGAssociateMouseAndMouseCursorPosition(true);
 }
 
 static void refresh_windows(snapshot *map) {
@@ -174,7 +176,8 @@ static CGEventRef button_event(CGEventType type, CGEventRef event) {
     bool swallowed = dragging[right];
     if (!swallowed && type != kCGEventLeftMouseUp) return event;
     CGPoint p = CGEventGetLocation(event);
-    hm_event e = {.a = right, .b = mods, .x = p.x, .y = p.y};
+    if (swallowed) drag_point[right] = p;
+    hm_event e = {.a = right, .b = mods, .x = p.x, .y = p.y, .t_ns = CGEventGetTimestamp(event)};
     if (down) {
         e.kind = HM_EV_MOUSE_DOWN;
         // WindowServer annotates the event before this tap. Avoid a list query here.
@@ -209,6 +212,15 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 #endif
     (void)proxy;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (info == &input_tap) {
+            // A release can pass through unseen while the tap is disabled.
+            for (unsigned i = 0; i < 2; i++) {
+                if (!dragging[i]) continue;
+                dragging[i] = false;
+                hm_post(&(hm_event){.kind = HM_EV_MOUSE_UP, .a = i, .b = 1, .t_ns = now(),
+                                    .x = drag_point[i].x, .y = drag_point[i].y});
+            }
+        }
         CGEventTapEnable(*(CFMachPortRef *)info, true);
         return event;
     }
@@ -217,7 +229,8 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         CGPoint p = CGEventGetLocation(event);
         pointer_window = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
         bool scheduled = last_move.kind != 0;
-        last_move = (hm_event){.kind = HM_EV_MOUSE_MOVED, .x = p.x, .y = p.y};
+        last_move = (hm_event){.kind = HM_EV_MOUSE_MOVED, .x = p.x, .y = p.y,
+                               .t_ns = CGEventGetTimestamp(event)};
         uint64_t t = now();
         if (t >= next_move) post_move(NULL, NULL);
         else if (!scheduled)
@@ -236,14 +249,25 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 
     binding key = keys[modifiers(CGEventGetFlags(event))][code];
     bool repeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
+    // The app that received the down must also receive its repeats and up.
+    if (repeat && !captured[code]) return event;
     if (!key.bound) {
         if (!repeat) captured[code] = false;
         return captured[code] ? NULL : event;
     }
     captured[code] = true;
-    hm_post(&(hm_event){.kind = HM_EV_HOTKEY, .a = key.id, .b = repeat});
+    // CGEvent timestamps and hm_now_ns both use uptime in nanoseconds.
+    hm_post(&(hm_event){.kind = HM_EV_HOTKEY, .a = key.id, .b = repeat,
+                        .t_ns = CGEventGetTimestamp(event)});
     return NULL;
 }
+
+#ifdef HM_MOUSE_TEST
+void hm_test_tap_timeout(void) {
+    CGEventTapEnable(input_tap, false);
+    on_input(NULL, kCGEventTapDisabledByTimeout, NULL, &input_tap);
+}
+#endif
 
 static bool attach(CFMachPortRef *tap, CGEventMask mask, CGEventTapOptions options) {
     *tap = CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGHeadInsertEventTap, options,

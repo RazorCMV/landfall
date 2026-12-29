@@ -164,6 +164,7 @@ typedef struct {
 static client clients[CLIENTS];
 static uint32_t next_id;
 static CFFileDescriptorRef listener;
+static int instance_lock = -1;
 static CFRunLoopTimerRef sweep;
 static struct sockaddr_un bound;
 static struct stat identity;
@@ -322,8 +323,7 @@ static void remove_stale(const struct sockaddr_un *addr) {
     close(probe);
 }
 
-int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
-    if (listener || !address(&bound, path, len)) return -1;
+static int start_listener(void) {
     int fd = configure(socket(AF_UNIX, SOCK_STREAM, 0));
     if (fd < 0) return -1;
     remove_stale(&bound);
@@ -354,6 +354,24 @@ int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
     return 0;
 }
 
+int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
+    if (listener) return 2;
+    if (!address(&bound, path, len)) return -1;
+    char name[sizeof(bound.sun_path) + sizeof(".lock")];
+    memcpy(name, path, len);
+    memcpy(name + len, ".lock", sizeof(".lock"));
+    int fd = open(name, O_CREAT | O_RDWR | O_EXLOCK | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return errno == EWOULDBLOCK ? 2 : -1;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        st.st_nlink != 1 || start_listener()) {
+        close(fd);
+        return -1;
+    }
+    instance_lock = fd;
+    return 0;
+}
+
 void hm_ipc_stop(void) {
     if (sweep) {
         CFRunLoopTimerInvalidate(sweep);
@@ -367,4 +385,9 @@ void hm_ipc_stop(void) {
     }
     for (int i = 0; i < CLIENTS; i++)
         if (clients[i].source) disconnect(&clients[i]);
+    // Keep the inode stable so concurrent starters always contend on the same lock.
+    if (instance_lock >= 0) {
+        close(instance_lock);
+        instance_lock = -1;
+    }
 }
