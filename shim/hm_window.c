@@ -21,8 +21,8 @@ typedef struct app App;
 typedef struct window Window;
 
 enum { SCAN = 1, FOCUS = 2, WORK = 4 };
-enum { GEOMETRY = 1, TITLE = 2, DESTROY = 4, FRAME = 8, RAISE = 16, CLOSE = 32,
-       MINIMIZE = 64, RESTORE = 128 };
+enum { GEOMETRY = 1, TITLE = 2, DESTROY = 4, FRAME = 8, MAKE_KEY = 16, CLOSE = 32,
+       MINIMIZE = 64, RESTORE = 128, RAISE = 256 };
 
 struct window {
     Window *next;
@@ -33,7 +33,7 @@ struct window {
     unsigned pending;
     hm_frame frame;
     hm_frame applied;
-    bool awaiting_readback;
+    uint64_t suppress_until;
     unsigned retries;
 };
 
@@ -56,7 +56,7 @@ struct app {
 static App *apps;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static pid_t active;
-static uint32_t focused;
+static uint32_t focused, wanted_focus;
 static id listener;
 
 static Window *lookup(uint32_t wid) {
@@ -122,6 +122,7 @@ void hm_set_frames(const hm_frame *frames, size_t n) {
 static void command(uint32_t wid, unsigned action) {
     os_unfair_lock_lock(&lock);
     Window *w = lookup(wid);
+    if (action == MAKE_KEY) wanted_focus = wid;
     if (w) {
         if (action & (MINIMIZE | RESTORE)) w->pending &= ~(MINIMIZE | RESTORE);
         request(w, action);
@@ -129,7 +130,19 @@ static void command(uint32_t wid, unsigned action) {
     os_unfair_lock_unlock(&lock);
 }
 
-void hm_focus_window(uint32_t wid) { command(wid, RAISE); }
+void hm_focus_window(uint32_t wid) {
+    command(wid, MAKE_KEY);
+    if (wid) return;
+    // An accessory process can own the keyboard without a Dock icon or key window.
+    void *pool = objc_autoreleasePoolPush();
+    id app = get(id, objc_getClass("NSApplication"), "sharedApplication");
+    if (get(long, app, "activationPolicy") != 1)
+        call(BOOL, app, "setActivationPolicy:", long, 1);
+    call(void, app, "activateIgnoringOtherApps:", BOOL, YES);
+    objc_autoreleasePoolPop(pool);
+}
+
+void hm_raise_window(uint32_t wid) { command(wid, RAISE); }
 void hm_close_window(uint32_t wid) { command(wid, CLOSE); }
 void hm_minimize_window(uint32_t wid, int32_t on) { command(wid, on ? MINIMIZE : RESTORE); }
 
@@ -182,13 +195,20 @@ static bool read_info(Window *w, hm_window_info *info) {
     return ok;
 }
 
-static void refresh(Window *w) {
+static bool matches_frame(hm_window_info i, hm_frame f) {
+    return i.x == f.x && i.y == f.y && i.w == f.w && i.h == f.h;
+}
+
+static void refresh(Window *w, bool written) {
     hm_window_info old = w->info, now = old;
-    if (!read_info(w, &now)) return;
+    if (!read_info(w, &now)) {
+        w->applied.wid = 0;
+        return;
+    }
     bool moved = now.x != old.x || now.y != old.y;
     bool resized = now.w != old.w || now.h != old.h;
-    bool self = w->awaiting_readback;
-    w->awaiting_readback = false;
+    bool self = written || hm_now_ns() < w->suppress_until;
+    if (!self || matches_frame(now, w->applied)) w->suppress_until = 0;
     bool dragging = false;
     if (!self && (moved || resized)) {
         w->applied.wid = 0;
@@ -196,9 +216,12 @@ static void refresh(Window *w) {
     }
     os_unfair_lock_lock(&lock);
     w->info = now;
+    if (!w->app->stopped && (written || moved || resized)) {
+        os_unfair_lock_unlock(&lock);
+        hm_border_frame_applied(now.wid, now.x, now.y, now.w, now.h);
+        os_unfair_lock_lock(&lock);
+    }
     if (!w->app->stopped) {
-        if (self || moved || resized)
-            hm_border_frame_applied(now.wid, now.x, now.y, now.w, now.h);
         if ((now.flags ^ old.flags) & HM_WIN_MINIMIZED)
             emit(w, now.flags & HM_WIN_MINIMIZED ? HM_EV_WINDOW_MINIMIZED : HM_EV_WINDOW_DEMINIMIZED, 0);
         if ((now.flags ^ old.flags) & HM_WIN_FULLSCREEN)
@@ -221,7 +244,7 @@ static bool changed(Window *w, hm_frame f) {
     hm_frame last = w->applied;
     // Repeating a clamped request cannot improve its result.
     if (last.wid && last.x == f.x && last.y == f.y && last.w == f.w && last.h == f.h) return false;
-    return i.x != f.x || i.y != f.y || i.w != f.w || i.h != f.h;
+    return !matches_frame(i, f);
 }
 
 static void apply(Window *w, hm_frame f) {
@@ -241,9 +264,12 @@ static void apply(Window *w, hm_frame f) {
     if (size) resize = set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
     // AX notifications are asynchronous and carry no origin. Record the actual
     // result, including app size constraints, before processing notifications.
-    w->applied = !position && !resize ? f : (hm_frame){0};
-    w->awaiting_readback = true;
-    refresh(w);
+    w->applied = f;
+    if (position || resize) w->applied.wid = 0;
+    // Some clients acknowledge AX before moving, or resize in several steps.
+    // Stop filtering at the requested frame or after two AX timeout intervals.
+    w->suppress_until = hm_now_ns() + 80 * NSEC_PER_MSEC;
+    refresh(w, true);
     // AX can time out after accepting a write. Recheck before retrying, and
     // always use the newest target if the caller replaced it in the meantime.
     if ((position == kAXErrorCannotComplete || resize == kAXErrorCannotComplete) && w->retries < 4) {
@@ -429,30 +455,64 @@ static void retry_scan(void *ctx) {
 static OSStatus (*front_process)(ProcessSerialNumber *, uint32_t, uint32_t);
 static OSStatus (*post_record)(ProcessSerialNumber *, const void *);
 
-static void raise_window(Window *w) {
-    ProcessSerialNumber psn;
-    uint32_t wid = w->info.wid;
+static bool process_number(pid_t pid, ProcessSerialNumber *psn) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    bool single = front_process && post_record && !GetProcessForPID(w->info.pid, &psn)
-                  && !front_process(&psn, wid, 0x200);
+    return GetProcessForPID(pid, psn) == noErr;
 #pragma clang diagnostic pop
-    if (single) {
-        // SkyLight's targeted key-window event pair keeps sibling windows behind.
-        // Use off-screen coordinates so an event tap cannot mistake it for a click.
-        uint8_t record[248] = {[4] = 248, [58] = 16};
-        double outside = -1000000;
-        for (int i = 0; i < 4; i++) memcpy(record + 16 + 8*i, &outside, sizeof outside);
-        memcpy(record + 60, &wid, sizeof wid);
-        for (int type = 1; type <= 2; type++) {
-            record[8] = type;
-            if (post_record(&psn, record)) single = false;
-        }
-    }
-    if (!single)
+}
+
+// Target the key window without raising its siblings. Keep the synthetic
+// pointer outside all displays so event taps can distinguish these records.
+static bool make_key(ProcessSerialNumber *psn, uint32_t wid) {
+    uint8_t record[248] = {[4] = 248, [58] = 16};
+    double outside = -1000000;
+    for (int i = 0; i < 4; i++) memcpy(record + 16 + 8*i, &outside, sizeof outside);
+    memcpy(record + 60, &wid, sizeof wid);
+    record[8] = 1;
+    OSStatus down = post_record(psn, record);
+    record[8] = 2;
+    return !post_record(psn, record) && !down;
+}
+
+static bool still_wanted(Window *w) {
+    os_unfair_lock_lock(&lock);
+    bool wanted = !w->app->stopped && wanted_focus == w->info.wid;
+    os_unfair_lock_unlock(&lock);
+    return wanted;
+}
+
+static void focus_window(Window *w) {
+    ProcessSerialNumber psn;
+    uint32_t wid = w->info.wid;
+    if (!still_wanted(w)) return;
+    bool single = front_process && post_record && process_number(w->info.pid, &psn)
+                  && !front_process(&psn, wid, 0x200) && make_key(&psn, wid);
+    if (!single && still_wanted(w))
         AXUIElementSetAttributeValue(w->app->ax, kAXFrontmostAttribute, kCFBooleanTrue);
-    AXUIElementSetAttributeValue(w->ax, kAXMainAttribute, kCFBooleanTrue);
+    if (still_wanted(w)) AXUIElementSetAttributeValue(w->ax, kAXMainAttribute, kCFBooleanTrue);
+    if (still_wanted(w)) AXUIElementPerformAction(w->ax, kAXRaiseAction);
+}
+
+static void raise_only(Window *w) {
+    os_unfair_lock_lock(&lock);
+    uint32_t key = active == w->app->pid ? focused : 0;
+    os_unfair_lock_unlock(&lock);
+    ProcessSerialNumber psn;
+    if (!key || key == w->info.wid) {
+        AXUIElementPerformAction(w->ax, kAXRaiseAction);
+        return;
+    }
+    // In the active app AXRaise also transfers the keyboard. Bracket it with
+    // window-local activation records, leaving the front process unchanged.
+    if (!post_record || !process_number(w->info.pid, &psn)) return;
+    uint8_t record[248] = {[4] = 248, [8] = 13, [138] = 2};
+    memcpy(record + 60, &key, sizeof key);
+    if (post_record(&psn, record)) return;
     AXUIElementPerformAction(w->ax, kAXRaiseAction);
+    record[138] = 1;
+    post_record(&psn, record);
+    make_key(&psn, key);
 }
 
 static void actions(Window *w, unsigned flags) {
@@ -470,7 +530,8 @@ static void actions(Window *w, unsigned flags) {
             AXUIElementSetAttributeValue(w->ax, kAXMinimizedAttribute,
                                          minimize ? kCFBooleanTrue : kCFBooleanFalse);
     }
-    if (flags & RAISE) raise_window(w);
+    if (flags & MAKE_KEY) focus_window(w);
+    else if (flags & RAISE) raise_only(w);
 }
 
 static void drain(void *ctx) {
@@ -489,7 +550,7 @@ static void drain(void *ctx) {
             remove_window(w);
             continue;
         }
-        if (flags & GEOMETRY) refresh(w);
+        if (flags & GEOMETRY) refresh(w, false);
         if (flags & TITLE) update_title(w);
         if ((flags & FRAME) && changed(w, f)) {
             if (!checked) {
@@ -507,7 +568,7 @@ static void drain(void *ctx) {
             os_unfair_lock_unlock(&lock);
             if (!stop && changed(w, f)) apply(w, f);
         }
-        if (flags & (CLOSE | RAISE | MINIMIZE | RESTORE)) actions(w, flags);
+        if (flags & (CLOSE | MAKE_KEY | RAISE | MINIMIZE | RESTORE)) actions(w, flags);
     }
     if (enhanced) AXUIElementSetAttributeValue(a->ax, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
 }
@@ -719,7 +780,7 @@ void hm_window_stop(void) {
     dispatch_group_wait(flush, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
     dispatch_release(flush);
     while (apps) untrack(apps, false);
-    focused = active = 0;
+    wanted_focus = focused = active = 0;
     objc_autoreleasePoolPop(pool);
 }
 
