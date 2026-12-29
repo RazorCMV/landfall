@@ -1507,19 +1507,6 @@ def need_in_view(r):
     need(r[0] >= FULL[0] - TOL and r[0] + r[2] <= FULL[0] + FULL[2] + TOL and not parked(r), f"the focused column is at {fmt(r)}, not fully in view")
 
 
-def columns_of(rects):
-    """Columns in view, read from the real bounds: lists of windows, left to right, top to bottom."""
-    out = []
-    for w, r in sorted(rects.items(), key=lambda i: (round(i[1][0]), i[1][1])):
-        if parked(r):
-            continue
-        if out and abs(rects[out[-1][0]][0] - r[0]) <= TOL:
-            out[-1].append(w)
-        else:
-            out.append([w])
-    return out
-
-
 def go(s, order, i):
     """Focuses the window at place i of the tape, one column at a time."""
     for _ in range(2 * len(order)):
@@ -1635,6 +1622,69 @@ def scrolling():
             need(not bad, f"still off screen: {' '.join(fmt(r) for r in bad)}")
 
 
+def by_height(rects, wids):
+    return sorted(wids, key=lambda w: rects[w][1])
+
+
+def need_stacked(s, rects, want, active):
+    """Checks the tape against columns whose inner order is free, and that focus stayed."""
+    need_tape(rects, [by_height(rects, c) for c in want])
+    need(s.active() == active == s.key(), f"active {s.active()}, keyboard in {s.key()}, expected {active}")
+    need_in_view(rects[active])
+
+
+def stack_first(s, order):
+    """Puts the first two of three lone columns into one."""
+    go(s, order, 1)
+    rects = s.do("layoutmsg", "consume")
+    need_tape(rects, [by_height(rects, order[:2]), order[2:]])
+
+
+def consume(s, a, b, c):
+    """consume moves the window into the column on its left."""
+    go(s, [a, b, c], 1)
+    need_stacked(s, s.do("layoutmsg", "consume"), [[a, b], [c]], b)
+
+
+def expel_lower(s, a, b, c):
+    """expel moves a lower window to its own column on the right."""
+    stack_first(s, [a, b, c])
+    upper, lower = by_height(s.real(), [a, b])
+    s.focus(lower)
+    need_stacked(s, s.do("layoutmsg", "expel"), [[upper], [lower], [c]], lower)
+
+
+def expel_upper(s, a, b, c):
+    """expel moves an upper window to its own column on the left."""
+    stack_first(s, [a, b, c])
+    upper, lower = by_height(s.real(), [a, b])
+    s.focus(upper)
+    need_stacked(s, s.do("layoutmsg", "expel"), [[upper], [lower], [c]], upper)
+
+
+def promote(s, a, b, c):
+    """promote moves a stacked window to its own column on the right."""
+    stack_first(s, [a, b, c])
+    upper, lower = by_height(s.real(), [a, b])
+    # The upper window: expel would send it left, promote must send it right.
+    s.focus(upper)
+    need_stacked(s, s.do("layoutmsg", "promote"), [[lower], [upper], [c]], upper)
+
+
+def consume_or_expel_prev(s, a, b, c):
+    """consume_or_expel prev joins the left column, then leaves it to the left."""
+    go(s, [a, b, c], 1)
+    need_stacked(s, s.do("layoutmsg", "consume_or_expel", "prev"), [[a, b], [c]], b)
+    need_stacked(s, s.do("layoutmsg", "consume_or_expel", "prev"), [[b], [a], [c]], b)
+
+
+def consume_or_expel_next(s, a, b, c):
+    """consume_or_expel next joins the right column, then leaves it to the right."""
+    go(s, [a, b, c], 1)
+    need_stacked(s, s.do("layoutmsg", "consume_or_expel", "next"), [[a], [b, c]], b)
+    need_stacked(s, s.do("layoutmsg", "consume_or_expel", "next"), [[a], [c], [b]], b)
+
+
 def columns():
     """Changing the columns of the scrolling layout."""
     half = TAPE.format(width=0.5)
@@ -1679,31 +1729,17 @@ def columns():
             need_tape(after, [[w] for w in order])
             need(s.active() == order[1], f"focus went to {s.active()}, expected {order[1]}")
             need(far(after[order[0]], before[order[1]]) <= WIDTH_TOL, f"window {order[0]} is at {fmt(after[order[0]])}, expected {fmt(before[order[1]])}")
-        with case("columns: consume stacks two windows in one column"):
-            go(s, order, 0)
-            rects = s.do("layoutmsg", "consume")
-            stacks = columns_of(rects)
-            pair = next((c for c in stacks if len(c) == 2), None)
-            need(pair and s.active() in pair, f"columns in view are {stacks}, expected {s.active()} stacked with one more")
-            need_tape(rects, stacks)
-        with case("columns: expel gives the window its own column again"):
-            rects = s.do("layoutmsg", "expel")
-            need(all(len(c) == 1 for c in columns_of(rects)), f"columns in view are {columns_of(rects)}")
-            need(all(abs(r[3] - TILED_ALONE[3]) <= TOL for r in rects.values() if not parked(r)), "a column is not full height")
-        with case("columns: promote moves a stacked window to a new column"):
-            first = min((w for w, r in s.real().items() if not parked(r)), key=lambda w: s.real()[w][0])
-            s.focus(first)
-            stacked = columns_of(s.do("layoutmsg", "consume"))
-            need(any(len(c) == 2 for c in stacked), "consume did not stack two windows, so nothing was tested")
-            rects = s.do("layoutmsg", "promote")
-            need(all(len(c) == 1 for c in columns_of(rects)), f"columns in view are {columns_of(rects)}")
-            need_in_view(rects[s.active()])
         with case("columns: a lone column keeps its width with fullscreen_on_one_column off"):
             need(s.ask("keyword scrolling:fullscreen_on_one_column false").strip() == "ok", "keyword was refused")
             for _ in range(2):
                 s.do("killactive")
             (r,) = s.settle().values()
             need(abs(r[2] - column_width(0.5)) <= WIDTH_TOL, f"width is {r[2]:g}, expected about {column_width(0.5):g}")
+    # Each gets its own windows, so one wrong message does not fail the next check.
+    for check in (consume, expel_lower, expel_upper, promote, consume_or_expel_prev, consume_or_expel_next):
+        with case("columns: " + check.__doc__.rstrip(".")):
+            with Session(3, extra=half) as s:
+                check(s, *s.wids())
     with Session(4) as s:
         with case("columns: dwindle to scrolling and back keeps every window"):
             need_tiled(s.real())
