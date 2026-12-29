@@ -46,15 +46,16 @@ test "new columns scroll the strip and park what leaves the view" {
     assert_sound(st)
 }
 
-test "movefocus scrolls to a parked column, which comes from its corner" {
+test "movefocus scrolls to a parked column, which slides in along its row" {
     let st = strip_of(4)
     assert seen(st) == "3 4 "
+    let last = at(st, 4)
     assert orders(run(mut st, .MoveFocus(.Left))) == "focus 3;warp;" && seen(st) == "3 4 "
     let out = run(mut st, .MoveFocus(.Left))
     // It slides below the cursor, so the cursor can stay.
     assert orders(out) == "focus 2;" && active(st) == 2 && seen(st) == "2 3 "
-    assert placed(out, 2).anim == .Move && sits_left(placed(out, 2).from ?? hm.Rect {})
-    assert sits_right(placed(out, 4).rect) && placed(out, 4).anim == .Move
+    assert placed(out, 2).anim == .Move && placed(out, 2).from == off_left(at(st, 2))
+    assert sits_right(placed(out, 4).rect) && placed(out, 4).anim == .Move && placed(out, 4).via == off_right(last)
     // A far jump: both ends change places, and nothing else moves.
     let _ = msg(mut st, "focus r")
     let _ = msg(mut st, "focus r")

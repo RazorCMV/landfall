@@ -35,6 +35,8 @@ priv struct Win {
     /// answered since. See `is_near_park`.
     parked: Option<hm.Rect> = .None
     parked_right: bool = true
+    /// Just past the edge of the screen, where its last slide out of or into view ended or began.
+    edge: Option<hm.Rect> = .None
     left_ns: u64 = 0
     late: u32 = 0
     /// A `silent` rule opened it: until then its own claim to focus is turned down once.

@@ -31,6 +31,8 @@ priv struct Track {
     /// false: `from` and `to` share one size, so only the origin moves.
     live_resize: bool
     running: bool
+    /// Where the window jumps when it has reached `to`. Only while running.
+    rest: Option<hm.Rect> = .None
 }
 
 /// A `.None` plan means windows of that kind jump.
@@ -60,8 +62,20 @@ pub fn Engine.configure(mut e: Engine, cfg: hm.config.Animations) {
     e.live_resize = next.live_resize
 }
 
-/// New target for a window. `from` overrides the start rect.
+/// New target for a window. `from` overrides the start rect, unless the window is still on its
+/// way out: then it turns around where it is.
 pub fn Engine.place(mut e: Engine, wid: u32, rect: hm.Rect, from: Option<hm.Rect>, kind: hm.AnimKind, now_ns: u64) {
+    aim(mut e, wid, rect, from, .None, kind, now_ns)
+}
+
+/// Moves a window to `via` like `place`, then puts it at `rest` in one frame. Without an
+/// animation it goes to `rest` at once.
+pub fn Engine.park(mut e: Engine, wid: u32, via: hm.Rect, rest: hm.Rect, kind: hm.AnimKind, now_ns: u64) {
+    aim(mut e, wid, via, .None, .Some(rest), kind, now_ns)
+}
+
+priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, rest: Option<hm.Rect>, kind: hm.AnimKind, now_ns: u64) {
+    let from = from_rect
     let plan: Option<Plan> = match kind {
         .None => .None
         .Open => e.opening
@@ -73,9 +87,12 @@ pub fn Engine.place(mut e: Engine, wid: u32, rect: hm.Rect, from: Option<hm.Rect
     let last: Option<hm.Rect> = .None
     if found is .Some(i) {
         last = e.tracks[i].last
+        if e.tracks[i].rest.is_some() { from = .None }
+        // Already parked there.
+        if !e.tracks[i].running && rest == .Some(e.tracks[i].to) { return }
         if plan is .Some(_) && from.is_none() {
             // The same goal again must not restart the clock. An idle window may still pop in.
-            if e.tracks[i].to == rect && (e.tracks[i].running || kind != .Open) { return }
+            if e.tracks[i].to == rect && e.tracks[i].rest == rest && (e.tracks[i].running || kind != .Open) { return }
             if e.tracks[i].running {
                 start = .Some(value_at(e.tracks[i], now_ns))
             } else if kind != .Open {
@@ -84,16 +101,18 @@ pub fn Engine.place(mut e: Engine, wid: u32, rect: hm.Rect, from: Option<hm.Rect
         }
     }
 
+    // The end of a jump. An animation below replaces it.
+    let end = rest ?? rect
     let track = Track {
         wid
-        from: rect
-        to: rect
+        from: end
+        to: end
         last
         start_ns: now_ns
         dur_ns: 0
         curve: Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
         live_resize: e.live_resize
-        running: !same(last, rect)
+        running: !same(last, end)
     }
     if plan is .Some(p) {
         if from is .Some(f) {
@@ -104,6 +123,8 @@ pub fn Engine.place(mut e: Engine, wid: u32, rect: hm.Rect, from: Option<hm.Rect
         if start is .Some(s) && moves(s, rect, e.live_resize) {
             // Without live resize the first frame already has the target size.
             track.from = if e.live_resize { s } else { hm.Rect { x: s.x, y: s.y, w: rect.w, h: rect.h } }
+            track.to = rect
+            track.rest = rest
             track.dur_ns = p.dur_ns
             track.curve = p.curve
             track.running = true
@@ -123,8 +144,12 @@ pub fn Engine.tick(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
     for t in mut e.tracks {
         if !t.running { continue }
         let done = elapsed_ns(t, now_ns) >= t.dur_ns
+        if done {
+            t.running = false
+            t.to = t.rest ?? t.to
+            t.rest = .None
+        }
         let rect = if done { t.to } else { frame_at(t, now_ns) }
-        if done { t.running = false }
         if !same(t.last, rect) {
             t.last = .Some(rect)
             out.push(hm.Placement { wid: t.wid, rect })

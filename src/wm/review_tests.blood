@@ -329,3 +329,78 @@ test "a layout switch with many windows leaves room for each" {
     for id in 1u32..22 { assert at(st, id).w >= 20.0 && at(st, id).h >= 20.0 }
     assert_sound(st)
 }
+
+test "with a monitor on that side a window takes the corner" {
+    let st = two_screens()
+    let _ = open(mut st, 1)
+    let home = at(st, 1)
+    // Workspace 3 comes from the right, but the old window leaves to the free left side.
+    let up = run(mut st, .Workspace(.Id(3)))
+    assert placed(up, 1).via == off_left(home)
+    let _ = open(mut st, 2)
+    let down = run(mut st, .Workspace(.Id(1)))
+    assert placed(down, 2).via.is_none() && placed(down, 2).anim == .Workspace && sits_left(placed(down, 2).rect)
+    let again = run(mut st, .Workspace(.Id(3)))
+    let from = placed(again, 2).from ?? hm.Rect {}
+    assert sits_left(from)
+}
+
+test "a special workspace slides sideways too" {
+    let st = dialog_at_home()
+    let _ = run(mut st, .MoveToSpecial { name: "term", silent: false })
+    let home = at(st, 1)
+    let out = run(mut st, .ToggleSpecial("term"))
+    assert placed(out, 1).via == off_right(home) && sits_right(placed(out, 1).rect)
+    let back = run(mut st, .ToggleSpecial("term"))
+    assert placed(back, 1).from == off_right(home) && placed(back, 1).rect == home
+}
+
+test "a late report from the edge of the screen does not move a floating window there" {
+    let st = dialog_at_home()
+    let home = at(st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let strip = hm.Rect { x: 40.0 - home.w, ..home }
+    let _ = step(mut st, .Dispatch(.Workspace(.Id(1))), 50 * MS)
+    let out = step(mut st, .WindowAdjusted { wid: 1, rect: strip }, 60 * MS)
+    assert placed(out, 1).rect == home && at(st, 1) == home
+}
+
+/// The shell in short: effects go to the engine.
+priv fn feed(mut eng: hm.anim.Engine, out: Vec<hm.Effect>, now: u64) {
+    for e in out {
+        if e is .Place { wid, rect: r, from, anim } { eng.place(wid, r, from, anim, now) }
+        if e is .Park { wid, via, rect: r, anim } { eng.park(wid, via, r, anim, now) }
+    }
+}
+
+test "exit after an interrupted switch leaves no window parked" {
+    for layout in ["dwindle", "scrolling"] {
+        let cfg = hm.config.Config {}
+        cfg.general.layout = layout.clone()
+        let st = State.new(cfg, [screen(1, 0.0, true)])
+        let eng = hm.anim.Engine.new(cfg.animations)
+        let frames: Vec<hm.Placement> = []
+        for id in 1u32..5 {
+            let out = open(mut st, id)
+            feed(mut eng, out, 0)
+        }
+        eng.tick(5 * LATER, mut frames)
+        let there = run(mut st, .Workspace(.Id(2)))
+        feed(mut eng, there, 6 * LATER)
+        eng.tick(6 * LATER + 200 * MS, mut frames)
+        let back = run(mut st, .Workspace(.Id(1)))
+        feed(mut eng, back, 6 * LATER + 200 * MS)
+        eng.tick(6 * LATER + 250 * MS, mut frames)
+        let again = run(mut st, .Workspace(.Id(2)))
+        feed(mut eng, again, 6 * LATER + 300 * MS)
+        eng.tick(6 * LATER + 350 * MS, mut frames)
+        let quit = run(mut st, .Exit)
+        feed(mut eng, quit, 6 * LATER + 400 * MS)
+        eng.tick(60 * LATER, mut frames)
+        assert !eng.active()
+        for id in 1u32..5 {
+            let r = eng.current(id) ?? hm.Rect {}
+            assert r.w > 100.0 && r.x >= 0.0 && r.right() <= 1000.0 && r.bottom() <= 800.0
+        }
+    }
+}

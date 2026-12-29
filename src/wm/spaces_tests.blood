@@ -14,11 +14,12 @@ test "switching slides the old windows out left and the new ones in from the rig
     let back = run(mut st, .Workspace(.Id(1)))
     assert sits_right(placed(back, 2).rect) && orders(back) == "focus 1;"
     assert placed(back, 1).rect == home && placed(back, 1).anim == .Workspace
-    assert sits_left(placed(back, 1).from ?? hm.Rect {})
+    assert placed(back, 1).from == off_left(home)
+    assert placed(out, 1).via == off_left(home) && placed(back, 2).via == off_right(home2)
 
     let up = run(mut st, .Workspace(.Id(3)))
     assert sits_left(placed(up, 1).rect) && placed(up, 2).rect == home2
-    assert sits_right(placed(up, 2).from ?? hm.Rect {})
+    assert placed(up, 2).from == off_right(home2) && placed(up, 1).via == off_left(home)
     assert_sound(st)
 }
 
@@ -54,7 +55,7 @@ test "moving a window to another workspace" {
     assert snapshot(st).active_workspace == 2 && ws_of(st, 1) == 2 && active(st) == 1
     // The moved window keeps focus and travels from where it is.
     assert orders(along) == "" && placed(along, 1).from.is_none()
-    assert sits_right(placed(along, 2).from ?? hm.Rect {})
+    assert placed(along, 2).from == off_right(at(st, 2))
     assert placed(along, 1).n <= 1 && placed(along, 2).n == 1
     assert run(mut st, .MoveToWorkspace(.Id(2))).len() == 0
     assert_sound(st)

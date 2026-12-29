@@ -407,3 +407,81 @@ test "a warmed up tick does not allocate" {
     }
     assert !e.active()
 }
+
+/// A window at the origin, about to leave a 1000 wide screen to the left.
+priv fn leaving(live_resize: bool) -> Engine {
+    let cfg = linear_cfg()
+    cfg.live_resize = live_resize
+    let e = Engine.new(cfg)
+    e.sync(1, box(0.0, 50.0, 600.0, 400.0))
+    e.park(1, box(-600.0, 50.0, 600.0, 400.0), box(-599.0, 799.0, 600.0, 400.0), .Workspace, 0)
+    e
+}
+
+test "park slides to the edge, then jumps to the corner once" {
+    for live in [false, true] {
+        let e = leaving(live)
+        expect_frame(mut e, 300 * MS, box(-300.0, 50.0, 600.0, 400.0))
+        expect_frame(mut e, 599 * MS, box(-599.0, 50.0, 600.0, 400.0))
+        assert e.active()
+        expect_frame(mut e, 600 * MS, box(-599.0, 799.0, 600.0, 400.0))
+        assert !e.active() && e.current(1) == .Some(box(-599.0, 799.0, 600.0, 400.0))
+        expect_silence(mut e, 700 * MS)
+        // Parked already.
+        e.park(1, box(-600.0, 50.0, 600.0, 400.0), box(-599.0, 799.0, 600.0, 400.0), .Workspace, 800 * MS)
+        assert !e.active()
+    }
+}
+
+test "the same park again does not restart the slide" {
+    let e = leaving(false)
+    expect_frame(mut e, 300 * MS, box(-300.0, 50.0, 600.0, 400.0))
+    e.park(1, box(-600.0, 50.0, 600.0, 400.0), box(-599.0, 799.0, 600.0, 400.0), .Workspace, 300 * MS)
+    expect_frame(mut e, 600 * MS, box(-599.0, 799.0, 600.0, 400.0))
+}
+
+test "a place during the slide turns around and cancels the jump" {
+    let e = leaving(false)
+    expect_frame(mut e, 300 * MS, box(-300.0, 50.0, 600.0, 400.0))
+    // `from` is where a parked window would start. This one is still on screen.
+    e.place(1, box(0.0, 50.0, 600.0, 400.0), .Some(box(-600.0, 50.0, 600.0, 400.0)), .Workspace, 300 * MS)
+    expect_frame(mut e, 600 * MS, box(-150.0, 50.0, 600.0, 400.0))
+    expect_frame(mut e, 900 * MS, box(0.0, 50.0, 600.0, 400.0))
+    assert !e.active()
+    expect_silence(mut e, 2000 * MS)
+}
+
+test "a park during the slide goes on from there to the new side" {
+    let e = leaving(false)
+    expect_frame(mut e, 300 * MS, box(-300.0, 50.0, 600.0, 400.0))
+    e.park(1, box(1000.0, 50.0, 600.0, 400.0), box(999.0, 799.0, 600.0, 400.0), .Workspace, 300 * MS)
+    expect_frame(mut e, 600 * MS, box(350.0, 50.0, 600.0, 400.0))
+    expect_frame(mut e, 900 * MS, box(999.0, 799.0, 600.0, 400.0))
+}
+
+test "park without an animation goes to the corner at once" {
+    let cfg = linear_cfg()
+    cfg.enabled = false
+    let off = Engine.new(cfg)
+    off.sync(1, box(0.0, 50.0, 600.0, 400.0))
+    off.park(1, box(-600.0, 50.0, 600.0, 400.0), box(-599.0, 799.0, 600.0, 400.0), .Workspace, 0)
+    expect_frame(mut off, 0, box(-599.0, 799.0, 600.0, 400.0))
+    assert !off.active()
+    let jump = leaving(false)
+    expect_frame(mut jump, 300 * MS, box(-300.0, 50.0, 600.0, 400.0))
+    jump.park(1, box(-600.0, 50.0, 600.0, 400.0), box(-599.0, 799.0, 600.0, 400.0), .None, 300 * MS)
+    expect_frame(mut jump, 300 * MS, box(-599.0, 799.0, 600.0, 400.0))
+    // The user takes the window during the slide: no jump follows.
+    let held = leaving(false)
+    held.sync(1, box(10.0, 10.0, 600.0, 400.0))
+    expect_silence(mut held, 900 * MS)
+}
+
+test "a park tick does not allocate" {
+    let e = leaving(false)
+    let out: Vec<hm.Placement> = []
+    e.tick(1 * MS, mut out)
+    tick_without_allocating(mut e, 300 * MS, mut out)
+    tick_without_allocating(mut e, 600 * MS, mut out)
+    assert e.current(1) == .Some(box(-599.0, 799.0, 600.0, 400.0))
+}
