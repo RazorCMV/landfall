@@ -2011,6 +2011,85 @@ def scrollmotion():
             key_latency(s, f"scroll step, animations {'on' if anim else 'off'}", [F18 if i % 2 else F19 for i in range(30)], 0.2 if anim else 0.08)
 
 
+# The shim reads a window back this long after its last frame.
+SETTLE_MS = 70
+
+
+def drag_while(s, lead_ms, wanted):
+    """Swaps two tiles and drags the active one by its title bar. The press comes lead_ms before
+    the animation ends (negative: after it). Tries until the press really falls in the wanted
+    span, in ms after the last frame of the animation, and returns that time.
+    """
+    global own_clicks
+    seen = []
+    for _ in range(8):
+        home = s.settle()
+        me = s.active()
+        goal = next(r for w, r in home.items() if w != me)
+        with Watch(s) as w:
+            start = now_ns()
+            s.send("swapwindow", "l" if home[me][0] > goal[0] else "r")
+            # hminput needs about 100 ms before it presses.
+            time.sleep(max(0, (s.anim_ms - lead_ms - 100) / 1000))
+            x, y = s.real()[me][:2] if lead_ms > 0 else goal[:2]
+            to = middle_of(home[me])
+            marks = hminput("drag", owner(s, me), x + goal[2] / 2, y + 14.0, to, y + 214.0)
+            own_clicks += 1
+            time.sleep(0.3)
+        last = [t for t, _ in w.between(me, start, marks["down"])]
+        due = start + s.anim_ms * 1e6
+        after = (marks["down"] - (due if marks["down"] < due - 20e6 or not last else last[-1])) / 1e6
+        seen.append(round(after))
+        if not wanted[0] <= after <= wanted[1]:
+            lead_ms += after - sum(wanted) / 2
+            continue
+        need(len(w.between(me, marks["down"], marks["up"])) > 5, "the window did not follow the mouse")
+        end = s.settle()
+        need_same(end, home, "after dragging the window back to its old tile")
+        need_same({k: tuple(c["at"] + c["size"]) for k, c in s.clients().items()}, end, "clients")
+        return after
+    raise Failed(f"the press never came at the right time, so nothing was tested: {seen} ms")
+
+
+def readback():
+    """What hyprmac knows must match the real frames, although it does not read every write back."""
+    agree = lambda s: need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, s.settle(), "clients")
+    with Session(3, anim=True, live=False) as s:
+        with case("readback: an animation causes no events of its own") as c:
+            s.ask("stats reset")
+            for i in range(6):
+                s.send("swapwindow", "lr"[i % 2])
+                time.sleep(ANIM_MS / 1000 + 0.3)
+            count = event_count(s.json("stats"))
+            c.note = f"{count} events for 6 dispatches and 1 stats request"
+            need(count <= 8, c.note)
+            agree(s)
+    with Session(2, anim=True, live=False, anim_ms=1500) as s:
+        with case("readback: a title bar drag during an animation is still seen") as c:
+            c.note = f"pressed {-drag_while(s, 900, (-1200, -200)):.0f} ms before the end"
+    with Session(2, anim=True, live=False) as s:
+        with case(f"readback: a title bar drag within {SETTLE_MS} ms after an animation is still seen") as c:
+            c.note = f"pressed {drag_while(s, -35, (0, SETTLE_MS - 5)):.0f} ms after the last frame"
+        with case("readback: right after a motion the rings belong to the right windows"):
+            for space in ("2", "1"):
+                s.send("workspace", space)
+                time.sleep(ANIM_MS / 1000 + 0.05)
+            need_rings(s, s.wids())
+            need_same({k: tuple(c["at"] + c["size"]) for k, c in s.clients().items()}, s.settle(), "clients")
+    with Session(2, anim=True, live=False) as s:
+        with case("readback: a window with a minimum size keeps its ring after swaps and a workspace switch"):
+            s.open(minimum="1100x700")
+            s.do("swapwindow", "u")
+            s.do("swapwindow", "d")
+            s.do("workspace", "2")
+            need_rings(s, [])
+            s.do("workspace", "1")
+            need_rings(s, s.wids())
+            s.ask("stats reset")
+            time.sleep(1)
+            need(event_count(s.json("stats")) <= 1, "events keep coming although nothing moves")
+
+
 def idle():
     with Session(3, anim=True) as s:
         s.do("swapwindow", "l")
@@ -2028,7 +2107,7 @@ def idle():
             need(later - cpu < 0.02, c.note)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, slides, latency, smoothness, moveonly, slowapp, idle]
+SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, slides, latency, smoothness, moveonly, slowapp, readback, idle]
 
 
 def main():
