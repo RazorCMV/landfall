@@ -51,6 +51,8 @@ priv fn home() -> str needs { std.sys.Env } {
 }
 
 priv fn sock_path() -> str needs { std.sys.Env } {
+    let custom = std.os.env("HYPRMAC_SOCKET") ?? ""
+    if !custom.is_empty() { return custom }
     let dir = std.os.env("TMPDIR") ?? "/tmp/"
     if dir.ends_with("/") { "${dir}hyprmac.sock" } else { "$dir/hyprmac.sock" }
 }
@@ -246,9 +248,8 @@ priv fn skip_unmanaged(mut sh: Shell, raw: hm.platform.RawEvent, now: u64) -> bo
     if sh.only.is_empty() || raw.wid == 0 { return false }
     let k = raw.kind
     if k == hm.platform.EV_WINDOW_CREATED {
-        let app_id = hm.platform.window_app_id(raw.wid)
-        let app_name = hm.platform.window_app_name(raw.wid)
-        if hm.platform.only_matches(sh.only, app_id, app_name) { return false }
+        let info = hm.platform.window_info(raw.wid)
+        if hm.platform.only_matches(sh.only, info.app_id, info.app_name, info.pid) { return false }
         let _new = sh.ignored.insert(raw.wid)
         return true
     }
