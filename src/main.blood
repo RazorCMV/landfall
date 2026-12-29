@@ -199,12 +199,13 @@ priv fn adopt_config(mut sh: Shell, cfg: hm.config.Config, now: u64) needs { hm.
 
 priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     for eff in move effects {
-        if sh.dry && !(eff is .Place { .. } | .Quit | .ReloadConfig) {
+        if sh.dry && !(eff is .Place { .. } | .Park { .. } | .Quit | .ReloadConfig) {
             if eff is .Focus(wid) && wid == 0 { dispatch(mut sh, .WindowFocused(0), now) }
             continue
         }
         match eff {
             .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, if now > sh.lead_ns { now - sh.lead_ns } else { now })
+            .Park { wid, via, rect, anim } => sh.eng.park(wid, via, rect, anim, if now > sh.lead_ns { now - sh.lead_ns } else { now })
             .Focus(wid) => {
                 hm.platform.Shim.focus_window(wid)
                 // Nothing managed has the keyboard now. The core waits for this confirmation.

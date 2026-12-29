@@ -42,6 +42,14 @@ priv fn spills(st: State, r: hm.Rect, mon: u64) -> bool {
     false
 }
 
+/// `r` moved sideways until it is just off the screen. `.None` when it would show on another
+/// monitor there.
+priv fn past_edge(st: State, r: hm.Rect, mon: u64, right: bool) -> Option<hm.Rect> {
+    let f = st.mons[mon].info.frame
+    let out = hm.Rect { x: if right { f.right() } else { f.x - r.w }, ..r }
+    if spills(st, out, mon) { .None } else { .Some(out) }
+}
+
 /// On-screen rect of every window of a workspace, as if it were visible.
 priv fn home_rects(st: State, ws: u32) -> Vec<hm.Placement> {
     let s = space_index(st, ws)
@@ -180,8 +188,9 @@ priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: 
     let visible = shows && side.is_none()
     let right = side ?? st.spaces[space_index(st, ws)].park_right
     let goal = if visible { home } else { park(st, home, mon, right) }
-    let was_shown = st.wins[w].shown
     let fresh = st.wins[w].fresh
+    let was_shown = st.wins[w].shown && !fresh
+    let old = st.wins[w].target
     let still = !fresh && !st.wins[w].dirty && goal.near(st.wins[w].target, 0.25)
     st.wins[w].shown = visible
     if still { return }
@@ -195,17 +204,31 @@ priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: 
         st.wins[w].left_ns = st.now
         st.wins[w].late = 0
     }
-    let from: Option<hm.Rect> = .None
-    // A column that scrolls into view comes from the corner it was in.
-    if visible && !fresh && !was_shown {
-        from = .Some(park(st, home, mon, if anim == .Workspace { right } else { st.wins[w].parked_right }))
+    let wid = st.wins[w].wid
+    if visible {
+        let from: Option<hm.Rect> = .None
+        if !fresh && !was_shown {
+            // It slides in along its row. A column comes from the side it was parked on.
+            let side_in = if anim == .Workspace { right } else { st.wins[w].parked_right }
+            st.wins[w].edge = past_edge(st, home, mon, side_in)
+            from = .Some(st.wins[w].edge ?? park(st, home, mon, side_in))
+        }
+        out.push(hm.Effect.Place { wid, rect: goal, from, anim: if fresh { .Open } else { anim } })
+        return
     }
-    let kind = if visible {
-        if fresh { hm.AnimKind.Open } else { anim }
+    if !was_shown {
+        out.push(hm.Effect.Place { wid, rect: goal, from: .None, anim: .None })
+        return
+    }
+    let kind = if shows { anim } else { hm.AnimKind.Workspace }
+    // A window of a monitor that went away has no edge to slide to.
+    let here = st.mons[mon].info.frame.intersects(old)
+    st.wins[w].edge = if here { past_edge(st, old, mon, right) } else { .None }
+    out.push(if st.wins[w].edge is .Some(via) {
+        hm.Effect.Park { wid, via, rect: goal, anim: kind }
     } else {
-        if !was_shown { hm.AnimKind.None } else if shows { anim } else { hm.AnimKind.Workspace }
-    }
-    out.push(hm.Effect.Place { wid: st.wins[w].wid, rect: goal, from, anim: kind })
+        hm.Effect.Place { wid, rect: goal, from: .None, anim: kind }
+    })
 }
 
 /// Brings every parked window back on screen. Used on exit, so that none stays stuck in

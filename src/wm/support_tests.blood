@@ -53,14 +53,19 @@ priv struct Placed {
     rect: hm.Rect = hm.Rect {}
     from: Option<hm.Rect> = .None
     anim: hm.AnimKind = .None
+    /// Set when it was a `Park`.
+    via: Option<hm.Rect> = .None
 }
 
-/// Every `Place` for `wid`: how many, and the last one.
+/// Every `Place` and `Park` for `wid`: how many, and the last one.
 priv fn placed(out: Vec<hm.Effect>, wid: u32) -> Placed {
     let p = Placed {}
     for e in out {
         if e is .Place { wid: id, rect: r, from, anim } {
             if id == wid { p = Placed { n: p.n + 1, rect: r, from, anim } }
+        }
+        if e is .Park { wid: id, via, rect: r, anim } {
+            if id == wid { p = Placed { n: p.n + 1, rect: r, anim, via: .Some(via) } }
         }
     }
     p
@@ -71,7 +76,7 @@ priv fn orders(out: Vec<hm.Effect>) -> str {
     let s = ""
     for e in out {
         match e {
-            .Place { .. } => {}
+            .Place { .. } | .Park { .. } => {}
             .Focus(w) => s.push("focus $w;")
             .Raise(w) => s.push("raise $w;")
             .Close(w) => s.push("close $w;")
@@ -93,6 +98,11 @@ priv fn view(st: State, wid: u32) -> hm.WindowView {
 priv fn ws_of(st: State, wid: u32) -> i32 { view(st, wid).workspace }
 
 priv fn at(st: State, wid: u32) -> hm.Rect { rect(st, wid) ?? hm.Rect {} }
+
+/// `home` moved sideways to just off a 1000 wide screen.
+priv fn off_left(home: hm.Rect) -> Option<hm.Rect> { .Some(hm.Rect { x: 0.0 - home.w, ..home }) }
+
+priv fn off_right(home: hm.Rect) -> Option<hm.Rect> { .Some(hm.Rect { x: 1000.0, ..home }) }
 
 priv fn sits_right(r: hm.Rect) -> bool { r.x == 999.0 && r.y == 799.0 }
 
