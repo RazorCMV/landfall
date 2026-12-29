@@ -6,7 +6,19 @@ In use, new windows tile themselves in a dwindle or master layout. You move focu
 
 ## Speed
 
-<!-- measured numbers go here -->
+Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapps.py`. Positions are read from the window server, not from hyprmac.
+
+| What | Median | Worst |
+|---|---|---|
+| Key press to the first real window change, animations on | 3.8 ms | 6.1 ms |
+| Key press to the first real window change, animations off | 5.3 ms | 17.4 ms |
+| An unbound key reaching the app, for comparison | 0.7 ms | |
+
+- Animations run at 59 to 60 window positions per second, with no dropped frame and no step back.
+- With real apps (Brave, Ghostty, Terminal, TextEdit) a layout change runs at 54 to 62 positions per second.
+- The keys are synthetic and timed at the system input tap. Keyboard hardware delay is not included.
+- An idle hyprmac uses 0.0 % CPU and about 29 MB of memory.
+- `hyprmac stats` shows the same kind of numbers for your own session.
 
 ## Requirements
 

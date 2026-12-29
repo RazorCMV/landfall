@@ -231,16 +231,6 @@ pub fn Tree.message(mut t: Tree, wid: u32, msg: str) {
     }
 }
 
-/// `cyclenext`: the window after (or before) `wid` in layout order, wrapping. `0` if empty.
-/// An unknown `wid` gives the first window (or the last with `prev`).
-pub fn Tree.cycle(t: Tree, wid: u32, prev: bool) -> u32 {
-    let wids = t.windows()
-    let n = wids.len()
-    if n == 0 { return 0 }
-    let .Some(at) = wids.find_index { w => w == wid } else { return if prev { wids[n - 1] } else { wids[0] } }
-    if prev { wids[(at + n - 1) % n] } else { wids[(at + 1) % n] }
-}
-
 /// The largest rect on whole points inside `r`.
 priv fn whole(r: hm.Rect) -> hm.Rect {
     let x = r.x.ceil()

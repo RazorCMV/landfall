@@ -164,17 +164,56 @@ static bool capability(Window *w, CFStringRef name, uint32_t flag) {
     return true;
 }
 
+static bool classify(Window *w, CFStringRef subrole) {
+    if (subrole && CFEqual(subrole, kAXStandardWindowSubrole)) {
+        // AppKit file panels also report AXStandardWindow. A single button
+        // confirms a normal window, but a timeout proves nothing.
+        CFStringRef buttons[] = {kAXCloseButtonAttribute, kAXMinimizeButtonAttribute,
+                                 kAXZoomButtonAttribute, kAXFullScreenButtonAttribute};
+        for (size_t i = 0; i < sizeof buttons / sizeof *buttons; i++) {
+            CFTypeRef button = NULL;
+            if (unavailable(AXUIElementCopyAttributeValue(w->ax, buttons[i], &button))) return false;
+            if (button) {
+                CFRelease(button);
+                w->info.flags |= HM_WIN_STANDARD;
+                return true;
+            }
+        }
+        w->info.flags |= HM_WIN_DIALOG;
+    } else if (subrole && (CFEqual(subrole, kAXDialogSubrole) || CFEqual(subrole, kAXSystemDialogSubrole) ||
+                           CFEqual(subrole, kAXFloatingWindowSubrole) || CFEqual(subrole, kAXSystemFloatingWindowSubrole))) {
+        w->info.flags |= HM_WIN_DIALOG;
+    } else {
+        CFTypeRef identifier = NULL;
+        if (unavailable(AXUIElementCopyAttributeValue(w->ax, kAXIdentifierAttribute, &identifier))) return false;
+        if (identifier && (CFEqual(identifier, CFSTR("open-panel")) || CFEqual(identifier, CFSTR("save-panel"))))
+            w->info.flags |= HM_WIN_DIALOG;
+        if (identifier) CFRelease(identifier);
+        if (!(w->info.flags & HM_WIN_DIALOG)) {
+            CFTypeRef kind = NULL;
+            if (unavailable(AXUIElementCopyAttributeValue(w->ax, kAXRoleAttribute, &kind))) return false;
+            if (kind && CFEqual(kind, kAXSheetRole)) w->info.flags |= HM_WIN_DIALOG;
+            if (kind) CFRelease(kind);
+        }
+    }
+    return true;
+}
+
 static void emit(Window *w, int kind, unsigned arg) {
     hm_window_info i = w->info;
     hm_event event = {.kind = kind, .wid = i.wid, .pid = i.pid, .a = arg, .t_ns = hm_now_ns(),
                       .x = i.x, .y = i.y, .w = i.w, .h = i.h};
     if (kind == HM_EV_WINDOW_MOVED || kind == HM_EV_WINDOW_RESIZED) hm_post_coalesced(&event);
-    else hm_post(&event);
+    else {
+        if (kind != HM_EV_TITLE_CHANGED) hm_border_stack_dirty();
+        hm_post(&event);
+    }
 }
 
 static void focus_changed(uint32_t wid) {
     if (focused == wid) return;
     focused = wid;
+    hm_border_stack_dirty();
     hm_post(&(hm_event){.kind = HM_EV_WINDOW_FOCUSED, .wid = wid, .t_ns = hm_now_ns()});
 }
 
@@ -322,6 +361,14 @@ static void update_title(Window *w) {
 
 static uint32_t discover(App *a, AXUIElementRef ax);
 
+// Hidden apps can expose incomplete window attributes. Unhide schedules a scan.
+static bool can_discover(App *a) {
+    os_unfair_lock_lock(&lock);
+    bool ready = !a->hidden && !a->stopped;
+    os_unfair_lock_unlock(&lock);
+    return ready;
+}
+
 typedef struct {
     App *app;
     AXUIElementRef ax;
@@ -338,7 +385,7 @@ static void window_notice(void *ctx) {
                 break;
             }
         }
-    } else {
+    } else if (can_discover(a)) {
         discover(a, event->ax);
         dispatch_source_merge_data(a->work, SCAN);
     }
@@ -358,6 +405,7 @@ static void observe(AXObserverRef observer, AXUIElementRef ax, CFStringRef name,
         dispatch_async_f(a->queue, event, window_notice);
     } else if (CFEqual(name, kAXFocusedWindowChangedNotification) ||
                CFEqual(name, kAXMainWindowChangedNotification)) {
+        hm_border_stack_dirty();
         dispatch_source_merge_data(a->work, SCAN);
     } else {
         os_unfair_lock_lock(&lock);
@@ -392,36 +440,24 @@ static uint32_t discover(App *a, AXUIElementRef ax) {
     }
     CFStringRef role = NULL;
     if (unavailable(AXUIElementCopyAttributeValue(ax, kAXSubroleAttribute, (CFTypeRef *)&role)) ||
-        !capability(w, kAXSizeAttribute, HM_WIN_RESIZABLE) ||
+        !classify(w, role) || !capability(w, kAXSizeAttribute, HM_WIN_RESIZABLE) ||
         !capability(w, kAXPositionAttribute, HM_WIN_MOVABLE)) {
         if (role) CFRelease(role);
         release_window(w);
         return 0;
     }
-    if (role) {
-        if (CFEqual(role, kAXStandardWindowSubrole)) w->info.flags |= HM_WIN_STANDARD;
-        if (CFEqual(role, kAXDialogSubrole) || CFEqual(role, kAXSystemDialogSubrole) ||
-            CFEqual(role, kAXFloatingWindowSubrole) || CFEqual(role, kAXSystemFloatingWindowSubrole))
-            w->info.flags |= HM_WIN_DIALOG;
-        CFRelease(role);
-    }
-    if (!(w->info.flags & (HM_WIN_STANDARD | HM_WIN_DIALOG))) {
-        CFStringRef kind = copy_attr(ax, kAXRoleAttribute);
-        if (kind && CFEqual(kind, kAXSheetRole)) w->info.flags |= HM_WIN_DIALOG;
-        if (kind) CFRelease(kind);
-    }
+    if (role) CFRelease(role);
     w->title = copy_attr(ax, kAXTitleAttribute);
     watch(a, ax, kAXTitleChangedNotification);
     os_unfair_lock_lock(&lock);
+    if (a->hidden || a->stopped) {
+        os_unfair_lock_unlock(&lock);
+        release_window(w);
+        return 0;
+    }
     w->next = a->windows;
     a->windows = w;
-    if (!a->stopped) {
-        // The core must know at creation that the window is not visible, before APP_HIDDEN arrives.
-        if (a->hidden) w->info.flags |= HM_WIN_HIDDEN;
-        emit(w, HM_EV_WINDOW_CREATED, 0);
-        if (a->hidden)
-            hm_post(&(hm_event){.kind = HM_EV_APP_HIDDEN, .pid = a->pid, .t_ns = hm_now_ns()});
-    }
+    emit(w, HM_EV_WINDOW_CREATED, 0);
     os_unfair_lock_unlock(&lock);
     return wid;
 }
@@ -602,6 +638,7 @@ static void actions(Window *w, unsigned flags) {
     }
     if (flags & MAKE_KEY) focus_window(w);
     else if (flags & RAISE) raise_only(w);
+    if (flags & (MAKE_KEY | RAISE)) hm_border_stack_dirty();
 }
 
 static void drain(void *ctx) {
@@ -643,7 +680,7 @@ static void work(void *ctx) {
     App *a = ctx;
     unsigned tasks = dispatch_source_get_data(a->work);
     drain(a);
-    if (tasks & SCAN) {
+    if ((tasks & SCAN) && can_discover(a)) {
         bool complete = scan(a);
         if (!update_focus(a) || !complete) retry_later(a);
         else {
@@ -766,6 +803,7 @@ extern id NSApplicationDidChangeScreenParametersNotification;
 static void notification(id self, SEL cmd, id note) {
     (void)self; (void)cmd;
     id name = get(id, note, "name");
+    hm_border_stack_dirty();
     if (CFEqual(name, NSWorkspaceActiveSpaceDidChangeNotification)) {
         for (App *a = apps; a; a = a->next) dispatch_source_merge_data(a->work, SCAN);
         return;

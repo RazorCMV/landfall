@@ -196,6 +196,12 @@ static void disconnect(client *c) {
     drop(c->source);
     free(c->bytes);
     *c = (client){0};
+    if (!sweep) return;
+    for (int i = 0; i < CLIENTS; i++)
+        if (clients[i].source) return;
+    CFRunLoopTimerInvalidate(sweep);
+    CFRelease(sweep);
+    sweep = NULL;
 }
 
 static void expire(CFRunLoopTimerRef timer, void *info) {
@@ -269,6 +275,11 @@ static void on_accept(CFFileDescriptorRef source, CFOptionFlags types, void *inf
         if (++next_id == 0) next_id++;
         c->id = next_id;
         c->deadline = now_ms() + TIMEOUT_MS;
+        if (!sweep) {
+            sweep = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1, 1, 0, 0, expire, NULL);
+            if (sweep) CFRunLoopAddTimer(CFRunLoopGetMain(), sweep, kCFRunLoopCommonModes);
+            else disconnect(c);
+        }
         return;
     }
     close(fd);
@@ -345,12 +356,6 @@ static int start_listener(void) {
         unlink_same(bound.sun_path, &identity);
         return -1;
     }
-    sweep = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1, 1, 0, 0, expire, NULL);
-    if (!sweep) {
-        hm_ipc_stop();
-        return -1;
-    }
-    CFRunLoopAddTimer(CFRunLoopGetMain(), sweep, kCFRunLoopCommonModes);
     return 0;
 }
 
@@ -379,11 +384,6 @@ int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
 }
 
 void hm_ipc_stop(void) {
-    if (sweep) {
-        CFRunLoopTimerInvalidate(sweep);
-        CFRelease(sweep);
-        sweep = NULL;
-    }
     if (listener) {
         unlink_same(bound.sun_path, &identity);
         drop(listener);

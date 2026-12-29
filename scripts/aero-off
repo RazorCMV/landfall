@@ -1,36 +1,64 @@
 #!/bin/sh
-# Runs a command with AeroSpace tiling paused, then turns AeroSpace back on.
+# Runs one live test at a time, with AeroSpace tiling paused while it runs.
 # Usage: scripts/aero-off <command> [args...]
-# Reference-counted, so parallel live tests do not re-enable it under each other.
+#
+# Live tests share one screen, so they take turns: a second caller waits until the
+# first has finished. AeroSpace is turned back on when the command ends.
+
 # Agent shells often miss Homebrew in PATH, which is where the aerospace CLI lives.
 PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH
+
+# Already inside a live test: run the command as part of it.
+if [ -n "$HYPRMAC_LIVE_TURN" ]; then
+    exec "$@"
+fi
+
 if pgrep -xq AeroSpace && ! command -v aerospace >/dev/null; then
     echo "aero-off: AeroSpace is running but its CLI was not found. Not running the test." >&2
     exit 1
 fi
+
 dir="${TMPDIR:-/tmp}/hyprmac-aero-off"
+turn="$dir/turn"
 mkdir -p "$dir"
-lock="$dir/lock"
-take() { n=0; while ! mkdir "$lock" 2>/dev/null; do n=$((n + 1)); [ "$n" -gt 100 ] && rmdir "$lock" 2>/dev/null; sleep 0.05; done; }
-give() { rmdir "$lock" 2>/dev/null; }
-holders() {
-    for f in "$dir"/pid.*; do
-        [ -e "$f" ] || continue
-        if kill -0 "${f##*.}" 2>/dev/null; then echo "$f"; else rm -f "$f"; fi
-    done
+
+# The turn is a directory, because mkdir is atomic. It holds the owner's pid, so a turn
+# left behind by a killed test is taken over instead of blocking everyone.
+# Removes the turn if its owner is dead. Only one waiter may judge and remove at a time,
+# or a slow one could delete the turn a faster one has just taken.
+take_over_dead_turn() {
+    mkdir "$dir/takeover" 2>/dev/null || return 0
+    owner=$(cat "$turn/pid" 2>/dev/null)
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+        rm -rf "$turn"
+    elif [ -z "$owner" ] && [ "$1" -gt 25 ]; then
+        # No pid for five seconds: the owner died between mkdir and writing it.
+        rm -rf "$turn"
+    fi
+    rmdir "$dir/takeover" 2>/dev/null
 }
-me="$dir/pid.$$"
+
+waited=0
+while ! mkdir "$turn" 2>/dev/null; do
+    take_over_dead_turn "$waited"
+    [ "$waited" -eq 0 ] && echo "aero-off: another live test is running. Waiting for my turn." >&2
+    waited=$((waited + 1))
+    sleep 0.2
+done
+echo $$ > "$turn/pid"
+# Older scripts look for this file to see that a live test is running.
+: > "$dir/pid.$$"
+
 cleanup() {
-    take
-    rm -f "$me"
-    [ -z "$(holders)" ] && command -v aerospace >/dev/null && aerospace enable on >/dev/null 2>&1
-    give
+    command -v aerospace >/dev/null && aerospace enable on >/dev/null 2>&1
+    rm -f "$dir/pid.$$"
+    rm -rf "$turn"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
-take
-: > "$me"
+
 command -v aerospace >/dev/null && aerospace enable off >/dev/null 2>&1
-give
+HYPRMAC_LIVE_TURN=1
+export HYPRMAC_LIVE_TURN
 "$@"

@@ -332,17 +332,6 @@ test "swap and move_window keep the geometry" {
     }
 }
 
-test "cycle wraps both ways" {
-    let cfg = flat()
-    for kind in ["dwindle", "master"] {
-        let t = chain(kind, 3, cfg)
-        assert t.cycle(1, false) == 2 && t.cycle(3, false) == 1
-        assert t.cycle(1, true) == 3 && t.cycle(3, true) == 2
-        assert t.cycle(99, false) == 1 && t.cycle(99, true) == 3
-        assert Tree.new(kind).cycle(1, false) == 0
-    }
-}
-
 test "set_kind keeps the windows and their order" {
     let cfg = flat()
     let t = chain("dwindle", 2, cfg)

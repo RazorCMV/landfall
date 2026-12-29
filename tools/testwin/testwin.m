@@ -4,9 +4,10 @@
 //   --first K   number the windows from K (default 1), so two instances do not share titles
 //   --min-size WxH   refuse to get smaller than this, like apps with a fixed minimum
 //   --slow MS   block the main thread for MS on every resize, like a slow app
-// SIGUSR1 opens one more window. SIGUSR2 closes the newest one. SIGTERM quits.
+// SIGUSR1 opens one more window. SIGUSR2 closes the newest one. SIGHUP hides the app, or shows it
+// again. SIGTERM quits.
 // Stdout, one line per event: "open WID TITLE", "close WID", "key WID", "unkey WID",
-// "keydown CODE REPEAT", "mousedown BUTTON X Y".
+// "keydown CODE REPEAT T", "mousedown BUTTON X Y".
 #import <AppKit/AppKit.h>
 
 static int next_number = 1;
@@ -66,7 +67,10 @@ static void open_window(void) {
     w.contentView = v;
     w.delegate = delegate;
     [windows addObject:w];
+    // macOS shows a hidden app again as soon as it orders a window front, so hide it once more.
+    BOOL hidden = NSApp.hidden;
     [w makeKeyAndOrderFront:nil];
+    if (hidden) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp hide:nil]; });
     printf("open %ld %s\n", (long)w.windowNumber, w.title.UTF8String);
 }
 
@@ -97,6 +101,7 @@ int main(int argc, char **argv) {
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         on_signal(SIGUSR1, ^{ open_window(); });
         on_signal(SIGUSR2, ^{ [windows.lastObject close]; });
+        on_signal(SIGHUP, ^{ app.hidden ? [app unhideWithoutActivation] : [app hide:nil]; });
         // exit() instead of terminate: a test process must never be held open.
         on_signal(SIGTERM, ^{ exit(0); });
         on_signal(SIGINT, ^{ exit(0); });
@@ -105,7 +110,7 @@ int main(int argc, char **argv) {
                 printf("mousedown %ld %g %g\n", (long)e.buttonNumber, e.locationInWindow.x, e.locationInWindow.y);
                 return e;
             }
-            printf("keydown %d %d\n", e.keyCode, e.isARepeat);
+            printf("keydown %d %d %llu\n", e.keyCode, e.isARepeat, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
             // Swallowed here, or AppKit beeps about a key that nobody handles.
             return nil;
         }];
