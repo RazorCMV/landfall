@@ -99,7 +99,7 @@ input {
 
 animations {
     enabled = true
-    live_resize = true      # hyprmac only
+    live_resize = false     # hyprmac only
     bezier = myBezier, 0.05, 0.9, 0.1, 1.05
     animation = windows, 1, 7, myBezier
     animation = workspaces, 1, 6, default
@@ -114,7 +114,7 @@ exec-once = open -a TextEdit
 
 - `class` matches the bundle id or the app name. Window rules can match `class` and `title` only.
 - The rule action `unmanaged` is a hyprmac addition. It leaves a window alone.
-- `live_resize = false` gives a window its new size at once. Only its position is animated.
+- `live_resize = false` is the default. A window takes its new size at once and only its position is animated. `true` resizes on every frame, as Hyprland looks.
 - The `dwindle`, `master` and `decoration` sections are read too. `rounding` shapes the border ring only.
 - Settings that hyprmac does not support are ignored without an error. This includes `monitor`, `env`, `source` and `resize_on_border`.
 - Binds for media keys, the scroll wheel and switches are skipped. So are binds inside a `submap`.
@@ -161,7 +161,7 @@ hyprmac --batch "dispatch workspace 2 ; dispatch togglefloating"
 - Borders are separate overlay windows drawn around each app window.
 - App windows get no blur, opacity, shadows or rounding from hyprmac.
 - Native macOS Spaces are not used.
-- An animation that resizes a slow app on every frame can stutter. Set `live_resize = false` for that.
+- By default an animation moves a window but does not resize it step by step. Resizing a browser or another heavy app on every frame stutters on macOS. `live_resize = true` turns it on anyway.
 
 ## Development
 
