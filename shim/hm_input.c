@@ -1,6 +1,8 @@
 #include "hm_internal.h"
 #include <CoreGraphics/CoreGraphics.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 enum { KEY_COUNT = 256, MOD_COUNT = 16 };
 
@@ -11,7 +13,75 @@ typedef struct {
 
 static binding keys[MOD_COUNT][KEY_COUNT];
 static bool captured[KEY_COUNT];
-static CFMachPortRef input_tap;
+static CFMachPortRef input_tap, follow_tap;
+static uint32_t mouse_mods;
+static bool dragging[2], following;
+static CFRunLoopTimerRef follow_timer;
+static hm_event last_move;
+static uint64_t move_interval, next_move;
+
+typedef struct {
+    uint32_t id;
+    CGRect rect;
+} hit_window;
+
+static hit_window *windows;
+static size_t capacity, count;
+static uint64_t refresh_at;
+
+static uint64_t now(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+void hm_warp_cursor(double x, double y) {
+    CGWarpMouseCursorPosition(CGPointMake(x, y));
+}
+
+static void refresh_windows(void) {
+    count = 0;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly |
+                                                 kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    if (!list) return;
+    size_t n = CFArrayGetCount(list);
+    if (n > capacity) {
+        hit_window *buffer = realloc(windows, n * sizeof(*windows));
+        if (!buffer) {
+            CFRelease(list);
+            return;
+        }
+        windows = buffer;
+        capacity = n;
+    }
+    for (size_t i = 0; i < n; i++) {
+        CFDictionaryRef info = CFArrayGetValueAtIndex(list, i);
+        int layer;
+        double alpha;
+        hit_window *w = &windows[count];
+        if (CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowLayer), kCFNumberIntType, &layer) &&
+            layer == 0 &&
+            CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowAlpha), kCFNumberDoubleType, &alpha) &&
+            alpha > 0 &&
+            CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowNumber), kCFNumberSInt32Type, &w->id) &&
+            CGRectMakeWithDictionaryRepresentation(CFDictionaryGetValue(info, kCGWindowBounds), &w->rect))
+            count++;
+    }
+    CFRelease(list);
+}
+
+uint32_t hm_window_at(double x, double y) {
+    uint64_t t = now();
+    if (t >= refresh_at) {
+        refresh_windows();
+        refresh_at = t + 50000000;
+    }
+    for (size_t i = 0; i < count; i++)
+        if (CGRectContainsPoint(windows[i].rect, CGPointMake(x, y))) return windows[i].id;
+    return 0;
+}
+
+void hm_mouse_mod(uint32_t mods) {
+    mouse_mods = mods;
+}
 
 int32_t hm_hotkey_register(uint32_t id, uint32_t mods, uint32_t keycode) {
     if (mods >= MOD_COUNT || keycode >= KEY_COUNT) return -1;
@@ -31,17 +101,65 @@ static uint32_t modifiers(CGEventFlags flags) {
            ((flags & kCGEventFlagMaskCommand) ? HM_MOD_SUPER : 0);
 }
 
+static CGEventRef button_event(CGEventType type, CGEventRef event) {
+    bool right = type == kCGEventRightMouseDown || type == kCGEventRightMouseDragged ||
+                 type == kCGEventRightMouseUp;
+    bool down = type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown;
+    bool up = type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp;
+    uint32_t mods = modifiers(CGEventGetFlags(event));
+    // Own the whole gesture, including its up if a modifier was released first.
+    if (down) dragging[right] = mouse_mods && mods == mouse_mods;
+    if (!dragging[right]) return event;
+    CGPoint p = CGEventGetLocation(event);
+    hm_event e = {.a = right, .b = mods, .x = p.x, .y = p.y};
+    if (down) {
+        e.kind = HM_EV_MOUSE_DOWN;
+        // WindowServer annotates the event before this tap. Avoid a list query here.
+        e.wid = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
+        if (!e.wid) e.wid = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer);
+        hm_post(&e);
+    } else if (up) {
+        dragging[right] = false;
+        e.kind = HM_EV_MOUSE_UP;
+        hm_post(&e);
+    } else {
+        e.kind = HM_EV_MOUSE_DRAG;
+        hm_post_coalesced(&e);
+    }
+    return NULL;
+}
+
+static void post_move(CFRunLoopTimerRef timer, void *info) {
+    (void)timer;
+    (void)info;
+    if (!last_move.kind) return;
+    next_move = now() + move_interval;
+    hm_post_coalesced(&last_move);
+    last_move.kind = 0;
+}
+
 static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
 #ifdef HM_INPUT_TEST
     extern void hm_test_tap_enter(void);
     hm_test_tap_enter();
 #endif
     (void)proxy;
-    (void)info;
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-        CGEventTapEnable(input_tap, true);
+        CGEventTapEnable(*(CFMachPortRef *)info, true);
         return event;
     }
+
+    if (type == kCGEventMouseMoved) {
+        CGPoint p = CGEventGetLocation(event);
+        bool pending = last_move.kind != 0;
+        last_move = (hm_event){.kind = HM_EV_MOUSE_MOVED, .x = p.x, .y = p.y};
+        uint64_t t = now();
+        if (t >= next_move) post_move(NULL, NULL);
+        else if (!pending)
+            CFRunLoopTimerSetNextFireDate(follow_timer, CFAbsoluteTimeGetCurrent() + (next_move - t) * 1e-9);
+        return event;
+    }
+    if (type != kCGEventKeyDown && type != kCGEventKeyUp) return button_event(type, event);
 
     uint64_t code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
     if (code >= KEY_COUNT) return event;
@@ -62,28 +180,73 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     return NULL;
 }
 
-int32_t hm_input_start(void) {
-    if (input_tap) return 0;
-    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
-    input_tap = CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGHeadInsertEventTap,
-                                 kCGEventTapOptionDefault, mask, on_input, NULL);
-    if (!input_tap) return -1;
-    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, input_tap, 0);
+static bool attach(CFMachPortRef *tap, CGEventMask mask, CGEventTapOptions options) {
+    *tap = CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGHeadInsertEventTap, options,
+                            mask, on_input, tap);
+    if (!*tap) return false;
+    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, *tap, 0);
     if (!source) {
-        hm_input_stop();
-        return -1;
+        CFRelease(*tap);
+        *tap = NULL;
+        return false;
     }
     CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
     CFRelease(source);
+    return true;
+}
+
+static void detach(CFMachPortRef *tap) {
+    if (!*tap) return;
+    CFMachPortInvalidate(*tap);
+    CFRelease(*tap);
+    *tap = NULL;
+}
+
+void hm_mouse_follow(int32_t on) {
+    following = on != 0;
+    if (!following) {
+        detach(&follow_tap);
+        if (follow_timer) {
+            CFRunLoopTimerInvalidate(follow_timer);
+            CFRelease(follow_timer);
+            follow_timer = NULL;
+        }
+        last_move.kind = next_move = 0;
+        return;
+    }
+    if (!input_tap || follow_tap) return;
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+    double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0;
+    if (mode) CGDisplayModeRelease(mode);
+    move_interval = 1e9 / (hz > 0 ? hz : 60);
+    // A reusable timer delivers the final point even when the mouse stops mid-frame.
+    follow_timer = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, post_move, NULL);
+    if (!follow_timer || !attach(&follow_tap, CGEventMaskBit(kCGEventMouseMoved), kCGEventTapOptionListenOnly)) {
+        hm_mouse_follow(0);
+        return;
+    }
+    CFRunLoopAddTimer(CFRunLoopGetMain(), follow_timer, kCFRunLoopCommonModes);
+}
+
+int32_t hm_input_start(void) {
+    if (input_tap) return 0;
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
+        CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
+        CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
+        CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventRightMouseUp);
+    if (!attach(&input_tap, mask, kCGEventTapOptionDefault)) return -1;
+    if (following) hm_mouse_follow(1);
     return 0;
 }
 
 void hm_input_stop(void) {
-    if (input_tap) {
-        CFMachPortInvalidate(input_tap);
-        CFRelease(input_tap);
-        input_tap = NULL;
-    }
+    hm_mouse_follow(0);
+    detach(&input_tap);
     hm_hotkey_clear();
     memset(captured, 0, sizeof(captured));
+    mouse_mods = 0;
+    memset(dragging, 0, sizeof(dragging));
+    free(windows);
+    windows = NULL;
+    capacity = count = refresh_at = 0;
 }

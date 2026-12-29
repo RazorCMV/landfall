@@ -1,0 +1,105 @@
+// clang -O2 -Wall -Wextra -Werror shim/tests/mouse.m shim/hm_input.c -framework Cocoa -framework CoreGraphics -o build/mouse
+#include "../hm_internal.h"
+#import <Cocoa/Cocoa.h>
+#include <assert.h>
+#include <time.h>
+
+enum { MARK = 0x484d4d53 };
+static unsigned moves, leaked, events[2][3];
+static uint32_t target[2];
+
+void hm_post(const hm_event *ev) {
+    if (ev->kind == HM_EV_MOUSE_MOVED) {
+        moves++;
+        return;
+    }
+    assert(ev->a <= 1 && ev->kind >= HM_EV_MOUSE_DOWN && ev->kind <= HM_EV_MOUSE_UP);
+    events[ev->a][ev->kind - HM_EV_MOUSE_DOWN]++;
+    if (ev->kind == HM_EV_MOUSE_DOWN) {
+        assert(ev->b == 15);
+        target[ev->a] = ev->wid;
+    }
+}
+
+void hm_post_coalesced(const hm_event *ev) {
+    assert(ev->kind == HM_EV_MOUSE_MOVED || ev->kind == HM_EV_MOUSE_DRAG);
+    hm_post(ev);
+}
+
+static void pump(double seconds) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
+}
+
+static CGEventRef guard(CGEventTapProxy proxy, CGEventType type, CGEventRef e, void *info) {
+    (void)proxy;
+    (void)info;
+    if (!e || CGEventGetIntegerValueField(e, kCGEventSourceUserData) != MARK) return e;
+    if (type != kCGEventMouseMoved) leaked++;
+    return NULL;
+}
+
+static void mouse(CGEventType type, CGPoint p, CGMouseButton button) {
+    CGEventRef e = CGEventCreateMouseEvent(NULL, type, p, button);
+    CGEventSetFlags(e, kCGEventFlagMaskShift | kCGEventFlagMaskCommand |
+                       kCGEventFlagMaskAlternate | kCGEventFlagMaskControl);
+    CGEventSetIntegerValueField(e, kCGEventSourceUserData, MARK);
+    CGEventPost(kCGSessionEventTap, e);
+    CFRelease(e);
+}
+
+int main(void) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(100, 100, 160, 120)
+            styleMask:NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+        panel.releasedWhenClosed = NO;
+        panel.level = NSNormalWindowLevel;
+        panel.hidesOnDeactivate = NO;
+        [panel orderFrontRegardless];
+        pump(.05);
+        uint32_t wid = (uint32_t)panel.windowNumber;
+        CGPoint point = CGPointMake(180, CGDisplayBounds(CGMainDisplayID()).size.height - 160);
+        assert(hm_window_at(point.x, point.y) == wid);
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        for (int i = 0; i < 1000; i++) assert(hm_window_at(point.x, point.y) == wid);
+        printf("Cached hit test mean %.2f ns\n", (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1000.);
+        assert(!hm_input_start());
+        CGEventMask mask = CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
+            CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
+            CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventRightMouseUp) |
+            CGEventMaskBit(kCGEventMouseMoved);
+        CFMachPortRef tap = CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGTailAppendEventTap,
+            kCGEventTapOptionDefault, mask, guard, NULL);
+        assert(tap);
+        CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, tap, 0);
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        hm_mouse_mod(15);
+        hm_mouse_follow(1);
+        for (int i = 0; i < 8; i++) mouse(kCGEventMouseMoved, point, kCGMouseButtonLeft);
+        mouse(kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
+        mouse(kCGEventLeftMouseDragged, point, kCGMouseButtonLeft);
+        mouse(kCGEventLeftMouseUp, point, kCGMouseButtonLeft);
+        mouse(kCGEventRightMouseDown, point, kCGMouseButtonRight);
+        mouse(kCGEventRightMouseDragged, point, kCGMouseButtonRight);
+        mouse(kCGEventRightMouseUp, point, kCGMouseButtonRight);
+        pump(.08);
+        hm_mouse_follow(0);
+        unsigned before = moves;
+        mouse(kCGEventMouseMoved, point, kCGMouseButtonLeft);
+        pump(.04);
+        CFMachPortInvalidate(tap);
+        CFRelease(source);
+        CFRelease(tap);
+        hm_input_stop();
+        [panel close];
+        [panel release];
+        fprintf(stderr, "Mouse moves %u, leaked %u, window %u, left %u, right %u\n",
+            moves, leaked, wid, target[0], target[1]);
+        assert(moves && moves == before && !leaked);
+        for (int button = 0; button < 2; button++) {
+            assert(target[button] == wid);
+            for (int i = 0; i < 3; i++) assert(events[button][i] == 1);
+        }
+    }
+    return 0;
+}
