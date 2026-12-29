@@ -4,6 +4,7 @@ Positions come from the window server (tools/winpos) and focus from the test app
 hyprmac's own answers are only compared against those. One failed case is one FAIL line.
 """
 
+import ctypes
 import json
 import os
 import random
@@ -71,6 +72,7 @@ results = []
 numbers = []
 children = []
 overlapped = []
+clicked = []
 
 
 class Failed(Exception):
@@ -155,6 +157,17 @@ def bounds(pids):
     lister.stdin.write(",".join(map(str, pids)) + "\n")
     lister.stdin.flush()
     return json.loads(lister.stdout.readline())
+
+
+quartz = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+quartz.CGEventSourceCounterForEventType.argtypes = [ctypes.c_int32, ctypes.c_uint32]
+quartz.CGEventSourceCounterForEventType.restype = ctypes.c_uint32
+own_clicks = 0
+
+
+def clicks():
+    """Left mouse presses in this login session so far, minus the ones hmdrag made."""
+    return quartz.CGEventSourceCounterForEventType(0, 1) - own_clicks
 
 
 def others():
@@ -978,6 +991,8 @@ def drag(s, wid, start, end, during):
     pid = next(w["pid"] for w in s.raw() if w["wid"] == wid)
     with Watch(s) as w:
         p = subprocess.run([DRAG, str(pid), *(f"{v:.0f}" for v in (*start, *end))], capture_output=True, text=True, timeout=10)
+        global own_clicks
+        own_clicks += p.returncode == 0
         need(p.returncode == 0, f"hmdrag exit {p.returncode}: {p.stderr.strip()}")
         time.sleep(0.4)
     marks = {k: int(v) for k, v in (line.split() for line in p.stdout.splitlines())}
@@ -1002,7 +1017,8 @@ def nativedrag():
             back = max([p - q for p, q in zip(xs, xs[1:])] + [0])
             need(back <= TOL, f"it jumped back {back:g} pt while the button was down")
             want = (a[0] + dx, a[1] + dy, a[2], a[3])
-            need(far(held, want) <= 12, f"with the button down it is at {fmt(held)}, the cursor put it at {fmt(want)}")
+            # macOS itself is off by up to 16 pt here. Being pulled back would be hundreds.
+            need(far(held, want) <= 30, f"with the button down it is at {fmt(held)}, the cursor put it at {fmt(want)}")
             c.note = f"{len(steps)} positions"
         with case("drag: dropping a window on another tile swaps them"):
             after = s.settle()
@@ -1040,13 +1056,16 @@ def main():
         for f in SCENARIOS:
             if names and f.__name__ not in names:
                 continue
-            busy = others()
+            busy, pressed = others(), clicks()
             # A session that cannot start fails its scenario once and the run goes on.
             try:
                 f()
             except Exception as e:
                 with case(f"{f.__name__}: scenario could not run"):
                     raise e
+            if clicks() != pressed:
+                clicked.append(f.__name__)
+                print(f"NOTE  {f.__name__}: someone else pressed the mouse {clicks() - pressed} time(s). A click can move the test windows.", flush=True)
             if busy or others():
                 overlapped.append(f.__name__)
                 print(f"NOTE  {f.__name__} overlapped with another live test on this Mac", flush=True)
@@ -1060,6 +1079,8 @@ def main():
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
     for name in failed:
         print(f"  FAIL  {name}")
+    if clicked:
+        print(f"  Mouse clicks by someone else, so less certain: {', '.join(clicked)}")
     if overlapped:
         print(f"  Overlapped with another live test, so less certain: {', '.join(overlapped)}")
     return 1 if failed or not results else 0

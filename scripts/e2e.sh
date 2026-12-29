@@ -45,7 +45,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM HUP
 
-"$aero_off" /usr/bin/env python3 "$root/scripts/e2e.py" "$work" "$@" &
+"$aero_off" /usr/bin/env python3 "$root/scripts/${HYPRMAC_E2E:-e2e.py}" "$work" "$@" &
 runner=$!
 wait "$runner"
 status=$?
