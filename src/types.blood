@@ -104,8 +104,11 @@ pub enum Effect {
     /// Put a window at `rect`. If `from` is set, start the animation there instead of
     /// at the window's current rect.
     Place { wid: u32, rect: Rect, from: Option<Rect>, anim: AnimKind }
-    /// Give a window OS focus and raise it.
+    /// Give a window OS focus and raise it. `0` means no managed window should have the
+    /// keyboard (an empty workspace).
     Focus(u32)
+    /// Bring a window to the front without changing OS focus.
+    Raise(u32)
     Close(u32)
     Minimize { wid: u32, on: bool }
     Exec(str)

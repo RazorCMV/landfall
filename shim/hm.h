@@ -104,7 +104,10 @@ uint64_t hm_window_app_name(uint32_t wid, uint8_t *buf, size_t cap); // e.g. Ter
 // Async. Latest frame wins per window: a newer call replaces one that has not been sent yet.
 // Must stay smooth when called for many windows at display refresh rate.
 void hm_set_frames(const hm_frame *frames, size_t n);
-void hm_focus_window(uint32_t wid); // raise + activate app + make key
+// raise + activate app + make key. wid 0: take the keyboard away from every managed window
+// (the active workspace is empty), without raising or showing any of them.
+void hm_focus_window(uint32_t wid);
+void hm_raise_window(uint32_t wid); // bring to front only: no activation, OS focus stays where it is
 void hm_close_window(uint32_t wid);
 void hm_minimize_window(uint32_t wid, int32_t on);
 uint64_t hm_monitors(hm_monitor *out, size_t cap); // count written
