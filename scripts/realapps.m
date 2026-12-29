@@ -4,6 +4,8 @@
 // Usage: realapps-ax launch APP.app [--open FILE] [ARGS...]   Prints the pid of a NEW instance.
 //        realapps-ax press PID CHAR     Presses the menu item with the shortcut Command+CHAR.
 //        realapps-ax frame PID WID X Y W H   Sets a window's frame, as an app does to itself.
+//        realapps-ax menu PID TITLE     Presses the menu item with that title.
+//        realapps-ax cancel PID         Presses the Cancel button of an open sheet or panel.
 //        realapps-ax windows PID        Lists the app's windows as a JSON array.
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -39,14 +41,26 @@ static int launch(int argc, char **argv) {
     return code < 0 ? 1 : code;
 }
 
-static BOOL press(AXUIElementRef e, NSString *key, int depth) {
+static BOOL press(AXUIElementRef e, NSString *key, NSString *title, int depth) {
     if (depth > 6) return NO;
     NSNumber *mods = attr(e, kAXMenuItemCmdModifiersAttribute);
-    if ([attr(e, kAXMenuItemCmdCharAttribute) isEqual:key] && mods && !mods.intValue) {
+    if (title ? [attr(e, kAXTitleAttribute) isEqual:title] && mods
+              : [attr(e, kAXMenuItemCmdCharAttribute) isEqual:key] && mods && !mods.intValue) {
         return AXUIElementPerformAction(e, kAXPressAction) == kAXErrorSuccess;
     }
     for (id child in (NSArray *)attr(e, kAXChildrenAttribute)) {
-        if (press((__bridge AXUIElementRef)child, key, depth + 1)) return YES;
+        if (press((__bridge AXUIElementRef)child, key, title, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL cancel(AXUIElementRef e, int depth) {
+    if ([attr(e, kAXRoleAttribute) isEqual:@"AXButton"] && [attr(e, kAXTitleAttribute) isEqual:@"Cancel"]) {
+        return AXUIElementPerformAction(e, kAXPressAction) == kAXErrorSuccess;
+    }
+    if (depth > 8) return NO;
+    for (id child in (NSArray *)attr(e, kAXChildrenAttribute)) {
+        if (cancel((__bridge AXUIElementRef)child, depth + 1)) return YES;
     }
     return NO;
 }
@@ -82,9 +96,16 @@ int main(int argc, char **argv) {
         if (argc < 3) return 2;
         AXUIElementRef app = AXUIElementCreateApplication(atoi(argv[2]));
         AXUIElementSetMessagingTimeout(app, 3);
-        if (!strcmp(argv[1], "press") && argc == 4) {
-            id bar = attr(app, kAXMenuBarAttribute);
-            return bar && press((__bridge AXUIElementRef)bar, @(argv[3]), 0) ? 0 : 1;
+        BOOL menu = !strcmp(argv[1], "menu");
+        if ((menu || !strcmp(argv[1], "press")) && argc == 4) {
+            id bar = attr(app, kAXMenuBarAttribute), arg = @(argv[3]);
+            return bar && press((__bridge AXUIElementRef)bar, menu ? nil : arg, menu ? arg : nil, 0) ? 0 : 1;
+        }
+        if (!strcmp(argv[1], "cancel")) {
+            for (id w in (NSArray *)attr(app, kAXWindowsAttribute)) {
+                if (cancel((__bridge AXUIElementRef)w, 0)) return 0;
+            }
+            return 1;
         }
         if (!strcmp(argv[1], "frame") && argc == 8) {
             for (id w in (NSArray *)attr(app, kAXWindowsAttribute)) {

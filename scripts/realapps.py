@@ -32,7 +32,7 @@ AX = str(ROOT / "build/tools/realapps-ax")
 HYPRMAC = os.environ.get("HYPRMAC_BIN", str(ROOT / "build/hyprmac"))
 OUT = os.environ.get("REALAPPS_OUT")
 ROUNDS = int(os.environ.get("REALAPPS_ROUNDS", "1"))
-ONLY = os.environ.get("REALAPPS_ONLY", "swap,togglesplit,setlayout,workspace,burst,nudge,open,close").split(",")
+ONLY = os.environ.get("REALAPPS_ONLY", "swap,togglesplit,setlayout,workspace,burst,nudge,dialogs,open,close").split(",")
 
 # The first name is the reference: test windows that cost nothing to resize.
 GROUPS = {
@@ -128,8 +128,9 @@ def cpu_since(before):
 
 
 def bounds(pids):
+    """The windows that are really on the screen. A background tab is not."""
     out = subprocess.check_output([WINPOS, "-", "--pid", ",".join(map(str, pids))])
-    return {w["wid"]: (w["x"], w["y"], w["w"], w["h"]) for w in json.loads(out)}
+    return {w["wid"]: (w["x"], w["y"], w["w"], w["h"]) for w in json.loads(out) if w["onscreen"]}
 
 
 def far(a, b):
@@ -195,8 +196,7 @@ class Group:
     def press(self, kind):
         """Command+N through the menu bar of exactly that process."""
         for _ in range(20):
-            if subprocess.run([AX, "press", str(self.pids[kind]), "n"]).returncode == 0 or \
-               subprocess.run([AX, "press", str(self.pids[kind]), "N"]).returncode == 0:
+            if self.shortcut(kind, "n"):
                 return
             time.sleep(0.2)
         raise RuntimeError(f"{kind}: no menu item for a new window")
@@ -365,7 +365,10 @@ class Group:
         """The windows are where hyprmac says and do not cover each other."""
         shown = {w: c for w, c in clients.items() if c["workspace"]["id"] == json.loads(self.ask("-j activeworkspace"))["id"]}
         for w, c in shown.items():
-            if w not in real or far(real[w], c["rect"]) <= TOL:
+            if w not in real:
+                self.bug(scenario, f"{self.kind_of(c)} {w} has the tile {c['rect']}, but is not on the screen", "HOLE")
+                continue
+            if far(real[w], c["rect"]) <= TOL:
                 continue
             # Same corner, other size: the app refused. A few points are the character grid of a terminal.
             corner, size = far(real[w][:2], c["rect"][:2]), far(real[w][2:], c["rect"][2:])
@@ -411,10 +414,17 @@ class Group:
             args = [AX, "frame", str(c["pid"]), str(wid)]
             self.measure("move only", lambda: subprocess.run(args + [str(v) for v in (x + 90, y + 60, w, h)], check=True))
             self.measure("move+size", lambda: subprocess.run(args + [str(v) for v in (x + 90, y + 60, w - 150, h - 150)], check=True))
+            if self.kind_of(c) != "testwin":
+                self.do(f"focuswindow address:0x{wid:x}")
+                time.sleep(0.3)
+                self.measure("menu zoom", lambda: subprocess.run([AX, "menu", str(c["pid"]), "Zoom"], check=True))
+            # A new layout puts a stuck window right again.
             self.do("setlayout master")
             time.sleep(1)
             self.do("setlayout dwindle")
             time.sleep(1)
+        if "dialogs" in ONLY:
+            self.dialogs()
         if "open" not in ONLY and "close" not in ONLY:
             return
         old = set(self.clients())
@@ -431,6 +441,40 @@ class Group:
         self.measure("close", lambda: self.do("killactive"), wait=1.4)
         if wid in self.clients():
             self.bug("close", f"window {wid} is still open")
+
+    def dialogs(self):
+        """Tabs, sheets and panels must not become tiles or move the tiles."""
+        for kind, key, what in (("textedit", "s", "save sheet"), ("textedit", "o", "open panel"),
+                                ("brave", "t", "new tab"), ("terminal", "t", "new tab"), ("ghostty", "t", "new tab")):
+            if kind not in self.pids:
+                continue
+            before, active = self.clients(), self.active()
+            if not self.shortcut(kind, key):
+                self.bug(what, f"{kind}: no menu item for Command+{key.upper()}", "SKIPPED")
+                continue
+            time.sleep(1.5)
+            after, real = self.clients(), bounds(list(self.pids.values()))
+            seen = [(c["rect"], "floating" if c["floating"] else "tiled") for w, c in after.items() if w not in before]
+            gone = [w for w in before if w not in after]
+            moved = [(w, before[w]["rect"], after[w]["rect"]) for w in before if w in after and far(before[w]["rect"], after[w]["rect"]) > TOL]
+            if "tab" not in what and any(state == "tiled" for _, state in seen):
+                self.bug(what, f"{kind}: it became a tile at {seen}")
+            print(f"  {what} in {kind}: new windows {seen}, gone {gone}, moved {moved}, focus {active} -> {self.active()}", flush=True)
+            self.check(what, after, real)
+            # Escape through the Cancel button of the front window, or close the extra tab.
+            if "tab" in what:
+                self.shortcut(kind, "w")
+            else:
+                subprocess.run([AX, "cancel", str(self.pids[kind])])
+            time.sleep(1.2)
+            back = self.clients()
+            if set(back) != set(before):
+                self.bug(what, f"{kind}: windows {sorted(before)} became {sorted(back)} after closing it")
+            self.check(what + " closed", back, bounds(list(self.pids.values())))
+
+    def shortcut(self, kind, key):
+        pid = str(self.pids[kind])
+        return any(subprocess.run([AX, "press", pid, k]).returncode == 0 for k in (key.upper(), key))
 
     def run(self):
         kinds = GROUPS[self.name]
@@ -521,8 +565,9 @@ def inside(name):
         g.close()
         if g.rows:
             report(g.rows)
-        for (kind, mode, scenario), texts in sorted(g.bugs.items()):
-            print(f"  {kind:8} live_resize={mode:5} {scenario}, {len(texts)} times: {texts[0]}")
+        for kind, mode in sorted({k[:2] for k in g.bugs}):
+            hits = {k[2]: v for k, v in g.bugs.items() if k[:2] == (kind, mode)}
+            print(f"  {kind:8} live_resize={mode:5} in {', '.join(f'{n} ({len(v)})' for n, v in hits.items())}. First: {next(iter(hits.values()))[0]}")
         if g.disturbed:
             print(f"  {g.disturbed} measurements left out: another live test ran at the same time.")
         shutil.rmtree(work, ignore_errors=True)
