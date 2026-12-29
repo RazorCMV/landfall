@@ -136,6 +136,10 @@ pub struct AnimRule {
 
 pub struct Animations {
     enabled: bool = true
+    /// hyprmac extension. true: the window is resized on every frame of an animation, like
+    /// Hyprland looks, but the app must redraw at every step. false: the window takes its
+    /// final size once and only its position is animated, which stays smooth with slow apps.
+    live_resize: bool = true
     beziers: Vec<Bezier> = []
     rules: Vec<AnimRule> = []
 }
