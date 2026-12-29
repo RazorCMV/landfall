@@ -1,0 +1,119 @@
+/// Turns the recorded numbers into the text and JSON reports.
+namespace hm.perf
+
+@derive(Copy, std.Json)
+priv struct Timing {
+    count: u64
+    min_ns: u64
+    max_ns: u64
+    mean_ns: u64
+    p50_ns: u64
+    p95_ns: u64
+    p99_ns: u64
+}
+
+@derive(Copy, std.Json)
+priv struct Pacing {
+    frames: u64
+    intervals: u64
+    mean_interval_ns: u64
+    median_interval_ns: u64
+    worst_interval_ns: u64
+    dropped_frames: u64
+    fps: f64
+    window_frames: u64
+}
+
+@derive(std.Json)
+priv struct Report {
+    events: Timing
+    input_latency: Timing
+    frame_time: Timing
+    frame_pacing: Pacing
+}
+
+priv fn timing(h: Hist) -> Timing {
+    Timing {
+        count: h.count
+        min_ns: h.min
+        max_ns: h.max
+        mean_ns: mean(h)
+        p50_ns: percentile(h, 50)
+        p95_ns: percentile(h, 95)
+        p99_ns: percentile(h, 99)
+    }
+}
+
+priv fn pacing(s: Stats) -> Pacing {
+    let gaps = timing(s.gaps)
+    Pacing {
+        frames: s.frames
+        intervals: gaps.count
+        mean_interval_ns: gaps.mean_ns
+        median_interval_ns: gaps.p50_ns
+        worst_interval_ns: gaps.max_ns
+        dropped_frames: dropped(s.gaps)
+        fps: if s.gaps.sum == 0 { 0.0 } else { s.gaps.count.to_f64() * 1_000_000_000.0 / s.gaps.sum.to_f64() }
+        window_frames: s.window_frames
+    }
+}
+
+priv fn json_report(s: Stats) -> str {
+    std.json.encode(Report {
+        events: timing(s.steps)
+        input_latency: timing(s.inputs)
+        frame_time: timing(s.ticks)
+        frame_pacing: pacing(s)
+    })
+}
+
+/// One decimal place, rounded: `tenths` 125 is "12.5".
+priv fn decimal(tenths: u64) -> str {
+    "${tenths / 10}.${tenths % 10}"
+}
+
+priv fn duration(ns: u64) -> str {
+    let us = (ns + 50) / 100
+    if us < 10_000 {
+        "${decimal(us)} us"
+    } else {
+        "${decimal((ns + 50_000) / 100_000)} ms"
+    }
+}
+
+priv fn push_right(mut out: str, cell: str, width: u64) {
+    for _ in cell.len()..width {
+        out.push(" ")
+    }
+    out.push(cell)
+}
+
+priv fn push_row(mut out: str, label: str, t: Timing) {
+    out.push(label)
+    for _ in label.len()..14 {
+        out.push(" ")
+    }
+    push_right(mut out, "${t.count}", 8)
+    for ns in [t.min_ns, t.mean_ns, t.p50_ns, t.p95_ns, t.p99_ns, t.max_ns] {
+        push_right(mut out, if t.count == 0 { "-" } else { duration(ns) }, 11)
+    }
+    out.push("\n")
+}
+
+priv fn text_report(s: Stats) -> str {
+    let out: str = "                 count        min       mean        p50        p95        p99        max\n"
+    push_row(mut out, "events", timing(s.steps))
+    push_row(mut out, "input latency", timing(s.inputs))
+    push_row(mut out, "frame time", timing(s.ticks))
+    let p = pacing(s)
+    if p.intervals == 0 {
+        out.push("frame pacing  no animation measured yet\n")
+    } else {
+        // Rounded to tenths without a float formatter.
+        let fps = (p.intervals * 10_000_000_000 + s.gaps.sum / 2) / s.gaps.sum
+        out.push("frame pacing  ${p.frames} frames, ${decimal(fps)} fps, dropped ${p.dropped_frames}\n")
+        out.push("              interval: mean ${duration(p.mean_interval_ns)}, median ${duration(p.median_interval_ns)}, worst ${duration(p.worst_interval_ns)}\n")
+    }
+    out.push("window frames sent: ${p.window_frames}")
+    out
+}
