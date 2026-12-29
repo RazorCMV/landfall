@@ -5,6 +5,8 @@
 //        realapps-ax press PID CHAR     Presses the menu item with the shortcut Command+CHAR.
 //        realapps-ax frame PID WID X Y W H   Sets a window's frame, as an app does to itself.
 //        realapps-ax menu PID TITLE     Presses the menu item with that title.
+//        realapps-ax focus SECONDS      Prints "T PID WID" when the front app or its focused
+//                                       window changes. 0 prints the current one only.
 //        realapps-ax cancel PID         Presses the Cancel button of an open sheet or panel.
 //        realapps-ax windows PID        Lists the app's windows as a JSON array.
 #import <AppKit/AppKit.h>
@@ -65,6 +67,41 @@ static BOOL cancel(AXUIElementRef e, int depth) {
     return NO;
 }
 
+// NSWorkspace only updates in a run loop. The window server answers at once.
+static pid_t front(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    ProcessSerialNumber psn;
+    pid_t pid = 0;
+    if (!GetFrontProcess(&psn)) GetProcessPID(&psn, &pid);
+    return pid;
+#pragma clang diagnostic pop
+}
+
+static void focus(double seconds) {
+    uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)(seconds * 1e9);
+    pid_t last = -1;
+    CGWindowID last_wid = 0;
+    do {
+        @autoreleasepool {
+            pid_t pid = front();
+            CGWindowID wid = 0;
+            AXUIElementRef app = AXUIElementCreateApplication(pid);
+            AXUIElementSetMessagingTimeout(app, 0.25);
+            id w = attr(app, kAXFocusedWindowAttribute);
+            if (w) _AXUIElementGetWindow((__bridge AXUIElementRef)w, &wid);
+            CFRelease(app);
+            if (pid != last || wid != last_wid) {
+                printf("%llu %d %u\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW), pid, wid);
+                fflush(stdout);
+            }
+            last = pid;
+            last_wid = wid;
+        }
+        if (seconds > 0) usleep(1000);
+    } while (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < end);
+}
+
 static void windows(AXUIElementRef app) {
     NSMutableArray *out = [NSMutableArray new];
     for (id w in (NSArray *)attr(app, kAXWindowsAttribute)) {
@@ -94,6 +131,10 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc >= 3 && !strcmp(argv[1], "launch")) return launch(argc - 2, argv + 2);
         if (argc < 3) return 2;
+        if (!strcmp(argv[1], "focus")) {
+            focus(atof(argv[2]));
+            return 0;
+        }
         AXUIElementRef app = AXUIElementCreateApplication(atoi(argv[2]));
         AXUIElementSetMessagingTimeout(app, 3);
         BOOL menu = !strcmp(argv[1], "menu");
