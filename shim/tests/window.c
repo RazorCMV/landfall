@@ -19,10 +19,16 @@ extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *);
 static uint32_t ids[4];
 static int events[HM_EV_NATIVE_FULLSCREEN + 1];
 
-static pid_t child;
+static pid_t child, stalled;
+static uint32_t stalled_id;
 static AXUIElementRef app, windows[4];
 
 static void cleanup(void) {
+    if (stalled > 0) {
+        kill(stalled, SIGKILL);
+        waitpid(stalled, NULL, 0);
+        stalled = 0;
+    }
     if (child > 0) {
         kill(child, SIGKILL);
         waitpid(child, NULL, 0);
@@ -133,6 +139,9 @@ static void offscreen(void) {
 
 static void record(hm_event e) {
     if (e.kind == HM_EV_FRAME || e.kind == HM_EV_QUIT) events[e.kind]++;
+    if (e.pid == stalled && stalled && e.kind == HM_EV_WINDOW_CREATED) stalled_id = e.wid;
+    if (e.pid == child && (e.kind == HM_EV_APP_HIDDEN || e.kind == HM_EV_APP_SHOWN))
+        events[e.kind]++;
     for (int i = 0; i < 4; i++)
         if (e.wid == ids[i]) events[e.kind]++;
 }
@@ -250,7 +259,39 @@ static void animation_test(void) {
     }
     printf("4 windows @ 60 Hz: %d/180 batches, %.2f fps, worst gap %.3f ms\n",
            applied, applied * 1e9 / (hm_now_ns() - start), worst / 1e6);
-    require(applied > 0, "animation");
+    require(applied >= 170, "animation");
+}
+
+static void isolation_test(char *path) {
+    char *args[] = {path, "fixture", NULL};
+    extern char **environ;
+    require(!posix_spawn(&stalled, path, NULL, NULL, args, environ), "second fixture");
+    uint64_t until = hm_now_ns() + 2500000000ull;
+    while (!stalled_id && hm_now_ns() < until) pump(5);
+    require(stalled_id != 0, "second app discovery");
+    pump(100);
+    require(!kill(stalled, SIGSTOP), "pause fixture");
+    hm_frame frames[] = {
+        {.wid = stalled_id, .x = 125, .y = 300, .w = 165, .h = 160},
+        {.wid = ids[0], .x = 130, .y = 200, .w = 210, .h = 150}
+    };
+    uint64_t start = hm_now_ns();
+    for (int i = 0; i < 500; ++i) {
+        frames[0].x = 125 + i;
+        frames[1].x = 130 + i;
+        hm_set_frames(frames, 2);
+    }
+    while (!matches(0, frames[1])) require(hm_now_ns() - start < 40000000, "stalled app blocked peer");
+    printf("500 submissions, healthy peer reached last frame in %.2f ms\n", (hm_now_ns() - start) / 1e6);
+    pump(100);
+    require(!kill(stalled, SIGCONT), "resume fixture");
+    hm_window_info info;
+    until = hm_now_ns() + 1000000000ull;
+    do {
+        pump(10);
+        require(hm_window_info_get(stalled_id, &info), "stalled window cache");
+    } while (info.x != frames[0].x && hm_now_ns() < until);
+    require(info.x == frames[0].x && info.w == frames[0].w, "stalled app recovered latest frame");
 }
 
 int main(int argc, char **argv) {
@@ -294,6 +335,11 @@ int main(int argc, char **argv) {
     CFRelease(v);
     pump(150);
     require(events[HM_EV_WINDOW_MOVED] == 1, "external move event");
+    CGSize size = {260, 170};
+    v = AXValueCreate(kAXValueCGSizeType, &size);
+    require(!AXUIElementSetAttributeValue(windows[0], kAXSizeAttribute, v), "external resize");
+    CFRelease(v);
+    await_count(HM_EV_WINDOW_RESIZED, 1, "external resize event");
     hm_focus_window(ids[1]);
     pump(200);
     AXUIElementRef focused = NULL;
@@ -308,6 +354,10 @@ int main(int argc, char **argv) {
     await_count(HM_EV_WINDOW_DESTROYED, 1, "close");
     kill(child, SIGUSR1);
     await_count(HM_EV_TITLE_CHANGED, 1, "title changed");
+    require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanTrue), "hide");
+    await_count(HM_EV_APP_HIDDEN, 1, "hide event");
+    require(!AXUIElementSetAttributeValue(app, kAXHiddenAttribute, kCFBooleanFalse), "unhide");
+    await_count(HM_EV_APP_SHOWN, 1, "unhide event");
     kill(getpid(), SIGTERM);
     pump(30);
     require(events[HM_EV_QUIT], "quit");
@@ -321,6 +371,7 @@ int main(int argc, char **argv) {
     pump(100);
     launch(argv[0]);
     await_count(HM_EV_WINDOW_CREATED, 4, "launch discovery");
+    isolation_test(argv[0]);
     cleanup();
     await_count(HM_EV_WINDOW_DESTROYED, 4, "termination");
     hm_shutdown();
