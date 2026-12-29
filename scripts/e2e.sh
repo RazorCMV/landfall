@@ -14,7 +14,7 @@ if [ -z "$HYPRMAC_BIN" ]; then
     blood build -o build/hyprmac || { echo "FAIL  build  blood build failed"; exit 1; }
     HYPRMAC_BIN=$root/build/hyprmac
 fi
-export HYPRMAC_BIN
+export HYPRMAC_BIN PYTHONDONTWRITEBYTECODE=1
 
 # Two runs at once would manage each other's windows.
 lock=${TMPDIR:-/tmp}/hyprmac-e2e.lock
