@@ -88,6 +88,7 @@ pub extern service Shim {
     fn window_app_name(wid: u32, mut buf: [u8]) -> u64 = "hm_window_app_name"
     fn set_frames(frames: [RawFrame]) = "hm_set_frames"
     fn focus_window(wid: u32) = "hm_focus_window"
+    fn raise_window(wid: u32) = "hm_raise_window"
     fn close_window(wid: u32) = "hm_close_window"
     fn minimize_window(wid: u32, on: i32) = "hm_minimize_window"
     fn monitors(mut out: [RawMonitor]) -> u64 = "hm_monitors"
