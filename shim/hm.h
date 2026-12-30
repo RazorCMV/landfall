@@ -1,4 +1,4 @@
-// hm.h: hyprmac platform shim. The only boundary between Blood and macOS.
+// hm.h: landfall platform shim. The only boundary between Blood and macOS.
 //
 // Rules for every function here:
 // - Called only from the Blood main thread. None of them may block on another app
@@ -142,7 +142,7 @@ void hm_exec(const uint8_t *cmd, size_t len); // /bin/sh -c, detached, never blo
 int32_t hm_ipc_listen(const uint8_t *path, size_t len); // unix stream socket. 0 ok
 uint64_t hm_ipc_read(uint32_t client, uint8_t *buf, size_t cap);
 void hm_ipc_reply(uint32_t client, const uint8_t *buf, size_t len); // write, then close the client
-// Client side for `hyprmac dispatch ...`: connect, send, read reply. Returns bytes read, or -1.
+// Client side for `landfall dispatch ...`: connect, send, read reply. Returns bytes read, or -1.
 int64_t hm_ipc_request(const uint8_t *path, size_t path_len, const uint8_t *req, size_t req_len, uint8_t *out, size_t cap);
 
 #endif

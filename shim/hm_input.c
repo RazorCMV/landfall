@@ -361,7 +361,7 @@ static void stop_input_loop(void *unused) {
 }
 
 static void *run_input(void *context) {
-    pthread_setname_np("hyprmac.input");
+    pthread_setname_np("landfall.input");
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     input_loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
     CFRunLoopAddSource(input_loop, stop_source, kCFRunLoopDefaultMode);

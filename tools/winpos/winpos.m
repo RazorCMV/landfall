@@ -1,4 +1,4 @@
-// winpos: what the window server says, independent of hyprmac.
+// winpos: what the window server says, independent of landfall.
 //
 // Usage: winpos OWNER [--pid PID[,PID]]
 //          Every window of that app, on any layer, as a JSON array, front to back.

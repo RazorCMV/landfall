@@ -1,5 +1,5 @@
 Package {
-    name: "hyprmac"
+    name: "landfall"
     entry: "hm.main"
     ffi: Ffi {
         symbols: ["hm_*"]

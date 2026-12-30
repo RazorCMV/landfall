@@ -84,9 +84,9 @@ test "bad names and values leave the config alone" {
     expect_error("exec-once", "open .", "exec-once: use dispatch exec to run a command.")
     expect_error("bind", "SUPER,T", "bind: bind needs modifiers, a key and a dispatcher.")
     expect_error("bind", "SUPER,T,dance", "bind: unknown dispatcher 'dance'.")
-    expect_error("bind", "SUPER,XF86AudioPlay,killactive", "bind: hyprmac does not support this key.")
-    expect_error("bindm", "SUPER,mouse:274,movewindow", "bindm: hyprmac does not support this key.")
-    expect_error("windowrule", "float, xwayland:1", "windowrule: hyprmac cannot check this window match.")
+    expect_error("bind", "SUPER,XF86AudioPlay,killactive", "bind: landfall does not support this key.")
+    expect_error("bindm", "SUPER,mouse:274,movewindow", "bindm: landfall does not support this key.")
+    expect_error("windowrule", "float, xwayland:1", "windowrule: landfall cannot check this window match.")
     expect_error("bezier", "b,1", "bezier: bezier needs a name and four numbers.")
 }
 

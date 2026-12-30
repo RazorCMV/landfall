@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Measures how hyprmac moves real, heavy apps, with live_resize on and off.
+"""Measures how landfall moves real, heavy apps, with live_resize on and off.
 
 Usage: scripts/realapps.py [group...]    Without names it runs all. Groups: see GROUPS.
-       HYPRMAC_BIN=<file>       Tests that binary. The default is build/hyprmac.
+       LANDFALL_BIN=<file>       Tests that binary. The default is build/landfall.
        REALAPPS_OUT=<dir>       Keeps the raw samples and the numbers of each group.
        REALAPPS_ROUNDS=<n>      Repeats both modes n times. One round takes about 40 seconds per group.
        REALAPPS_ONLY=<name,...> Runs only those scenarios. Example: open,close
@@ -10,6 +10,7 @@ Usage: scripts/realapps.py [group...]    Without names it runs all. Groups: see 
 
 Every app is a separate instance started here and managed by pid. Instances the user runs
 are never managed, moved or closed. Bounds come from the window server (tools/winpos).
+A group whose apps are not installed in /Applications is skipped.
 """
 
 import json
@@ -25,13 +26,13 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-AERO_OFF = ROOT / "scripts/aero-off"
+LIVE_TEST = ROOT / "scripts/live-test"
 WINPOS = str(ROOT / "build/tools/winpos")
 # Not hmtestwin: the e2e suite manages every process of that name.
 TESTWIN = str(ROOT / "build/tools/realapps-win")
 AX = str(ROOT / "build/tools/realapps-ax")
 INPUT = str(ROOT / "build/tools/hminput")
-HYPRMAC = os.environ.get("HYPRMAC_BIN", str(ROOT / "build/hyprmac"))
+LANDFALL = os.environ.get("LANDFALL_BIN", str(ROOT / "build/landfall"))
 OUT = os.environ.get("REALAPPS_OUT")
 ROUNDS = int(os.environ.get("REALAPPS_ROUNDS", "1"))
 ONLY = os.environ.get("REALAPPS_ONLY", "swap,togglesplit,setlayout,workspace,burst,nudge,dialogs,static,focus,open,close").split(",")
@@ -108,17 +109,10 @@ def alive(pid):
 
 
 def others():
-    """Live tests of other agents. They share the screen, focus and CPU with this run."""
-    folder = Path(os.environ.get("TMPDIR", "/tmp")) / "hyprmac-aero-off"
+    """Other live tests. They share the screen, focus and CPU with this run."""
+    folder = Path(os.environ.get("TMPDIR", "/tmp")) / "landfall-live-test"
     pids = [int(f.suffix[1:]) for f in folder.glob("pid.*")]
     return [p for p in pids if p != os.getppid() and alive(p)]
-
-
-def shaken():
-    """Something else moved windows during this run: another live test, or AeroSpace, which
-    answers its command line only while it is tiling."""
-    aero = shutil.which("aerospace", path="/opt/homebrew/bin:/usr/local/bin")
-    return bool(others()) or bool(aero) and subprocess.run([aero, "list-workspaces", "--focused"], capture_output=True).returncode == 0
 
 
 def cpu_seconds(pids):
@@ -226,9 +220,9 @@ class Group:
     def start_daemon(self):
         conf = self.work / "test.conf"
         conf.write_text(CONFIG)
-        env = dict(os.environ, HYPRMAC_SOCKET=str(self.sock), HYPRMAC_CONFIG=str(conf),
-                   HYPRMAC_ONLY=",".join(f"pid:{p}" for p in self.pids.values()))
-        self.daemon = subprocess.Popen([HYPRMAC], env=env, stdout=open(self.work / "daemon.log", "w"), stderr=subprocess.STDOUT)
+        env = dict(os.environ, LANDFALL_SOCKET=str(self.sock), LANDFALL_CONFIG=str(conf),
+                   LANDFALL_ONLY=",".join(f"pid:{p}" for p in self.pids.values()))
+        self.daemon = subprocess.Popen([LANDFALL], env=env, stdout=open(self.work / "daemon.log", "w"), stderr=subprocess.STDOUT)
         for _ in range(250):
             try:
                 self.ask("version")
@@ -308,7 +302,7 @@ class Group:
             folder = Path(OUT)
             folder.mkdir(parents=True, exist_ok=True)
             shutil.copy(file, folder / f"{self.name}-{self.mode}-{scenario}-{t0}.txt")
-        if shaken():
+        if others():
             self.disturbed += 1
             return after
         tracks = {}
@@ -380,7 +374,7 @@ class Group:
         }
 
     def check(self, scenario, clients, real):
-        """The windows are where hyprmac says and do not cover each other."""
+        """The windows are where landfall says and do not cover each other."""
         shown = {w: c for w, c in clients.items() if c["workspace"]["id"] == json.loads(self.ask("-j activeworkspace"))["id"]}
         for w, c in shown.items():
             if w not in real:
@@ -405,7 +399,7 @@ class Group:
         want = self.active()
         pid, wid = self.key_window()
         if want and wid != want:
-            self.bug(scenario, f"hyprmac says {want} is focused, the keyboard is in {wid} of pid {pid}", "FOCUS")
+            self.bug(scenario, f"landfall says {want} is focused, the keyboard is in {wid} of pid {pid}", "FOCUS")
 
     # ---- scenarios ----
 
@@ -527,7 +521,7 @@ class Group:
                     self.do("movefocus r" if i % 2 == 0 else "movefocus l")
                 time.sleep(0.6)
                 if self.active() != wid:
-                    self.bug(way, f"hyprmac focus is on {self.active()}, not {wid} ({self.kind_of(c)})", "FOCUS")
+                    self.bug(way, f"landfall focus is on {self.active()}, not {wid} ({self.kind_of(c)})", "FOCUS")
             watch.terminate()
             watch.wait()
             seen = [tuple(map(int, line.split())) for line in (self.work / "focus.txt").read_text().splitlines()]
@@ -576,7 +570,7 @@ class Group:
             moved = [(w, before[w]["rect"], after[w]["rect"]) for w in before if w in after and far(before[w]["rect"], after[w]["rect"]) > TOL]
             if "tab" not in what and any(state == "tiled" for _, state in seen):
                 self.bug(what, f"{kind}: it became a tile at {seen}")
-            noise = " (disturbed, ignore this)" if shaken() else ""
+            noise = " (disturbed, ignore this)" if others() else ""
             print(f"  {what} in {kind}: new windows {seen}, gone {gone}, moved {moved}, focus {active} -> {self.active()}{noise}", flush=True)
             if not noise:
                 self.check(what, after, real)
@@ -587,7 +581,7 @@ class Group:
             else:
                 subprocess.run([AX, "cancel", str(self.pids[kind])])
             time.sleep(1.2)
-            if shaken():
+            if others():
                 self.disturbed += 1
                 continue
             back = self.clients()
@@ -671,7 +665,7 @@ def report(rows):
 
 
 def inside(name):
-    """One group, already running under aero-off."""
+    """One group, already running under live-test."""
     while others():
         time.sleep(1)
     # A socket path has a 104 byte limit, so the folder name stays short.
@@ -692,7 +686,7 @@ def inside(name):
             hits = {k[2]: v for k, v in g.bugs.items() if k[:2] == (kind, mode)}
             print(f"  {kind:8} live_resize={mode:5} in {', '.join(f'{n} ({len(v)})' for n, v in hits.items())}. First: {next(iter(hits.values()))[0]}")
         if g.disturbed:
-            print(f"  {g.disturbed} measurements left out: another live test or AeroSpace was active.")
+            print(f"  {g.disturbed} measurements left out: another live test was active.")
         shutil.rmtree(work, ignore_errors=True)
     return 0
 
@@ -710,8 +704,14 @@ def main():
     subprocess.run(["xcrun", "clang", "-O2", "-fobjc-arc", "-framework", "AppKit", ROOT / "tools/testwin/testwin.m", "-o", TESTWIN], check=True)
     status = 0
     for name in names:
+        missing = sorted({APPS[k] for k in GROUPS[name] if k in APPS and not Path(APPS[k]).exists()})
+        if missing:
+            print(f"SKIP  {name}: needs {', '.join(missing)}", flush=True)
+            # A group that was asked for by name and did not run is a failure.
+            status |= len(sys.argv) > 1
+            continue
         # One turn per group, so other live tests get the screen in between.
-        status |= subprocess.run([AERO_OFF, sys.executable, __file__, "--inside", name]).returncode
+        status |= subprocess.run([LIVE_TEST, sys.executable, __file__, "--inside", name]).returncode
     return status
 
 

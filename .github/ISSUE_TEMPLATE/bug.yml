@@ -1,0 +1,60 @@
+name: Bug report
+description: A window, key, border or command does the wrong thing.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: List the steps. A short screen recording helps with anything that moves.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: landfall version
+      description: Output of `landfall version`.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and chip
+      placeholder: macOS 15.5, M4
+    validations:
+      required: true
+  - type: textarea
+    id: displays
+    attributes:
+      label: Displays
+      description: Output of `landfall -j monitors`. It holds the sizes and refresh rates.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: App involved
+      description: Name and version. Write "every app" if it is not about one app.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Config lines involved
+      description: Only the lines that matter. Write "default" if you did not change the config.
+      render: ini
+    validations:
+      required: true
+  - type: textarea
+    id: clients
+    attributes:
+      label: Output of `landfall clients` while it is wrong
+      description: It shows window titles. Remove the private ones.
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Messages from landfall
+      description: What landfall printed in its terminal.
+      render: text

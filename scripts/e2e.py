@@ -1,7 +1,7 @@
 """The scenarios behind scripts/e2e.sh. Run that script, not this file.
 
 Positions come from the window server (tools/winpos) and focus from the test app itself.
-hyprmac's own answers are only compared against those. One failed case is one FAIL line.
+landfall's own answers are only compared against those. One failed case is one FAIL line.
 """
 
 import ctypes
@@ -21,10 +21,10 @@ ROOT = Path(__file__).resolve().parent.parent
 WINPOS = str(ROOT / "build/tools/winpos")
 INPUT = str(ROOT / "build/tools/hminput")
 TESTWIN = str(ROOT / "build/tools/hmtestwin")
-HYPRMAC = os.environ["HYPRMAC_BIN"]
+LANDFALL = os.environ["LANDFALL_BIN"]
 WORK = Path(sys.argv[1])
-# HYPRMAC_E2E_KEEP=<dir> keeps the raw motion samples for a closer look.
-KEEP = Path(os.environ["HYPRMAC_E2E_KEEP"]) if os.environ.get("HYPRMAC_E2E_KEEP") else None
+# LANDFALL_E2E_KEEP=<dir> keeps the raw motion samples for a closer look.
+KEEP = Path(os.environ["LANDFALL_E2E_KEEP"]) if os.environ.get("LANDFALL_E2E_KEEP") else None
 
 GAPS_IN, GAPS_OUT, BORDER = 6, 12, 2
 EDGE = GAPS_OUT + BORDER            # window edge to screen edge
@@ -172,8 +172,8 @@ def clicks():
 
 
 def others():
-    """Live tests of other agents. They share the cursor, focus and CPU with this run."""
-    folder = Path(os.environ.get("TMPDIR", "/tmp")) / "hyprmac-aero-off"
+    """Other live tests. They share the cursor, focus and CPU with this run."""
+    folder = Path(os.environ.get("TMPDIR", "/tmp")) / "landfall-live-test"
     out = []
     for f in folder.glob("pid.*"):
         pid = int(f.suffix[1:])
@@ -187,7 +187,10 @@ def others():
 
 
 def screen():
-    s = json.loads(subprocess.check_output([WINPOS, "--screens"]))[0]
+    every = json.loads(subprocess.check_output([WINPOS, "--screens"]))
+    if len(every) > 1:
+        print(f"NOTE  {len(every)} displays are connected. The suite looks at the main one and was only checked with one.", flush=True)
+    s = every[0]
     return s, (s["x"], s["y"], s["w"], s["h"]), (s["vx"], s["vy"], s["vw"], s["vh"])
 
 
@@ -312,11 +315,11 @@ class Session:
         conf = WORK / "test.conf"
         conf.write_text(CONFIG.format(gi=GAPS_IN, go=GAPS_OUT, b=BORDER, anim="true" if self.anim else "false",
                                       live="true" if self.live else "false", ds=self.anim_ms / 100, follow=self.follow) + self.extra)
-        self.sock = WORK / "hyprmac.sock"
+        self.sock = WORK / "landfall.sock"
         # Its own TMPDIR gives this daemon its own socket.
-        self.env = dict(os.environ, TMPDIR=str(WORK), HYPRMAC_CONFIG=str(conf), HYPRMAC_ONLY="hmtestwin")
+        self.env = dict(os.environ, TMPDIR=str(WORK), LANDFALL_CONFIG=str(conf), LANDFALL_ONLY="hmtestwin")
         self.err = WORK / "daemon.log"
-        self.daemon = spawn([HYPRMAC], env=self.env, stdout=open(self.err, "w"), stderr=subprocess.STDOUT)
+        self.daemon = spawn([LANDFALL], env=self.env, stdout=open(self.err, "w"), stderr=subprocess.STDOUT)
         end = time.time() + 5
         while time.time() < end and self.daemon.poll() is None:
             try:
@@ -809,7 +812,7 @@ def latency():
             cli = []
             for _ in range(20):
                 t = time.perf_counter()
-                subprocess.run([HYPRMAC, "version"], env=s.env, stdout=subprocess.DEVNULL, check=True)
+                subprocess.run([LANDFALL, "version"], env=s.env, stdout=subprocess.DEVNULL, check=True)
                 cli.append((time.perf_counter() - t) * 1000)
             number("ipc through the command line", f"median {statistics.median(cli):.1f} ms, worst {max(cli):.1f} ms")
             need(statistics.median(trips) <= MAX_IPC_MS, f"median {statistics.median(trips):.2f} ms")
@@ -997,7 +1000,7 @@ def extras():
             s.do("focuswindow", f"title:^({names[want]})$")
             need(s.active() == want == s.key(), f"active {s.active()}, keyboard in {s.key()}, expected {want}")
         with case("focuswindow: class: finds the app"):
-            s.do("focuswindow", "class:^(dev.hyprmac.testwin)$")
+            s.do("focuswindow", "class:^(dev.landfall.testwin)$")
             need(s.active() in s.wids(), f"active is {s.active()}")
         with case("focuscurrentorlast: goes back and forth"):
             one = s.active()
@@ -1131,8 +1134,8 @@ def event_count(stats):
 
 def second():
     with Session(1) as s:
-        with case("second hyprmac: exits with 1 and leaves the first one working") as c:
-            p = subprocess.run([HYPRMAC], env=s.env, capture_output=True, text=True, timeout=5)
+        with case("second landfall: exits with 1 and leaves the first one working") as c:
+            p = subprocess.run([LANDFALL], env=s.env, capture_output=True, text=True, timeout=5)
             need(p.returncode == 1, f"exit code {p.returncode}: {p.stderr.strip()[-200:]}")
             need(s.sock.exists(), "the socket is gone")
             need_tiled(s.do("workspace", "1"))
@@ -2052,7 +2055,7 @@ def drag_while(s, lead_ms, wanted):
 
 
 def readback():
-    """What hyprmac knows must match the real frames, although it does not read every write back."""
+    """What landfall knows must match the real frames, although it does not read every write back."""
     agree = lambda s: need_same({w: tuple(c["at"] + c["size"]) for w, c in s.clients().items()}, s.settle(), "clients")
     with Session(3, anim=True, live=False) as s:
         with case("readback: an animation causes no events of its own") as c:

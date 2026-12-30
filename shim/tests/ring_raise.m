@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
         }
         printf("%d drag steps, slowest %.1f ms\n", RAISES, worst);
 
-        // hyprmac writes ahead of the window. The report of the old place must not win.
+        // landfall writes ahead of the window. The report of the old place must not win.
         hm_border_frame_applied(window, x + 50, frame.origin.y, frame.size.width, frame.size.height);
         kill(child, SIGUSR2);
         x += 7;
@@ -183,12 +183,12 @@ int main(int argc, char **argv) {
         require(hm_test_panel(window).frame.origin.x == x - 7 + 50 - 2, "a write leads the reports");
         require(wait_for_x(x - 2), "the ring ends where the window is");
 
-        // Without the report, a raise that hyprmac asked for still brings the ring along.
+        // Without the report, a raise that landfall asked for still brings the ring along.
         hm_test_ignore_reports = true;
         kill(child, SIGUSR1);
         require(wait_for_ring(false, 1), "a raise covers the ring");
         hm_border_raised(window);
-        require(wait_for_ring(true, 1), "ring returns after a raise by hyprmac");
+        require(wait_for_ring(true, 1), "ring returns after a raise by landfall");
         require(!hm_test_stack, "no stack scan during the animation");
         hm_test_ignore_reports = false;
         hm_border_animating(false);

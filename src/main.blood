@@ -1,12 +1,14 @@
-/// The hyprmac event loop: the imperative shell around the pure core.
+/// The landfall event loop: the imperative shell around the pure core.
 /// It reads platform events, asks `hm.wm` what to do, lets `hm.anim` pace the motion,
 /// and hands frames to the shim. No window-management decisions live here.
+/// `hm` in Blood and `hm_` in C are the project's internal prefix. It is older than the name
+/// landfall and stays.
 namespace hm
 
 /// Changes are collected for this long before the layout is written.
 priv const SESSION_DELAY_NS: u64 = 2_000_000_000
 
-priv const VERSION: str = "hyprmac 0.3.0"
+priv const VERSION: str = "landfall 0.3.0"
 priv const IPC_CAP: u64 = 1_048_576
 /// macOS limits a unix socket path to 104 bytes including the terminator.
 priv const SOCKET_PATH_MAX: u64 = 100
@@ -34,7 +36,7 @@ priv struct Shell {
     /// The border style changed: every ring is restyled on the next sync.
     ring_dirty: bool = false
     running: bool = true
-    /// `HYPRMAC_ONLY`: when set, only windows of these apps are managed.
+    /// `LANDFALL_ONLY`: when set, only windows of these apps are managed.
     only: str = ""
     ignored: Set<u32> = []
     stats: hm.perf.Stats
@@ -51,8 +53,8 @@ priv struct Shell {
     adj_wid: u32 = 0
     adj_rect: Rect = Rect {}
     adj_ns: u64 = 0
-    /// `HYPRMAC_DRY=1`: watch and decide, but never touch a window, the keyboard or the mouse.
-    /// For checking what hyprmac would manage on a desktop before letting it.
+    /// `LANDFALL_DRY=1`: watch and decide, but never touch a window, the keyboard or the mouse.
+    /// For checking what landfall would manage on a desktop before letting it.
     dry: bool = false
     held: hm.platform.RawEvent = hm.platform.RawEvent {}
     /// Where the layout is remembered. Empty: it is not.
@@ -71,25 +73,31 @@ priv fn frame_period_ns(monitors: Vec<Monitor>) -> u64 {
     (1_000_000_000.0 / hz).to_u64()
 }
 
-priv fn home() -> str needs { std.sys.Env } {
-    std.os.env("HOME") ?? ""
-}
-
 priv fn sock_path() -> str needs { std.sys.Env } {
-    let custom = std.os.env("HYPRMAC_SOCKET") ?? ""
+    let custom = std.os.env("LANDFALL_SOCKET") ?? ""
     if !custom.is_empty() { return custom }
     let dir = std.os.env("TMPDIR") ?? "/tmp/"
-    if dir.ends_with("/") { "${dir}hyprmac.sock" } else { "$dir/hyprmac.sock" }
+    if dir.ends_with("/") { "${dir}landfall.sock" } else { "$dir/landfall.sock" }
 }
 
-/// The file that remembers the layout. A test daemon must not touch the user's, so with
-/// `HYPRMAC_ONLY` or a dry run there is none unless `HYPRMAC_SESSION` names it.
-priv fn session_path(only: str, dry: bool) -> str needs { std.sys.Env } {
-    let custom = std.os.env("HYPRMAC_SESSION") ?? ""
-    if !custom.is_empty() { return custom }
-    if !only.is_empty() || dry { return "" }
-    let base = std.os.env("XDG_STATE_HOME") ?? "${home()}/.local/state"
-    "$base/hyprmac/session.json"
+/// Copies the file that hyprmac left behind when landfall has none yet. The old one stays.
+/// False when the copy failed.
+priv fn bring_over(file: hm.config.FilePath) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if file.old.is_empty() { return true }
+    try {
+        if !hm.config.copies_old(file, hm.config.Found { path: std.sys.Fs.exists(file.path)?, old: std.sys.Fs.exists(file.old)? }) { return true }
+        std.sys.Fs.make_dir_all(std.path.parent(file.path) ?? ".")?
+        // `write` replaces the file in one step, because half a file would count as the user's
+        // own on the next start. It also keeps a new file private to the user.
+        std.sys.Fs.write(file.path, std.sys.Fs.read(file.old)?)?
+        std.sys.Stdio.eprintln("landfall: copied ${file.old} to ${file.path}")
+        true
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("landfall: cannot copy ${file.old} to ${file.path}.")
+            false
+        }
+    }
 }
 
 /// Puts the remembered layout into the fresh state. The first run has none.
@@ -100,12 +108,12 @@ priv fn load_session(mut sh: Shell, now: u64) needs { std.sys.Fs, std.sys.Stdio 
         std.sys.Fs.read_text(sh.session_path)?
     } catch {
         std.sys.IoError { .. } | std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("hyprmac: cannot read ${sh.session_path}. The layout starts fresh.")
+            std.sys.Stdio.eprintln("landfall: cannot read ${sh.session_path}. The layout starts fresh.")
             return
         }
     }
     if !sh.st.restore(text, now) {
-        std.sys.Stdio.eprintln("hyprmac: cannot use ${sh.session_path}. The layout starts fresh.")
+        std.sys.Stdio.eprintln("landfall: cannot use ${sh.session_path}. The layout starts fresh.")
     }
 }
 
@@ -121,7 +129,7 @@ priv fn save_session(mut sh: Shell) needs { std.sys.Fs, std.sys.Stdio } {
         sh.session_text = text
     } catch {
         std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("hyprmac: cannot write ${sh.session_path}. The layout will not be remembered.")
+            std.sys.Stdio.eprintln("landfall: cannot write ${sh.session_path}. The layout will not be remembered.")
             sh.session_path = ""
         }
     }
@@ -134,7 +142,7 @@ priv fn read_config(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio 
         if !std.sys.Fs.exists(path)? {
             std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
             std.sys.write_text(path, hm.config.default_text())?
-            std.sys.Stdio.eprintln("hyprmac: wrote a default config to $path")
+            std.sys.Stdio.eprintln("landfall: wrote a default config to $path")
         }
         .Some(std.sys.Fs.read_text(path)?)
     } catch {
@@ -145,7 +153,7 @@ priv fn read_config(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio 
 priv fn parse_config(text: str) -> hm.config.Config needs { std.sys.Stdio } {
     let parsed = hm.config.parse(text)
     for e in parsed.errors {
-        std.sys.Stdio.eprintln("hyprmac: config $e")
+        std.sys.Stdio.eprintln("landfall: config $e")
     }
     parsed.config
 }
@@ -156,14 +164,14 @@ priv fn apply_input(cfg: hm.config.Config) needs { hm.platform.Shim, std.sys.Std
     let id: u32 = 0
     for b in cfg.binds {
         if hm.platform.Shim.hotkey_register(id, b.mods, b.keycode) != 0 {
-            std.sys.Stdio.eprintln("hyprmac: cannot register the bind for key ${b.key}.")
+            std.sys.Stdio.eprintln("landfall: cannot register the bind for key ${b.key}.")
         }
         id += 1
     }
     let mouse_mods: u32 = if cfg.mouse_binds.len() > 0 { cfg.mouse_binds[0].mods } else { 0 }
     for m in cfg.mouse_binds {
         if m.mods != mouse_mods {
-            std.sys.Stdio.eprintln("hyprmac: every bindm must use the same modifiers. Only the first one is used.")
+            std.sys.Stdio.eprintln("landfall: every bindm must use the same modifiers. Only the first one is used.")
             break
         }
     }
@@ -235,7 +243,7 @@ priv fn end_run(mut sh: Shell) {
 /// Reads the config file again. An unreadable file keeps the current config and returns false.
 priv fn reload(mut sh: Shell, now: u64) -> bool needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     let .Some(text) = read_config(sh.conf_path) else {
-        std.sys.Stdio.eprintln("hyprmac: cannot read ${sh.conf_path}. The current config stays.")
+        std.sys.Stdio.eprintln("landfall: cannot read ${sh.conf_path}. The current config stays.")
         return false
     }
     let cfg = parse_config(text)
@@ -354,7 +362,7 @@ priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shi
     let reply: str = ""
     // hyprctl separates the replies of a batch with blank lines.
     for req in requests {
-        // A request that stopped hyprmac ends the batch: nothing may move windows after that.
+        // A request that stopped landfall ends the batch: nothing may move windows after that.
         if !sh.running { break }
         if !reply.is_empty() { reply.push("\n\n\n") }
         reply.push(answer(mut sh, req, now))
@@ -363,7 +371,7 @@ priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shi
     hm.platform.Shim.ipc_reply(client, reply)
 }
 
-/// With `HYPRMAC_ONLY` set, windows of other apps never reach the core. Returns true when
+/// With `LANDFALL_ONLY` set, windows of other apps never reach the core. Returns true when
 /// the event belongs to such a window and has been dealt with.
 priv fn skip_unmanaged(mut sh: Shell, raw: hm.platform.RawEvent, now: u64) -> bool needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
     if sh.only.is_empty() || raw.wid == 0 { return false }
@@ -411,31 +419,43 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
     let sock = sock_path()
     let probe: Vec<u8> = Vec.filled(64, 0)
     if hm.platform.Shim.ipc_request(sock, "version", mut probe) >= 0 {
-        std.sys.Stdio.eprintln("hyprmac is already running.")
+        std.sys.Stdio.eprintln("landfall is already running.")
         return 1
     }
     if sock.len() > SOCKET_PATH_MAX {
-        std.sys.Stdio.eprintln("hyprmac: the socket path is too long. Set HYPRMAC_SOCKET to a path under $SOCKET_PATH_MAX bytes.")
+        std.sys.Stdio.eprintln("landfall: the socket path is too long. Set LANDFALL_SOCKET to a path under $SOCKET_PATH_MAX bytes.")
         return 1
     }
     if hm.platform.Shim.ipc_listen(sock) != 0 {
-        std.sys.Stdio.eprintln("hyprmac is already running, or it cannot create $sock.")
+        std.sys.Stdio.eprintln("landfall is already running, or it cannot create $sock.")
         return 1
     }
     let started = hm.platform.Shim.init()
     if started == -1 {
-        std.sys.Stdio.eprintln("hyprmac needs Accessibility permission. Open System Settings, Privacy & Security, and allow the app that starts hyprmac. The list is named Accessibility, or Device Control and Data Access on macOS 27.")
+        std.sys.Stdio.eprintln("landfall needs Accessibility permission. Open System Settings, Privacy & Security, and allow the app that starts landfall. The list is named Accessibility, or Device Control and Data Access on macOS 27.")
         return 1
     }
     if started != 0 {
-        std.sys.Stdio.eprintln("hyprmac cannot start its window, input or border service.")
+        std.sys.Stdio.eprintln("landfall cannot start its window, input or border service.")
         return 1
     }
-    let conf_path = std.os.env("HYPRMAC_CONFIG") ?? "${home()}/.config/hyprmac/hyprmac.conf"
-    let text = if read_config(conf_path) is .Some(t) {
-        t
+    let only = std.os.env("LANDFALL_ONLY") ?? ""
+    let dry = (std.os.env("LANDFALL_DRY") ?? "") == "1"
+    let env = hm.config.Env {
+        home: std.os.env("HOME") ?? ""
+        state_home: std.os.env("XDG_STATE_HOME") ?? ""
+        config: std.os.env("LANDFALL_CONFIG") ?? ""
+        session: std.os.env("LANDFALL_SESSION") ?? ""
+        trial: !only.is_empty() || dry
+    }
+    let conf_file = hm.config.config_file(env)
+    let conf_path = conf_file.path.clone()
+    // After a failed copy no default is written, or the next start would not try again.
+    let found: Option<str> = if bring_over(conf_file) { read_config(conf_path) } else { .None }
+    let text = if found is .Some(t) {
+        t.clone()
     } else {
-        std.sys.Stdio.eprintln("hyprmac: cannot read $conf_path. Using the default config.")
+        std.sys.Stdio.eprintln("landfall: cannot read $conf_path. Using the default config.")
         hm.config.default_text()
     }
     let cfg = parse_config(text)
@@ -446,14 +466,16 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         eng: hm.anim.Engine.new(cfg.animations)
         cfg: cfg.clone()
         conf_path
-        only: std.os.env("HYPRMAC_ONLY") ?? ""
+        only
         stats: hm.perf.Stats.new()
-        dry: (std.os.env("HYPRMAC_DRY") ?? "") == "1"
+        dry
     }
-    sh.session_path = session_path(sh.only, sh.dry)
+    let session = hm.config.session_file(env)
+    let _copied = bring_over(session)
+    sh.session_path = session.path
     load_session(mut sh, hm.platform.Shim.now_ns())
     if sh.dry {
-        std.sys.Stdio.eprintln("hyprmac: dry run. Windows, keys and the mouse are left alone.")
+        std.sys.Stdio.eprintln("landfall: dry run. Windows, keys and the mouse are left alone.")
     } else {
         apply_input(cfg)
         for cmd in cfg.exec_once {
@@ -539,13 +561,13 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
     0
 }
 
-/// `hyprmac dispatch ...`, `hyprmac clients`...: one request to the running daemon.
+/// `landfall dispatch ...`, `landfall clients`...: one request to the running daemon.
 priv fn client(args: Vec<str>) -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Stdio } {
     let req = std.text.join(args, " ")
     let out: Vec<u8> = Vec.filled(IPC_CAP, 0)
     let n = hm.platform.Shim.ipc_request(sock_path(), req, mut out)
     if n < 0 {
-        std.sys.Stdio.eprintln("hyprmac is not running. Start it with: hyprmac")
+        std.sys.Stdio.eprintln("landfall is not running. Start it with: landfall")
         return 1
     }
     let text = std.text.from_utf8_slice(out[0..n.to_u64()]) ?? ""

@@ -2,7 +2,7 @@
 namespace hm.config
 
 pub fn default_text() -> str {
-    r#"# hyprmac config. The syntax is the same as hyprland.conf.
+    r#"# landfall config. The syntax is the same as hyprland.conf.
 
 # Option is the main modifier. Command is left for app shortcuts.
 $mainMod = ALT
@@ -24,7 +24,7 @@ decoration {
 
 animations {
     enabled = true
-    # hyprmac only. A window takes its new size at once and slides into place.
+    # landfall only. A window takes its new size at once and slides into place.
     # That stays smooth with every app. Set true to resize on every frame instead,
     # which looks like Hyprland but stutters with browsers and other heavy apps.
     live_resize = false

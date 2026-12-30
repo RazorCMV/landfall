@@ -1,6 +1,6 @@
 // Run from the repo root. Use the real input tap to verify global hotkeys.
-// clang -O2 -DHM_WINDOW_TEST -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,input,stubs}.c -o /tmp/hm-window-test
-// scripts/aero-off /tmp/hm-window-test
+// clang -O2 -DHM_WINDOW_TEST -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,input,stubs}.c -o build/hm-window-test
+// scripts/live-test build/hm-window-test
 #include "hm_internal.h"
 #include <ApplicationServices/ApplicationServices.h>
 #include <Carbon/Carbon.h>
@@ -93,7 +93,7 @@ static void require(int ok, const char *what) {
 }
 
 static void rename_window(void *window) {
-    send1(void, window, "setTitle:", CFStringRef, CFSTR("hyprmac updated"));
+    send1(void, window, "setTitle:", CFStringRef, CFSTR("landfall updated"));
 }
 
 static void parent_gone(void *unused) {
@@ -120,7 +120,7 @@ static id fixture_window(int i) {
     w = ((id (*)(id, SEL, CGRect, unsigned long, unsigned long, BOOL))objc_msgSend)(
         w, sel_registerName("initWithContentRect:styleMask:backing:defer:"),
         CGRectMake(60 + i * 170, 110, 160, 100), 15, 2, NO);
-    send1(void, w, "setTitle:", CFStringRef, CFSTR("hyprmac test"));
+    send1(void, w, "setTitle:", CFStringRef, CFSTR("landfall test"));
     send1(void, w, "orderFront:", id, nil);
     return w;
 }
@@ -658,8 +658,8 @@ int main(int argc, char **argv) {
     hm_window_info info;
     require(hm_window_info_get(ids[0], &info), "cache");
     uint8_t title[64];
-    require(hm_window_title(ids[0], title, sizeof title) == strlen("hyprmac test") &&
-            !memcmp(title, "hyprmac test", strlen("hyprmac test")), "title");
+    require(hm_window_title(ids[0], title, sizeof title) == strlen("landfall test") &&
+            !memcmp(title, "landfall test", strlen("landfall test")), "title");
     hm_frame f = {.wid = ids[0], .x = 100, .y = 150, .w = info.w + 40, .h = info.h + 30};
     hm_frame outside = f;
     outside.x = -100000;

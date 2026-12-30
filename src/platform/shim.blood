@@ -1,4 +1,4 @@
-/// Blood binding for shim/hm.h. Contract file: owned by the lead. Mirrors hm.h 1:1.
+/// Blood binding for shim/hm.h. Contract file: a change here needs every side changed with it. Mirrors hm.h 1:1.
 namespace hm.platform
 
 pub const EV_NONE: i32 = 0

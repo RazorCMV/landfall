@@ -13,7 +13,7 @@ void hm_post_coalesced(const hm_event *ev);
 // Cached on the AX queue. Negative means the window server supplied no radius.
 double hm_window_radius(uint32_t wid);
 
-// Thread-safe. The frame that an AX write by hyprmac produced.
+// Thread-safe. The frame that an AX write by landfall produced.
 void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h);
 // Thread-safe. A frame that the app or the user changed. AX delivers it late, so the
 // ring uses it only when the window server cannot report moves.

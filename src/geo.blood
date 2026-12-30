@@ -1,4 +1,4 @@
-/// Rect helpers shared by every module. Contract file: owned by the lead.
+/// Rect helpers shared by every module. Contract file: a change here needs every side changed with it.
 /// Do not add companions on `hm.Rect` elsewhere (a second `Rect.name` is a duplicate
 /// definition after merge). Need another helper: write a `priv fn` in your own namespace.
 namespace hm

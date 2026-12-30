@@ -1,4 +1,4 @@
-/// `section:key = value` lines. Keys that hyprmac cannot honour are ignored without an error.
+/// `section:key = value` lines. Keys that landfall cannot honour are ignored without an error.
 namespace hm.config
 
 priv fn setting(mut c: Config, path: str, value: str) fails { Bad } {

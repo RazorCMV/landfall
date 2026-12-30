@@ -1,22 +1,23 @@
 #!/bin/sh
-# Live end-to-end test of build/hyprmac on this Mac. It touches only windows of tools/testwin.
+# Live end-to-end test of build/landfall on this Mac. It touches only windows of tools/testwin.
 # Usage: scripts/e2e.sh [scenario...]     Without names it runs all, in six turns of about a
 # minute. Names: see scripts/e2e.py.
-# HYPRMAC_BIN=<file> tests that binary instead of building this checkout.
+# scripts/live-test says what to do about a tiling manager that is running.
+# LANDFALL_BIN=<file> tests that binary instead of building this checkout.
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 cd "$root" || exit 1
-aero_off=$root/scripts/aero-off
+live_test=$root/scripts/live-test
 
 tools/build.sh || exit 1
-if [ -z "$HYPRMAC_BIN" ]; then
+if [ -z "$LANDFALL_BIN" ]; then
     mkdir -p build
-    blood build -o build/hyprmac || { echo "FAIL  build  blood build failed"; exit 1; }
-    HYPRMAC_BIN=$root/build/hyprmac
+    blood build -o build/landfall || { echo "FAIL  build  blood build failed"; exit 1; }
+    LANDFALL_BIN=$root/build/landfall
 fi
-export HYPRMAC_BIN PYTHONDONTWRITEBYTECODE=1
+export LANDFALL_BIN PYTHONDONTWRITEBYTECODE=1
 
 # Two runs at once would manage each other's windows, so a second run waits for its turn.
-lock=${TMPDIR:-/tmp}/hyprmac-e2e.lock
+lock=${TMPDIR:-/tmp}/landfall-e2e.lock
 waited=0
 while ! mkdir "$lock" 2>/dev/null; do
     if ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null; then
@@ -35,7 +36,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/hme2e.XXXXXX") || exit 1
 
 cleanup() {
     trap - EXIT INT TERM HUP
-    # Stop the Python part, not aero-off: that one must live on to turn AeroSpace back on.
+    # Stop the Python part, not live-test: that one must live on to resume a paused tiling manager.
     if [ -n "$runner" ]; then
         kill "$(cat "$work/runner.pid" 2>/dev/null)" 2>/dev/null
         wait "$runner" 2>/dev/null
@@ -49,10 +50,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM HUP
 
-# One turn on the screen. aero-off waits until no other live test runs.
+# One turn on the screen. live-test waits until no other live test runs.
 turn() {
     echo "$@" >> "$work/planned"
-    "$aero_off" /usr/bin/env python3 "$root/scripts/${HYPRMAC_E2E:-e2e.py}" "$work" "$@" &
+    "$live_test" /usr/bin/env python3 "$root/scripts/${LANDFALL_E2E:-e2e.py}" "$work" "$@" &
     runner=$!
     wait "$runner"
     code=$?
@@ -60,10 +61,10 @@ turn() {
     [ "$code" = 0 ] || status=$code
 }
 status=0
-if [ $# -gt 0 ] || [ -n "$HYPRMAC_E2E" ]; then
+if [ $# -gt 0 ] || [ -n "$LANDFALL_E2E" ]; then
     turn "$@"
 else
-    # Several turns of less than a minute, so other agents get the screen in between.
+    # Several turns of less than a minute, so other live tests get the screen in between.
     turn tiling focus movement workspaces floating layouts closing leaving requests extras borders second stubborn
     turn nativedrag mousebinds readback
     turn hotkeys races
@@ -71,5 +72,5 @@ else
     turn scrollmotion slides
     turn latency smoothness moveonly slowapp idle
 fi
-[ -n "$HYPRMAC_E2E" ] || /usr/bin/env python3 "$root/scripts/e2e.py" "$work" --summary
+[ -n "$LANDFALL_E2E" ] || /usr/bin/env python3 "$root/scripts/e2e.py" "$work" --summary
 exit $status

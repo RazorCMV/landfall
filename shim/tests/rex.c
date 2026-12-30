@@ -1,11 +1,15 @@
-// Read-only discovery check. Pass the PID of Rex with its main window and overlay open.
-// clang -Ishim shim/tests/rex.c shim/hm_{core,stubs}.c -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc -o /tmp/hm-rex
+// Read-only discovery check for an app that has a special case in hm_window.c. It needs Rex
+// (com.superlogical.rex) with its main window and overlay open.
+// clang -Ishim shim/tests/rex.c shim/hm_{core,stubs}.c -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc -o build/rex
 #include "../hm_window.c"
 #include <assert.h>
 #include <stdio.h>
 
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2) {
+        fprintf(stderr, "Usage: rex PID. Rex must be running with its main window and overlay open.\n");
+        return 2;
+    }
     App a = {.pid = atoi(argv[1]), .bundle = CFSTR("com.superlogical.rex")};
     a.ax = AXUIElementCreateApplication(a.pid);
     const void *attrs[] = {kAXPositionAttribute, kAXSizeAttribute, kAXMinimizedAttribute, CFSTR("AXFullScreen")};

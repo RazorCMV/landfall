@@ -1,6 +1,6 @@
 """Repeats swaps beside a slow app and counts how often the split ratio breaks.
 
-Run it through scripts/e2e.sh: HYPRMAC_E2E=e2e_ratio.py scripts/e2e.sh [ROUNDS]
+Run it through scripts/e2e.sh: LANDFALL_E2E=e2e_ratio.py scripts/e2e.sh [ROUNDS]
 """
 
 import sys

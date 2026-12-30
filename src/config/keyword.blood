@@ -32,7 +32,7 @@ priv fn opt_apply(mut c: Config, name: str, value: str) fails { Bad } {
         let before = c.binds.len() + c.mouse_binds.len()
         bind(mut c, flags, value)?
         if c.binds.len() + c.mouse_binds.len() == before {
-            fail Bad { why: "hyprmac does not support this key" }
+            fail Bad { why: "landfall does not support this key" }
         }
         return
     }
@@ -42,7 +42,7 @@ priv fn opt_apply(mut c: Config, name: str, value: str) fails { Bad } {
         "windowrule" | "windowrulev2" => {
             let before = c.rules.len()
             window_rule(mut c, value)?
-            if c.rules.len() == before { fail Bad { why: "hyprmac cannot check this window match" } }
+            if c.rules.len() == before { fail Bad { why: "landfall cannot check this window match" } }
         }
         "workspace" => {
             let before = c.workspace_rules.len()

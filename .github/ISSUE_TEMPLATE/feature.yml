@@ -1,0 +1,21 @@
+name: Feature request
+description: Something Hyprland does that landfall does not, or something macOS needs.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What do you want to do?
+    validations:
+      required: true
+  - type: textarea
+    id: hyprland
+    attributes:
+      label: How does Hyprland do it?
+      description: Link the wiki page, or paste the config line or dispatcher. Write "it does not" if this is for macOS only.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: What do you do today instead?

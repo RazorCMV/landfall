@@ -1,4 +1,4 @@
-/// The text protocol behind `hyprmac dispatch ...` and `hyprmac clients`. Replies follow
+/// The text protocol behind `landfall dispatch ...` and `landfall clients`. Replies follow
 /// hyprctl, so scripts written for Hyprland keep working.
 namespace hm.ipc
 
@@ -149,7 +149,7 @@ pub fn format(req: Request, snap: hm.Snapshot, json: bool) -> str {
         .Monitors => monitors(snap, json)
         .ActiveWindow => active_window(snap, json)
         .ActiveWorkspace => active_workspace(snap, json)
-        .Version => if json { std.json.encode(Release { version: VERSION }) } else { "hyprmac $VERSION" }
+        .Version => if json { std.json.encode(Release { version: VERSION }) } else { "landfall $VERSION" }
         // The shell answers these from the config with `format_binds` and `format_option`.
         .Dispatch { .. } | .Reload | .Kill | .Keyword { .. } | .GetOption(_) | .Binds => "ok"
         .Unknown(text) => if text.is_empty() { "No command given." } else { "Unknown command: $text" }
@@ -158,8 +158,8 @@ pub fn format(req: Request, snap: hm.Snapshot, json: bool) -> str {
 
 pub fn usage() -> str {
     """
-    Usage: hyprmac                 Start the window manager.
-           hyprmac [-j] <command>  Talk to the running one.
+    Usage: landfall                 Start the window manager.
+           landfall [-j] <command>  Talk to the running one.
 
     Commands:
       dispatch <name> [args]  Run a dispatcher. Example: dispatch workspace 3
@@ -172,7 +172,7 @@ pub fn usage() -> str {
       getoption <name>        Show a config value. Example: getoption general:gaps_in
       keyword <name> <value>  Change a config value until the next reload.
       reload                  Read the config file again.
-      kill                    Stop hyprmac.
+      kill                    Stop landfall.
       version                 Show the version.
       stats                   Show latency and frame timing. `stats reset` clears it.
 

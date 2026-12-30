@@ -57,7 +57,7 @@ static void open_window(void) {
     NSWindow *w = [[NSWindow alloc] initWithContentRect:r styleMask:mask backing:NSBackingStoreBuffered defer:NO];
     w.releasedWhenClosed = NO;
     w.restorable = NO;
-    // The system open and close zoom would show up as motion that hyprmac did not cause.
+    // The system open and close zoom would show up as motion that landfall did not cause.
     w.animationBehavior = NSWindowAnimationBehaviorNone;
     w.tabbingMode = NSWindowTabbingModeDisallowed;
     w.minSize = min_size;

@@ -1115,7 +1115,7 @@ static App *track(id running) {
     a->attributes = CFArrayCreate(NULL, attrs, 4, &kCFTypeArrayCallBacks);
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                                         QOS_CLASS_USER_INTERACTIVE, 0);
-    a->queue = dispatch_queue_create("hyprmac.ax", attr);
+    a->queue = dispatch_queue_create("landfall.ax", attr);
     a->work = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_OR, 0, 0, a->queue);
     a->retry = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, a->queue);
     a->settle = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, a->queue);

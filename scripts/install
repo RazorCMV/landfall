@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds hyprmac and links it into ~/.local/bin. Safe to run again.
+# Builds landfall and links it into ~/.local/bin. Safe to run again.
 set -eu
 
 fail() { echo "install: $*" >&2; exit 1; }
@@ -8,9 +8,9 @@ command -v blood >/dev/null 2>&1 ||
     fail "blood is not on PATH. Get it at https://github.com/anomalyco/blood"
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-bin=$root/build/hyprmac
+bin=$root/build/landfall
 dir=$HOME/.local/bin
-link=$dir/hyprmac
+link=$dir/landfall
 
 # Check before the build so a refusal comes at once.
 if [ -e "$link" ] && [ ! -L "$link" ]; then
@@ -19,7 +19,7 @@ fi
 
 cd "$root"
 mkdir -p build
-out=$(blood build -o build/hyprmac 2>&1) || {
+out=$(blood build -o build/landfall 2>&1) || {
     printf '%s\n' "$out" >&2
     fail "blood build failed."
 }
@@ -32,5 +32,5 @@ echo "Built $bin"
 echo "Linked $link to it"
 case ":$PATH:" in
     *":$dir:"*) ;;
-    *) echo "Warning: $dir is not on PATH. Add it to run hyprmac by name." ;;
+    *) echo "Warning: $dir is not on PATH. Add it to run landfall by name." ;;
 esac

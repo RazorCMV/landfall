@@ -1,0 +1,49 @@
+/// Where the config and the remembered layout live, and which older file fills in for a
+/// missing one. The project was called hyprmac up to 0.3.0.
+namespace hm.config
+
+/// The parts of the environment that decide. Empty: not set.
+pub struct Env {
+    home: str = ""
+    /// `XDG_STATE_HOME`
+    state_home: str = ""
+    /// `LANDFALL_CONFIG` and `LANDFALL_SESSION`. A file that the user names is never filled
+    /// from an old one.
+    config: str = ""
+    session: str = ""
+    /// `LANDFALL_ONLY` is set, or this is a dry run.
+    trial: bool = false
+}
+
+@derive(Eq, Show)
+pub struct FilePath {
+    /// The file to use. Empty: none.
+    path: str = ""
+    /// The file that hyprmac used for the same thing. Empty: never copy one.
+    old: str = ""
+}
+
+/// Which of the two files of a `FilePath` exist.
+@derive(Copy)
+pub struct Found {
+    path: bool = false
+    old: bool = false
+}
+
+pub fn config_file(env: Env) -> FilePath {
+    if !env.config.is_empty() { return FilePath { path: env.config.clone() } }
+    FilePath { path: "${env.home}/.config/landfall/landfall.conf", old: "${env.home}/.config/hyprmac/hyprmac.conf" }
+}
+
+/// A trial must not touch the user's layout, so it has no file unless one is named.
+pub fn session_file(env: Env) -> FilePath {
+    if !env.session.is_empty() { return FilePath { path: env.session.clone() } }
+    if env.trial { return FilePath {} }
+    let base = if env.state_home.is_empty() { "${env.home}/.local/state" } else { env.state_home.clone() }
+    FilePath { path: "$base/landfall/session.json", old: "$base/hyprmac/session.json" }
+}
+
+/// Whether the old file is copied to the new place. A file that is already there always wins.
+pub fn copies_old(file: FilePath, found: Found) -> bool {
+    !file.path.is_empty() && !file.old.is_empty() && !found.path && found.old
+}
