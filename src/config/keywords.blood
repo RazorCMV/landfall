@@ -157,6 +157,19 @@ priv fn window_rule(mut c: Config, value: str) fails { Bad } {
     c.rules.push(rule)
 }
 
+/// Whether a part can be an action. The rest of a regex cut at its comma, such as `3}$`, can't.
+priv fn names_action(part: str) -> bool {
+    let all = words(part)
+    if all.len() == 0 { return false }
+    let name = std.text.ascii_lower_str(all[0])
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = c >= 'a' && c <= 'z'
+        if !letter && (i == 0 || !(c >= '0' && c <= '9' || c == '_' || c == '-' || c == ':')) { return false }
+    }
+    true
+}
+
 priv fn match_rule(mut c: Config, value: str) fails { Bad } {
     let actions: Vec<str> = []
     let class: str = ""
@@ -168,14 +181,24 @@ priv fn match_rule(mut c: Config, value: str) fails { Bad } {
             title = part[12..].trim()
         } else if part.starts_with("match:") {
             return
-        } else if part.ends_with(" on") {
-            actions.push(part[0..part.len() - 3].trim())
         } else if !part.is_empty() {
-            actions.push(part.clone())
+            if !names_action(part) { fail Bad { why: "unknown windowrule action '${part}'" } }
+            if part.ends_with(" on") {
+                actions.push(part[0..part.len() - 3].trim())
+            } else {
+                actions.push(part.clone())
+            }
         }
     }
     if actions.len() == 0 || (class.is_empty() && title.is_empty()) {
         fail Bad { why: "windowrule needs an action and a match" }
+    }
+    for pattern in [class.clone(), title.clone()] {
+        if !pattern.is_empty() {
+            let _ok = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch {
+                regex.Refused { .. } => { fail Bad { why: "bad regex '$pattern'" } }
+            }
+        }
     }
     for action in actions {
         c.rules.push(WindowRule { action: action.clone(), class: class.clone(), title: title.clone() })
