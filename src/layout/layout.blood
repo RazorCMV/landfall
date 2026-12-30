@@ -6,6 +6,7 @@ namespace hm.layout
 
 /// The tiling state of one workspace: which windows are tiled and how they split the area.
 /// Only the state of the current kind holds windows.
+@derive(std.Json)
 pub struct Tree {
     priv is_master: bool = false
     priv is_strip: bool = false

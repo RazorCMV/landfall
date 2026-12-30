@@ -150,6 +150,8 @@ exec-once = open -a TextEdit
 
 Apply changes with `hyprmac reload`.
 
+hyprmac remembers which workspace, tile and size every window has, and puts them back after a restart. For a minute after the start, an app that was relaunched gets its old place too. The file is `~/.local/state/hyprmac/session.json`. It holds app names but no window titles. To start fresh, stop hyprmac and delete it.
+
 `HYPRMAC_CONFIG` sets another config path. `HYPRMAC_SOCKET` sets another socket path for both the daemon and the commands. Keep it short, because macOS limits it to about 100 bytes.
 
 ## Command line

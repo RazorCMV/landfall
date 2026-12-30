@@ -1,0 +1,248 @@
+/// Remembering the layout across a restart: `save` turns the state into text, and `restore`
+/// makes windows go back to their places as they are reported.
+namespace hm.wm
+
+/// Another number means another format, and the text is ignored.
+const SESSION_VERSION: u32 = 1
+
+/// After a login, apps come up one by one. For this long a window with a new id may take the
+/// place of an old one of the same app.
+const RELAUNCH_NS: u64 = 60_000_000_000
+
+/// The windows that exist arrive at once. After this, a change by the user outranks the saved
+/// order of the tiles.
+const ARRIVAL_NS: u64 = 5_000_000_000
+
+/// A saved window that did not show up in this many runs is forgotten.
+const MAX_MISSED: u32 = 3
+
+@derive(std.Json)
+priv struct SavedWin {
+    wid: u32
+    pid: i32
+    app_id: str
+    /// Titles can hold names and messages, so only a hash goes to the file.
+    title: u64
+    ws: u32
+    floating: bool
+    pseudo: bool
+    x: f64
+    y: f64
+    w: f64
+    h: f64
+    missed: u32
+}
+
+@derive(std.Json)
+priv struct SavedSpace {
+    id: u32
+    /// Name of a special workspace.
+    name: str
+    /// Key of its display, and whether it was on show there.
+    display: u64
+    shown: bool
+    order: Vec<u32>
+    fs: u32
+    fs_mode: u32
+    tree: hm.layout.Tree
+}
+
+@derive(std.Json)
+priv struct Session {
+    version: u32
+    /// `general:layout` when it was saved.
+    layout: str
+    spaces: Vec<SavedSpace>
+    wins: Vec<SavedWin>
+}
+
+/// What is left of a restored session.
+priv struct Memory {
+    spaces: Vec<SavedSpace> = []
+    /// Windows that have not shown up yet.
+    wins: Vec<SavedWin> = []
+    /// The saved layout setting differs from the config, which then decides.
+    relaid: bool = false
+    /// Tiles still go back to their saved order.
+    trees: bool = false
+    since: u64 = 0
+}
+
+priv fn title_hash(s: str) -> u64 {
+    let h: u64 = 7
+    for i in 0..s.len() { h = (h * 131 + s.byte(i).to_u64()) % 4_294_967_291 }
+    h
+}
+
+/// The layout as text for `State.restore`.
+pub fn save(st: State) -> str {
+    let out = Session { version: SESSION_VERSION, layout: st.cfg.general.layout.clone(), spaces: [], wins: [] }
+    for s in st.spaces {
+        let m = st.mons[mon_index(st, s.monitor)]
+        out.spaces.push(SavedSpace {
+            id: s.id
+            name: s.name.clone()
+            display: if s.home != 0 { s.home } else { display_key(m.info) }
+            shown: if s.home != 0 { s.home_shown } else { m.ws == s.id }
+            order: s.order.clone()
+            fs: s.fs
+            fs_mode: s.fs_mode
+            tree: s.tree.clone()
+        })
+    }
+    for w in st.wins {
+        out.wins.push(SavedWin {
+            wid: w.wid
+            pid: w.pid
+            app_id: w.app_id.clone()
+            title: title_hash(w.title)
+            ws: w.ws
+            floating: w.floating
+            pseudo: w.pseudo
+            x: w.float_rect.x
+            y: w.float_rect.y
+            w: w.float_rect.w
+            h: w.float_rect.h
+            missed: 0
+        })
+    }
+    // An app that is hidden or not up yet must not lose its place.
+    for w in st.memory.wins {
+        if w.missed < MAX_MISSED { out.wins.push(w.clone()) }
+    }
+    std.json.encode(out)
+}
+
+/// Takes in what `save` gave. Call it before the first window arrives. False when the text is
+/// not usable, and nothing changes then.
+pub fn State.restore(mut st: State, text: str, now_ns: u64) -> bool {
+    let saved: Session = std.json.decode(text) catch {
+        std.json.Bad { .. } => return false
+    }
+    if saved.version != SESSION_VERSION { return false }
+    let mem = Memory { relaid: saved.layout != st.cfg.general.layout, trees: true, since: now_ns }
+    // Special workspaces get their ids by order of use, so those can differ now.
+    let ids: Vec<hm.layout.Renamed> = []
+    let mons: Vec<hm.Monitor> = []
+    for m in st.mons { mons.push(m.info) }
+    for s in saved.spaces {
+        let id: u32 = 0
+        if s.name.is_empty() {
+            if s.id == 0 || s.id > MAX_SPACES { continue }
+            ensure_spaces(mut st, s.id)
+            id = s.id
+        } else {
+            id = special_space(mut st, s.name)
+            if id == 0 { continue }
+        }
+        ids.push(hm.layout.Renamed { old: s.id, new: id })
+        let i = space_index(st, id)
+        let bound = bound_among(st.cfg, id, mons)
+        if display_index(mons, s.display) is .Some(m) {
+            if bound.is_none() { st.spaces[i].monitor = mons[m].id }
+            if s.shown && !is_special(id) && st.spaces[i].monitor == mons[m].id { st.mons[m].ws = id }
+        } else if !is_special(id) {
+            st.spaces[i].home = s.display
+            st.spaces[i].home_shown = s.shown
+        }
+        let place = s.clone()
+        place.id = id
+        mem.spaces.push(place)
+    }
+    // A display without a saved workspace on show keeps its own, if it still has it.
+    for i in 0..st.mons.len() {
+        if belongs(st, st.mons[i].ws, st.mons[i].info) { continue }
+        let taken: Vec<u32> = []
+        for m in st.mons { taken.push(m.ws) }
+        let ws = spare_space(st, st.mons[i].info.id, taken, [])
+        ensure_spaces(mut st, ws)
+        st.mons[i].ws = ws
+        let s = space_index(st, ws)
+        st.spaces[s].monitor = st.mons[i].info.id
+    }
+    for i in 0..st.spaces.len() {
+        let on = st.mons[mon_index(st, st.spaces[i].monitor)].ws
+        st.spaces[i].park_right = st.spaces[i].id > on
+    }
+    for w in saved.wins {
+        for id in ids {
+            if id.old != w.ws { continue }
+            let win = w.clone()
+            win.ws = id.new
+            win.missed = std.num.min(w.missed, MAX_MISSED) + 1
+            if !win.x.is_finite() || !win.y.is_finite() || !win.w.is_finite() || !win.h.is_finite() { break }
+            mem.wins.push(win)
+            break
+        }
+    }
+    st.memory = mem
+    true
+}
+
+/// Finds and removes the saved entry of a window that just arrived. A window that kept its id
+/// always matches. `ruled`: a window rule names its workspace, so a relaunched app follows that.
+priv fn recall(mut st: State, info: hm.WindowInfo, ruled: bool) -> Option<SavedWin> {
+    let best: Option<u64> = .None
+    let title = title_hash(info.title)
+    let relaunch = !ruled && st.now - st.memory.since < RELAUNCH_NS
+    for i in 0..st.memory.wins.len() {
+        let w = st.memory.wins[i].clone()
+        if w.app_id != info.app_id { continue }
+        if w.wid == info.wid && w.pid == info.pid {
+            best = .Some(i)
+            break
+        }
+        // The same process with another window id opened a new window.
+        if !relaunch || w.pid == info.pid { continue }
+        if best is .Some(b) && (st.memory.wins[b].title == title || w.title != title) { continue }
+        best = .Some(i)
+    }
+    let .Some(at) = best else { return .None }
+    let found = st.memory.wins[at].clone()
+    let _ = try st.memory.wins.remove(at)
+    .Some(found)
+}
+
+/// Puts the windows of a workspace that are here back in their saved tiles and order.
+priv fn recall_tiles(mut st: State, ws: u32) {
+    if !st.memory.trees { return }
+    let .Some(k) = st.memory.spaces.find_index({ s => s.id == ws }) else { return }
+    let saved = st.memory.spaces[k].clone()
+    let s = space_index(st, ws)
+    let keep: Vec<hm.layout.Renamed> = []
+    let all: Vec<hm.layout.Renamed> = []
+    for w in st.wins {
+        if w.ws != ws || w.old_wid == 0 || !present(w) { continue }
+        all.push(hm.layout.Renamed { old: w.old_wid, new: w.wid })
+        if !w.floating { keep.push(hm.layout.Renamed { old: w.old_wid, new: w.wid }) }
+    }
+    let .Some(tree) = saved.tree.pick(keep) else { return }
+    if st.memory.relaid { tree.set_kind(st.cfg.general.layout) }
+    let others: Vec<u32> = []
+    for wid in st.spaces[s].tree.windows() { if !tree.contains(wid) { others.push(wid) } }
+    st.spaces[s].tree = tree
+    let order: Vec<u32> = []
+    for old in saved.order {
+        for r in all { if r.old == old && !order.contains(r.new) { order.push(r.new) } }
+    }
+    for wid in st.spaces[s].order { if !order.contains(wid) { order.push(wid) } }
+    st.spaces[s].order = order
+    for wid in others { tile(mut st, wid, ws) }
+    for r in all {
+        if r.old == saved.fs && saved.fs != 0 {
+            st.spaces[s].fs = r.new
+            st.spaces[s].fs_mode = if saved.fs_mode == 0 { 0 } else { 1 }
+        }
+    }
+}
+
+/// The user rearranges windows: from now on the saved order would only undo that.
+priv fn forget_tiles(mut st: State, ev: hm.Event) {
+    if !st.memory.trees { return }
+    let age = st.now - st.memory.since
+    let theirs = ev is .Hotkey { .. } | .Dispatch(_) | .WindowMoved { .. } | .WindowResized { .. } | .MouseDown { .. }
+    if age > RELAUNCH_NS || (theirs && age > ARRIVAL_NS) {
+        st.memory.trees = false
+        st.memory.spaces.clear()
+    }
+}

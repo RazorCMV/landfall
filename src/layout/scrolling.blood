@@ -12,6 +12,7 @@ priv const WIDTH_MIN: f64 = 0.1
 /// place on the strip.
 pub const MIN_PEEK: f64 = 40.0
 
+@derive(std.Json)
 priv struct Column {
     /// `.None` follows `scrolling:column_width`.
     width: Option<f64> = .None
@@ -21,6 +22,7 @@ priv struct Column {
     last: u32 = 0
 }
 
+@derive(std.Json)
 priv struct Strip {
     cols: Vec<Column> = []
     /// The column of window `anchor` starts at `pos`, a fraction of the viewport. Changes to

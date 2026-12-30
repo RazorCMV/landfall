@@ -3,6 +3,9 @@
 /// and hands frames to the shim. No window-management decisions live here.
 namespace hm
 
+/// Changes are collected for this long before the layout is written.
+priv const SESSION_DELAY_NS: u64 = 2_000_000_000
+
 priv const VERSION: str = "hyprmac 0.2.0"
 priv const IPC_CAP: u64 = 1_048_576
 /// macOS limits a unix socket path to 104 bytes including the terminator.
@@ -52,6 +55,11 @@ priv struct Shell {
     /// For checking what hyprmac would manage on a desktop before letting it.
     dry: bool = false
     held: hm.platform.RawEvent = hm.platform.RawEvent {}
+    /// Where the layout is remembered. Empty: it is not.
+    session_path: str = ""
+    /// The text in that file, and when it is next compared with the layout. 0: nothing happened.
+    session_text: str = ""
+    session_due: u64 = 0
 }
 
 /// The refresh period of the fastest monitor, in nanoseconds.
@@ -72,6 +80,51 @@ priv fn sock_path() -> str needs { std.sys.Env } {
     if !custom.is_empty() { return custom }
     let dir = std.os.env("TMPDIR") ?? "/tmp/"
     if dir.ends_with("/") { "${dir}hyprmac.sock" } else { "$dir/hyprmac.sock" }
+}
+
+/// The file that remembers the layout. A test daemon must not touch the user's, so with
+/// `HYPRMAC_ONLY` or a dry run there is none unless `HYPRMAC_SESSION` names it.
+priv fn session_path(only: str, dry: bool) -> str needs { std.sys.Env } {
+    let custom = std.os.env("HYPRMAC_SESSION") ?? ""
+    if !custom.is_empty() { return custom }
+    if !only.is_empty() || dry { return "" }
+    let base = std.os.env("XDG_STATE_HOME") ?? "${home()}/.local/state"
+    "$base/hyprmac/session.json"
+}
+
+/// Puts the remembered layout into the fresh state. The first run has none.
+priv fn load_session(mut sh: Shell, now: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    if sh.session_path.is_empty() { return }
+    let text: str = try {
+        if !std.sys.Fs.exists(sh.session_path)? { return }
+        std.sys.Fs.read_text(sh.session_path)?
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("hyprmac: cannot read ${sh.session_path}. The layout starts fresh.")
+            return
+        }
+    }
+    if !sh.st.restore(text, now) {
+        std.sys.Stdio.eprintln("hyprmac: cannot use ${sh.session_path}. The layout starts fresh.")
+    }
+}
+
+/// Writes the layout when it changed. A crash loses at most the last moments.
+priv fn save_session(mut sh: Shell) needs { std.sys.Fs, std.sys.Stdio } {
+    sh.session_due = 0
+    if sh.session_path.is_empty() { return }
+    let text = hm.wm.save(sh.st)
+    if text == sh.session_text { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(sh.session_path) ?? ".")?
+        std.sys.Fs.write_atomic(sh.session_path, text)?
+        sh.session_text = text
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("hyprmac: cannot write ${sh.session_path}. The layout will not be remembered.")
+            sh.session_path = ""
+        }
+    }
 }
 
 /// Reads the user's config file. A first run writes the default config so there is a file
@@ -397,6 +450,8 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         stats: hm.perf.Stats.new()
         dry: (std.os.env("HYPRMAC_DRY") ?? "") == "1"
     }
+    sh.session_path = session_path(sh.only, sh.dry)
+    load_session(mut sh, hm.platform.Shim.now_ns())
     if sh.dry {
         std.sys.Stdio.eprintln("hyprmac: dry run. Windows, keys and the mouse are left alone.")
     } else {
@@ -407,7 +462,13 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
     }
     let raw = hm.platform.RawEvent {}
     while sh.running {
-        if hm.platform.Shim.next_event(mut raw, -1) == 0 { continue }
+        // The disk waits until nothing moves.
+        let wait: i32 = -1
+        if sh.session_due != 0 && !sh.clock_on {
+            let at = hm.platform.Shim.now_ns()
+            if at >= sh.session_due { save_session(mut sh) } else { wait = ((sh.session_due - at) / 1_000_000 + 1).to_i32() }
+        }
+        if hm.platform.Shim.next_event(mut raw, wait) == 0 { continue }
         let now = hm.platform.Shim.now_ns()
         let k = raw.kind
         if k == hm.platform.EV_FRAME {
@@ -459,6 +520,9 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         if sh.eng.needs_tick { pump(mut sh, now) }
         end_run(mut sh)
         sync_borders(mut sh)
+        if sh.session_due == 0 && k != hm.platform.EV_MOUSE_MOVED && !sh.session_path.is_empty() {
+            sh.session_due = now + SESSION_DELAY_NS
+        }
         let done = hm.platform.Shim.now_ns()
         sh.stats.event(done - now)
         if k == hm.platform.EV_HOTKEY || k == hm.platform.EV_IPC {
@@ -467,6 +531,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
             sh.stats.input(done - start)
         }
     }
+    save_session(mut sh)
     // Finish every animation in one step, so no window is left halfway or parked.
     pump(mut sh, hm.platform.Shim.now_ns() + EXIT_SETTLE_NS)
     hm.platform.Shim.border_clear()

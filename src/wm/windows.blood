@@ -12,6 +12,11 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
     let tileable = info.flags & hm.WIN_STANDARD != 0
         && info.flags & hm.WIN_RESIZABLE != 0
         && info.flags & hm.WIN_DIALOG == 0
+    let ruled = wish.ws != 0 || !wish.special.is_empty()
+    if recall(mut st, info, ruled) is .Some(was) {
+        returned(mut st, info, was, mut out)
+        return
+    }
     let floating = wish.floating ?? !tileable
     let under = mon_at(st, info.rect.center_x(), info.rect.center_y())
     let here = open_space(st, st.active_mon)
@@ -66,6 +71,37 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
     show_space(mut st, ws, mut out)
     relayout(mut st, ws, .Move, mut out)
     focus_window(mut st, w, false, mut out)
+}
+
+/// A window from before the restart takes its old place. Focus and the view stay as they are.
+priv fn returned(mut st: State, info: hm.WindowInfo, was: SavedWin, mut out: Vec<hm.Effect>) {
+    let ws = was.ws
+    let mon = st.mons[mon_of(st, ws)].info
+    let r = hm.Rect { x: was.x, y: was.y, w: was.w, h: was.h }
+    st.wins.push(Win {
+        wid: info.wid
+        pid: info.pid
+        app_id: info.app_id.clone()
+        app_name: info.app_name.clone()
+        title: info.title.clone()
+        ws
+        floating: was.floating
+        pseudo: was.pseudo
+        minimized: info.flags & hm.WIN_MINIMIZED != 0
+        hidden: info.flags & hm.WIN_HIDDEN != 0
+        native_fs: info.flags & hm.WIN_FULLSCREEN != 0
+        float_rect: if mon.frame.contains(r.center_x(), r.center_y()) { r } else { r.centered_in(mon.usable) }
+        target: info.rect
+        old_wid: was.wid
+    })
+    let w = st.wins.len() - 1
+    if !present(st.wins[w]) { return }
+    attach(mut st, w, false)
+    recall_tiles(mut st, ws)
+    relayout(mut st, ws, .Move, mut out)
+    surface(mut st, ws, mut out)
+    // Its focus report may have come before the window itself.
+    if st.os_focus == info.wid && st.focused != info.wid { os_focused(mut st, info.wid, mut out) }
 }
 
 priv fn destroyed(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {

@@ -3,6 +3,7 @@ namespace hm.wm
 
 pub fn step(mut st: State, ev: hm.Event, now_ns: u64) -> Vec<hm.Effect> {
     st.now = now_ns
+    forget_tiles(mut st, ev)
     let out: Vec<hm.Effect> = []
     match ev {
         .MouseMoved { x, y } => mouse_moved(mut st, x, y, mut out)

@@ -14,7 +14,7 @@ priv const RATIO_MAX: f64 = 1.9
 /// Smallest side that a cut leaves to each half, as long as the box has room for two.
 priv const MIN_CELL: f64 = 60.0
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 priv enum Split {
     SideBySide
     Stacked
@@ -25,7 +25,7 @@ priv enum Split {
     AutoFlipped
 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct Node {
     parent: u64 = NIL
     /// Left or top child. `NIL` in a leaf.

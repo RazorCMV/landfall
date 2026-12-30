@@ -6,7 +6,7 @@ priv const MFACT_MIN: f64 = 0.05
 priv const MFACT_MAX: f64 = 0.95
 
 /// Where the masters sit. Listed in `orientationnext` order.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 priv enum Side {
     Left
     Top
@@ -15,7 +15,7 @@ priv enum Side {
     Center
 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 priv struct Slot {
     wid: u32
     /// Weight of this position inside its section.
@@ -23,6 +23,7 @@ priv struct Slot {
 }
 
 /// `layoutmsg` arrives without the config, so changes are kept relative to it.
+@derive(std.Json)
 priv struct MasterState {
     slots: Vec<Slot> = []
     masters: u64 = 1

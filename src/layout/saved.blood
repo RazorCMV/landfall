@@ -1,0 +1,93 @@
+/// Bringing a tree back from a file.
+namespace hm.layout
+
+/// A window of a saved tree, and its id now.
+@derive(Copy)
+pub struct Renamed {
+    old: u32
+    new: u32
+}
+
+/// The tree with only the windows in `keep`, under their new ids. The others leave as if they
+/// were closed. `.None` when the data does not form a tree, as in a damaged file.
+pub fn Tree.pick(t: Tree, keep: Vec<Renamed>) -> Option<Tree> {
+    if !is_sound(t) { return .None }
+    let out = t.clone()
+    for wid in t.windows() {
+        if renamed(keep, wid) == 0 { out.remove(wid) }
+    }
+    for n in mut out.nodes { n.wid = renamed(keep, n.wid) }
+    for s in mut out.master.slots { s.wid = renamed(keep, s.wid) }
+    for c in mut out.strip.cols {
+        c.last = renamed(keep, c.last)
+        for s in mut c.wins { s.wid = renamed(keep, s.wid) }
+    }
+    out.strip.anchor = renamed(keep, out.strip.anchor)
+    .Some(out)
+}
+
+priv fn renamed(keep: Vec<Renamed>, wid: u32) -> u32 {
+    if wid == 0 { return 0 }
+    for k in keep { if k.old == wid { return k.new } }
+    0
+}
+
+priv fn is_sound(t: Tree) -> bool {
+    if t.is_master && t.is_strip { return false }
+    let used = if t.is_strip { t.nodes.is_empty() && t.master.slots.is_empty() } else if t.is_master { t.nodes.is_empty() && t.strip.cols.is_empty() } else { t.master.slots.is_empty() && t.strip.cols.is_empty() }
+    if !used || !nodes_sound(t.nodes) || !master_sound(t.master) || !strip_sound(t.strip) { return false }
+    let wids = t.windows()
+    for i in 0..wids.len() {
+        if wids[i] == 0 { return false }
+        for j in 0..i { if wids[i] == wids[j] { return false } }
+    }
+    true
+}
+
+priv fn within(v: f64, lo: f64, hi: f64) -> bool { v.is_finite() && v >= lo && v <= hi }
+
+/// Every node hangs below node 0 exactly once.
+priv fn nodes_sound(nodes: Vec<Node>) -> bool {
+    if nodes.is_empty() { return true }
+    if nodes[0].parent != NIL { return false }
+    let todo: Vec<u64> = [0]
+    let seen: u64 = 0
+    while !todo.is_empty() {
+        let i = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        seen += 1
+        if seen > nodes.len() { return false }
+        let n = nodes[i]
+        if !within(n.ratio, RATIO_MIN, RATIO_MAX) { return false }
+        if n.first == NIL {
+            if n.second != NIL { return false }
+            continue
+        }
+        if n.wid != 0 || n.first == n.second || n.first >= nodes.len() || n.second >= nodes.len() { return false }
+        if nodes[n.first].parent != i || nodes[n.second].parent != i { return false }
+        todo.push(n.first)
+        todo.push(n.second)
+    }
+    seen == nodes.len()
+}
+
+priv fn slots_sound(slots: Vec<Slot>) -> bool {
+    for s in slots { if !within(s.share, 0.001, 1000.0) { return false } }
+    true
+}
+
+priv fn master_sound(m: MasterState) -> bool {
+    if !within(m.mfact_delta, -1.0, 1.0) || m.turns > 1000 || m.masters > 1000 { return false }
+    if m.mfact is .Some(f) && !within(f, 0.0, 1.0) { return false }
+    if m.masters == 0 || (m.masters > m.slots.len() && m.masters != 1) { return false }
+    slots_sound(m.slots)
+}
+
+priv fn strip_sound(s: Strip) -> bool {
+    if !within(s.pos, -1000.0, 1000.0) { return false }
+    for c in s.cols {
+        if c.wins.is_empty() || !slots_sound(c.wins) { return false }
+        if c.width is .Some(w) && !within(w, 0.0, 1.0) { return false }
+    }
+    true
+}

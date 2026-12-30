@@ -1,0 +1,204 @@
+namespace hm.wm
+
+/// What a restart does: a new state from the text of the old one.
+priv fn reborn(old: State, cfg: hm.config.Config, mons: Vec<hm.Monitor>) -> State {
+    let st = State.new(cfg, mons)
+    assert st.restore(save(old), 0)
+    assert_sound(st)
+    st
+}
+
+/// The same process, seen again.
+priv fn back(mut st: State, wid: u32) -> Vec<hm.Effect> {
+    let out = open(mut st, wid)
+    assert_sound(st)
+    out
+}
+
+/// The app of window `was` was started again and opened window `now`.
+priv fn relaunched(was: u32, now: u32, title: str) -> hm.WindowInfo {
+    let info = win(now)
+    info.pid = 1000 + was.to_i32()
+    info.app_id = "com.test.App$was"
+    info.title = title.clone()
+    info
+}
+
+priv fn app(wid: u32, title: str) -> hm.WindowInfo {
+    let info = relaunched(wid, wid, title)
+    info.pid = wid.to_i32()
+    info
+}
+
+test "windows return to their workspaces, tiles and focus in any order" {
+    for kind in ["dwindle", "master", "scrolling"] {
+        let cfg = hm.config.Config { general: hm.config.General { layout: kind.clone() } }
+        let st = State.new(cfg, [screen(1, 0.0, true)])
+        for wid in 1u32..=4 { let _ = open(mut st, wid) }
+        let _ = run(mut st, .Workspace(.Id(3)))
+        for wid in 5u32..=6 { let _ = open(mut st, wid) }
+        let _ = run(mut st, .Workspace(.Id(1)))
+        let _ = run(mut st, .SwapWindow(.Left))
+        let _ = run(mut st, .ResizeActive { dx: 60.0, dy: 0.0 })
+        for arrival in [[1u32, 2, 3, 4, 5, 6], [6, 3, 1, 5, 4, 2]] {
+            let next = reborn(st, cfg, [screen(1, 0.0, true)])
+            for wid in arrival {
+                assert orders(back(mut next, wid)) == ""
+            }
+            assert next.focused == 0
+            for wid in 1u32..=6 {
+                assert ws_of(next, wid) == ws_of(st, wid)
+                assert view(next, wid).rect.near(view(st, wid).rect, 1.0) || rect(st, wid).is_none()
+                assert rect(next, wid).is_some() == rect(st, wid).is_some()
+            }
+            let top = active(st)
+            assert step(mut next, .WindowFocused(top), LATER).len() == 0 && active(next) == top
+            assert at(next, top) == at(st, top)
+        }
+    }
+}
+
+test "floating, fullscreen and special windows return as they were" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .Fullscreen(1))
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = step(mut st, .WindowCreated(dialog(3, 300.0, 200.0)), 0)
+    let _ = open(mut st, 4)
+    let _ = run(mut st, .MoveToSpecial { name: "term", silent: true })
+    let next = reborn(st, hm.config.Config {}, [screen(1, 0.0, true)])
+    for wid in [4u32, 2, 1] { let _ = back(mut next, wid) }
+    let _ = step(mut next, .WindowCreated(dialog(3, 0.0, 0.0)), 0)
+    assert snapshot(next).active_workspace == 2 && at(next, 3) == at(st, 3) && view(next, 3).floating
+    assert view(next, 2).fullscreen == view(st, 2).fullscreen && view(next, 4).special == "term" && rect(next, 4).is_none()
+    assert_sound(next)
+}
+
+test "each display shows its workspace again, also when it comes later" {
+    let st = docked()
+    let _ = run(mut st, .Workspace(.Id(5)))
+    let _ = open(mut st, 4)
+    let next = reborn(st, hm.config.Config {}, [laptop(), external(8)])
+    for wid in 1u32..=4 { let _ = back(mut next, wid) }
+    assert shown_on(next, 1) == 1 && shown_on(next, 8) == 5 && view(next, 2).monitor == 8
+    // Restarted while the external display is away.
+    let alone = reborn(st, hm.config.Config {}, [laptop()])
+    for wid in 1u32..=4 { let _ = back(mut alone, wid) }
+    assert rect(alone, 4).is_none() && ws_of(alone, 4) == 5
+    let _ = step(mut alone, .MonitorsChanged([laptop(), external(9)]), LATER)
+    assert shown_on(alone, 9) == 5 && rect(alone, 4).is_some() && rect(alone, 1).is_some()
+    assert_sound(alone)
+}
+
+test "a relaunched app takes the place of its old window" {
+    let st = one_screen()
+    let _ = step(mut st, .WindowCreated(app(1, "one")), 0)
+    let _ = run(mut st, .Workspace(.Id(4)))
+    let two = app(2, "mail")
+    two.app_id = "com.test.App1"
+    let _ = step(mut st, .WindowCreated(two), 0)
+    let _ = run(mut st, .Workspace(.Id(1)))
+    let next = reborn(st, hm.config.Config {}, [screen(1, 0.0, true)])
+    // The title tells two windows of one app apart.
+    let _ = step(mut next, .WindowCreated(relaunched(1, 71, "mail")), 10 * LATER)
+    let _ = step(mut next, .WindowCreated(relaunched(1, 72, "other")), 11 * LATER)
+    assert ws_of(next, 71) == 4 && ws_of(next, 72) == 1
+    // There is nothing left to take, and an hour later nobody expects it.
+    let _ = step(mut next, .WindowCreated(relaunched(1, 73, "mail")), 12 * LATER)
+    assert ws_of(next, 73) == 1
+    let late = reborn(st, hm.config.Config {}, [screen(1, 0.0, true)])
+    let _ = step(mut late, .WindowCreated(relaunched(1, 71, "mail")), 3600 * LATER)
+    assert ws_of(late, 71) == 1
+    assert_sound(next)
+}
+
+test "a new window of a running app is not taken for an old one" {
+    let st = one_screen()
+    let _ = run(mut st, .Workspace(.Id(4)))
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(1)))
+    let next = reborn(st, hm.config.Config {}, [screen(1, 0.0, true)])
+    let fresh = win(9)
+    fresh.pid = 1
+    let _ = step(mut next, .WindowCreated(fresh), LATER)
+    assert ws_of(next, 9) == 1
+    let _ = back(mut next, 1)
+    assert ws_of(next, 1) == 4
+}
+
+test "a window that is not back yet keeps its place for a few restarts" {
+    for runs in [2u64, 3] {
+        let st = one_screen()
+        let _ = run(mut st, .Workspace(.Id(4)))
+        let _ = open(mut st, 1)
+        let _ = run(mut st, .Workspace(.Id(1)))
+        for i in 0..runs { st = reborn(st, hm.config.Config {}, [screen(1, 0.0, true)]) }
+        let last = reborn(st, hm.config.Config {}, [screen(1, 0.0, true)])
+        let _ = back(mut last, 1)
+        assert ws_of(last, 1) == (if runs == 2 { 4 } else { 1 })
+    }
+}
+
+test "a new layout in the config wins over the saved one" {
+    let st = one_screen()
+    for wid in 1u32..=3 { let _ = open(mut st, wid) }
+    let cfg = hm.config.Config { general: hm.config.General { layout: "scrolling" } }
+    let next = reborn(st, cfg, [screen(1, 0.0, true)])
+    for wid in 1u32..=3 { let _ = back(mut next, wid) }
+    for w in snapshot(next).workspaces { assert w.layout == "scrolling" }
+}
+
+test "a change by the user is not undone by a late window" {
+    let st = one_screen()
+    for wid in 1u32..=3 { let _ = open(mut st, wid) }
+    let next = reborn(st, hm.config.Config {}, [screen(1, 0.0, true)])
+    let _ = back(mut next, 1)
+    let _ = back(mut next, 2)
+    let _ = step(mut next, .WindowFocused(1), 10 * LATER)
+    let _ = step(mut next, .Dispatch(.SwapWindow(.Right)), 10 * LATER)
+    let left = at(next, 2).x < at(next, 1).x
+    let _ = step(mut next, .WindowCreated(win(3)), 11 * LATER)
+    assert left == (at(next, 2).x < at(next, 1).x) && ws_of(next, 3) == 1
+    assert_sound(next)
+}
+
+test "a damaged file changes nothing and never traps" {
+    let st = one_screen()
+    for wid in 1u32..=5 { let _ = open(mut st, wid) }
+    let good = save(st)
+    for bad in ["", "{}", "[1]", "nonsense", good.replace("\"version\":1", "\"version\":2")] {
+        let next = one_screen()
+        assert !next.restore(bad, 0)
+        let _ = back(mut next, 1)
+    }
+    // Any number in it may be wrong.
+    let digits = ["0", "1", "7", "99", "4000000000"]
+    let i: u64 = 0
+    while i < good.len() {
+        let b = good.byte(i)
+        if b >= '0' && b <= '9' {
+            let end = i
+            while end < good.len() && good.byte(end) >= '0' && good.byte(end) <= '9' { end += 1 }
+            let text: str = good[0..i].clone()
+            text.push(digits[i % digits.len()])
+            text.push(good[end..])
+            let next = one_screen()
+            if next.restore(text, 0) {
+                for wid in 1u32..=5 { let _ = open(mut next, wid) }
+                assert_sound(next)
+            }
+            i = end
+        } else {
+            i += 1
+        }
+    }
+}
+
+test "titles are not in the saved text" {
+    let st = one_screen()
+    let info = win(1)
+    info.title = "a private chat"
+    let _ = step(mut st, .WindowCreated(info), 0)
+    assert !save(st).contains("private")
+}
