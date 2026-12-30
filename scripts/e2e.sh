@@ -5,9 +5,7 @@
 # HYPRMAC_BIN=<file> tests that binary instead of building this checkout.
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
 cd "$root" || exit 1
-# Shared with every other live test on this Mac, so parallel runs count each other.
-aero_off=scripts/aero-off
-[ -x "$aero_off" ] || aero_off=$root/scripts/aero-off
+aero_off=$root/scripts/aero-off
 
 tools/build.sh || exit 1
 if [ -z "$HYPRMAC_BIN" ]; then

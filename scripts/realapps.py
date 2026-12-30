@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-AERO_OFF = Path("scripts/aero-off")
+AERO_OFF = ROOT / "scripts/aero-off"
 WINPOS = str(ROOT / "build/tools/winpos")
 # Not hmtestwin: the e2e suite manages every process of that name.
 TESTWIN = str(ROOT / "build/tools/realapps-win")
@@ -708,11 +708,10 @@ def main():
     subprocess.run([ROOT / "tools/build.sh"], check=True)
     subprocess.run(["xcrun", "clang", "-O2", "-fobjc-arc", "-Wall", "-framework", "AppKit", ROOT / "scripts/realapps.m", "-o", AX], check=True)
     subprocess.run(["xcrun", "clang", "-O2", "-fobjc-arc", "-framework", "AppKit", ROOT / "tools/testwin/testwin.m", "-o", TESTWIN], check=True)
-    aero = AERO_OFF if AERO_OFF.exists() else ROOT / "scripts/aero-off"
     status = 0
     for name in names:
         # One turn per group, so other live tests get the screen in between.
-        status |= subprocess.run([aero, sys.executable, __file__, "--inside", name]).returncode
+        status |= subprocess.run([AERO_OFF, sys.executable, __file__, "--inside", name]).returncode
     return status
 
 
