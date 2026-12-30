@@ -1,8 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-30)
 
-- The project has a license: MIT.
+The first release under the name landfall.
+
+- Install, update and uninstall with one command. Nothing but macOS is needed.
+- `landfall service install` starts landfall at login and after a crash. `status`, `restart` and `uninstall` go with it.
+- Without Accessibility permission landfall now waits and starts once it is allowed. Before, it stopped with an error.
+- `landfall --version` shows the version without a running landfall.
+- `landfall --help` prints to standard output, so it can be piped.
+- An empty `LANDFALL_CONFIG` or `XDG_STATE_HOME` counts as not set.
+- The command is `landfall`, the config is `~/.config/landfall/landfall.conf`, and the environment variables start with `LANDFALL_`.
+- landfall has a license: MIT.
+- Releases are built and tested by a public workflow. Their files carry a build attestation.
 
 ## 0.3.0 (2026-12-30)
 

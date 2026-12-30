@@ -2,7 +2,8 @@
 /// hyprctl, so scripts written for Hyprland keep working.
 namespace hm.ipc
 
-priv const VERSION: str = "0.3.0"
+/// The answer to everything while landfall has no Accessibility permission.
+pub const WAITING: str = "landfall waits for Accessibility permission."
 
 @derive(Eq, Show)
 pub enum Request {
@@ -149,17 +150,26 @@ pub fn format(req: Request, snap: hm.Snapshot, json: bool) -> str {
         .Monitors => monitors(snap, json)
         .ActiveWindow => active_window(snap, json)
         .ActiveWorkspace => active_workspace(snap, json)
-        .Version => if json { std.json.encode(Release { version: VERSION }) } else { "landfall $VERSION" }
+        .Version => if json { std.json.encode(Release { version: hm.VERSION }) } else { version() }
         // The shell answers these from the config with `format_binds` and `format_option`.
         .Dispatch { .. } | .Reload | .Kill | .Keyword { .. } | .GetOption(_) | .Binds => "ok"
         .Unknown(text) => if text.is_empty() { "No command given." } else { "Unknown command: $text" }
     }
 }
 
+pub fn version() -> str { "landfall ${hm.VERSION}" }
+
+/// The reply to a request that arrives before landfall may control windows. Nothing runs yet,
+/// so only stopping and the version make sense.
+pub fn waiting_reply(req: Request) -> str {
+    if req is .Kill { "ok" } else if req is .Version { version() } else { WAITING.clone() }
+}
+
 pub fn usage() -> str {
     """
     Usage: landfall                 Start the window manager.
            landfall [-j] <command>  Talk to the running one.
+           landfall service <word>  Start it at login.
 
     Commands:
       dispatch <name> [args]  Run a dispatcher. Example: dispatch workspace 3
@@ -173,12 +183,19 @@ pub fn usage() -> str {
       keyword <name> <value>  Change a config value until the next reload.
       reload                  Read the config file again.
       kill                    Stop landfall.
-      version                 Show the version.
+      version                 Show the version that runs.
       stats                   Show latency and frame timing. `stats reset` clears it.
+
+    Service:
+      service install         Start landfall now, at every login and after a crash.
+      service status          Show whether it runs, and what it needs.
+      service restart         Start it again, for example after `kill`.
+      service uninstall       Stop it and do not start it at login any more.
 
     Options:
       -j                      Print JSON.
       --batch "<a> ; <b>"     Run several commands.
+      --version               Show the version of this program.
     """
 }
 

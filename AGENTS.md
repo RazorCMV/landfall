@@ -17,7 +17,7 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
                                                     |
                                               src/main.blood (event loop)          shell
                                                     |
-        src/config   src/wm   src/layout   src/anim   src/ipc                      pure core
+  src/config   src/wm   src/layout   src/anim   src/ipc   src/service             pure core
 ```
 
 - Core modules are pure. No FFI, no clock, no files. Time, config and loaded data come in as arguments. They return values or `hm.Effect`s. Test them with plain inputs and outputs, no mocks.
@@ -30,17 +30,20 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 | Path | What it is |
 |---|---|
 | `src/types.blood`, `src/geo.blood`, `src/config/model.blood`, `shim/hm.h`, `shim/hm_internal.h` | Contracts between modules. Change them deliberately, and update every side in the same commit. |
-| `src/main.blood`, `src/platform/` | The shell: event loop, effects, FFI binding and adapter. |
-| `src/wm/`, `src/layout/`, `src/anim/`, `src/config/`, `src/ipc/`, `src/perf/` | The pure core. |
+| `src/main.blood`, `src/platform/` | The shell: event loop, effects, FFI binding and adapter, launchd. |
+| `src/wm/`, `src/layout/`, `src/anim/`, `src/config/`, `src/ipc/`, `src/perf/`, `src/service/` | The pure core. |
 | `shim/hm_core.c`, `shim/hm_window.c` | Event queue, run loop, Accessibility windows, frame writes. |
 | `shim/hm_input.c`, `shim/hm_border.m`, `shim/hm_ipc.c` | Event tap, border rings, socket, exec. |
 | `shim/hm_stubs.c` | Weak no-op fallbacks. A new shim function gets a stub here first. |
 | `shim/tests/`, `tools/`, `scripts/e2e.*`, `scripts/realapps.*` | Shim harnesses, test window app, window-server probe, live suites. |
 | `scripts/live-test` | Runs one live test at a time. |
+| `install.sh`, `scripts/test-install` | What users pipe into `sh`, and its test. |
+| `scripts/install`, `scripts/release` | Install from this checkout. The steps of a release. |
 
 - Do not add companion functions on contract types (`hm.Rect`, `hm.config.Config`, ...) outside the contract files. Use `priv fn` helpers in your own namespace.
 - `hm.config.dispatch_text` and `hm.config.get_option` match every `Dispatch` variant and model option. Extend them when you add one.
-- Several agents may work here at once, each in its own git worktree and branch. Keep to the files your task names.
+- The version lives in `src/version.blood` and nowhere else. The Blood version lives in `package.blood`.
+- Others may work here at the same time. Use your own branch or worktree, and keep to the files your task needs.
 
 ## Performance rules
 
@@ -58,6 +61,7 @@ A live test moves real windows on a Mac that someone is using.
 - Run the daemon under test with `LANDFALL_ONLY=<app name or pid:N>` so it manages only your test windows, a short `LANDFALL_SOCKET` path of your own, and a `LANDFALL_CONFIG` without key binds. `LANDFALL_DRY=1` observes without touching anything.
 - `scripts/e2e.sh` is the live acceptance suite. It must stay green.
 - The daemon needs Accessibility permission, which it gets from the terminal or app that started you. If it says the permission is missing, ask the user to grant it.
+- Never run `landfall service install`, `install.sh` or `scripts/install` with the user's real home folder. `scripts/test-install` uses a temporary one.
 - Kill every test process you start. Do not leave event taps, overlay windows or sockets behind.
 
 ## Documentation and style

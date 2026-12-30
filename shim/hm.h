@@ -89,6 +89,9 @@ typedef struct {
 } hm_frame;
 
 // ---- lifecycle (hm_core.c) ----
+// 1 when macOS lets this process use Accessibility. ask != 0: when it does not, macOS shows its
+// dialog and lists the app that is responsible for this process. Works before hm_init.
+int32_t hm_trusted(int32_t ask);
 // 0 ok. -1 the process is not trusted for Accessibility. Starts observers and queues
 // HM_EV_WINDOW_CREATED for every existing window.
 int32_t hm_init(void);
@@ -97,6 +100,8 @@ int32_t hm_init(void);
 int32_t hm_next_event(hm_event *out, int32_t timeout_ms);
 uint64_t hm_now_ns(void); // monotonic
 void hm_shutdown(void);
+uint64_t hm_exe_path(uint8_t *buf, size_t cap); // this program's file without links. Bytes written, 0 when unknown
+uint32_t hm_uid(void);
 
 // ---- windows (hm_window.c) ----
 int32_t hm_window_info_get(uint32_t wid, hm_window_info *out); // 1 found, 0 unknown. Served from the shim cache, no IPC.

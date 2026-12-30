@@ -4,7 +4,16 @@ Open an issue before a large change, so we can agree on the behaviour first. Hyp
 
 ## Build and test
 
-You need a Mac with Apple silicon, macOS 15 or later, and the tools listed under [Install and run](README.md#install-and-run).
+You need a Mac with Apple silicon, macOS 15 or later, the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) 0.0.26. This installs that version of Blood into `~/.blood`:
+
+```sh
+xcode-select --install   # skip this if you have them
+curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh
+sh install.sh --version 0.0.26
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+Then, in a checkout of this repository:
 
 ```sh
 blood test                       # unit tests, no windows are touched
@@ -14,7 +23,9 @@ mkdir -p build
 blood build -o build/landfall
 ```
 
-Run all four before you send a change. CI runs them too.
+`scripts/install` builds the checkout and installs it like a release, with the same options as `install.sh`. macOS sees every build as a new program, so you may have to allow it again.
+
+Run all four before you send a change. CI runs them too. If you change `install.sh`, also run `scripts/release package` and `scripts/test-install`. That test uses a home folder of its own.
 
 - A syntax error in any `.blood` file stops every `blood` command in the checkout. This includes files in `build/`.
 - If Blood reports trouble with its store, try again with `BLOOD_DB=$(mktemp -d)`.
@@ -23,7 +34,7 @@ Run all four before you send a change. CI runs them too.
 
 The core decides and the shell acts.
 
-- The core is `src/wm`, `src/layout`, `src/anim`, `src/config`, `src/ipc` and `src/perf`. It has no FFI, no clock and no files. Time, config and loaded data come in as arguments. Decisions go out as values or `hm.Effect`s.
+- The core is `src/wm`, `src/layout`, `src/anim`, `src/config`, `src/ipc`, `src/perf` and `src/service`. It has no FFI, no clock and no files. Time, config and loaded data come in as arguments. Decisions go out as values or `hm.Effect`s.
 - The shell is `src/main.blood`, `src/platform` and `shim/`. It reads events, calls the core and carries out the result. It makes no window-management decisions, and neither does the C code.
 - Test the core with plain inputs and outputs, without mocks.
 - `src/types.blood`, `src/geo.blood`, `src/config/model.blood`, `shim/hm.h` and `shim/hm_internal.h` are contracts between modules. Change every side of a contract in the same commit.
@@ -86,3 +97,13 @@ Without a tiling manager you need neither. Another manager that the wrapper does
 - Write messages and help text in short plain sentences.
 
 By sending a change you agree to publish it under the [MIT license](LICENSE).
+
+## Make a release
+
+This is for maintainers.
+
+1. Set the version in `src/version.blood`. It is the only place.
+2. Give `CHANGELOG.md` a section `## X.Y.Z (date)`. It becomes the release notes.
+3. Run `scripts/e2e.sh` on a real Mac. CI cannot.
+4. Run `scripts/release check vX.Y.Z`, commit and wait for CI.
+5. Push the tag `vX.Y.Z`. The release workflow tests, builds and publishes.

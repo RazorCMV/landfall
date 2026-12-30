@@ -1,0 +1,172 @@
+/// The login service, as launchd sees it: what goes into the job file, what its answers mean,
+/// and what the user is told.
+namespace hm.service
+
+pub const LABEL: str = "dev.landfall.daemon"
+
+@derive(Copy, Eq, Show)
+pub enum Verb {
+    /// What launchd starts. Not for people.
+    Run
+    Install
+    Uninstall
+    Restart
+    Status
+}
+
+pub fn verb(args: Vec<str>) -> Option<Verb> {
+    if args.len() != 2 { return .None }
+    match args[1] {
+        "run" => .Some(.Run)
+        "install" => .Some(.Install)
+        "uninstall" => .Some(.Uninstall)
+        "restart" => .Some(.Restart)
+        "status" => .Some(.Status)
+        _ => .None
+    }
+}
+
+/// Variables that the service keeps from the shell that installs it. `PATH` is here because
+/// launchd gives a job a bare one, and `exec` binds would not find the user's programs.
+pub fn kept() -> Vec<str> {
+    ["PATH", "XDG_STATE_HOME", "LANDFALL_CONFIG", "LANDFALL_SOCKET", "LANDFALL_SESSION", "LANDFALL_ONLY", "LANDFALL_DRY"]
+}
+
+pub struct EnvVar {
+    name: str
+    value: str
+}
+
+/// Why this environment cannot go into the service. launchd starts a job in `/`, so a path
+/// that is relative to the current folder would point elsewhere.
+pub fn refusal(env: Vec<EnvVar>) -> Option<str> {
+    for v in env {
+        let is_path = v.name == "LANDFALL_CONFIG" || v.name == "LANDFALL_SOCKET" || v.name == "LANDFALL_SESSION"
+        if is_path && !v.value.starts_with("/") { return .Some("${v.name} must be a full path for the service.") }
+    }
+    .None
+}
+
+pub fn job_file(home: str) -> str { "$home/Library/LaunchAgents/$LABEL.plist" }
+pub fn log_file(home: str) -> str { "$home/Library/Logs/landfall.log" }
+
+priv fn escape(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+/// The launchd job. It starts at login and comes back after a crash. An exit with status 0 is
+/// a wish of the user, and launchd then leaves it down until the next login.
+pub fn plist(exe: str, log: str, env: Vec<EnvVar>) -> str {
+    let vars = ""
+    for v in env {
+        vars.push("        <key>${escape(v.name)}</key>\n        <string>${escape(v.value)}</string>\n")
+    }
+    let to = escape(log)
+    """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>Label</key>
+        <string>$LABEL</string>
+        <key>ProgramArguments</key>
+        <array>
+            <string>${escape(exe)}</string>
+            <string>service</string>
+            <string>run</string>
+        </array>
+        <key>EnvironmentVariables</key>
+        <dict>
+    $vars    </dict>
+        <key>RunAtLoad</key>
+        <true/>
+        <key>KeepAlive</key>
+        <dict>
+            <key>SuccessfulExit</key>
+            <false/>
+        </dict>
+        <key>LimitLoadToSessionType</key>
+        <string>Aqua</string>
+        <key>ProcessType</key>
+        <string>Interactive</string>
+        <key>StandardOutPath</key>
+        <string>$to</string>
+        <key>StandardErrorPath</key>
+        <string>$to</string>
+    </dict>
+    </plist>
+
+    """
+}
+
+/// What `launchctl print` says about the job.
+@derive(Eq, Show)
+pub struct Job {
+    /// 0: launchd knows the job, but it does not run.
+    pid: u32 = 0
+    /// As launchd words it. Empty: it has not ended yet.
+    last_exit: str = ""
+}
+
+/// Only the job's own lines count. Nested blocks are indented deeper and can repeat a key.
+pub fn read_job(text: str) -> Job {
+    let job = Job {}
+    for line in text.lines() {
+        if line.starts_with("\tpid = ") {
+            job.pid = (std.num.parse_u64(line[7..]) ?? 0).to_u32()
+        } else if line.starts_with("\tlast exit code = ") {
+            let code = "${line[18..].trim()}"
+            if code != "(never exited)" { job.last_exit = code }
+        } else if line.starts_with("\tlast terminating signal = ") {
+            job.last_exit = "${line[27..].trim()}"
+        }
+    }
+    job
+}
+
+/// What the socket says about a running landfall, whoever started it.
+@derive(Copy, Eq, Show)
+pub enum Daemon {
+    Down
+    /// It has no Accessibility permission yet.
+    Waiting
+    Up
+}
+
+pub struct Seen {
+    installed: bool = false
+    /// `.None`: launchd does not know the job.
+    job: Option<Job> = .None
+    daemon: Daemon = .Down
+}
+
+pub fn status(seen: Seen, log: str) -> str {
+    let .Some(job) = seen.job else {
+        return if seen.installed {
+            "The service is installed but not loaded. Start it with: landfall service restart"
+        } else {
+            "The service is not installed. Install it with: landfall service install"
+        }
+    }
+    let out = if job.pid == 0 {
+        "The service is installed but not running. Start it with: landfall service restart"
+    } else if seen.daemon == .Waiting {
+        "The service runs with pid ${job.pid} and waits for permission.\n${permission(true)}"
+    } else {
+        "The service runs with pid ${job.pid}."
+    }
+    if !job.last_exit.is_empty() { out.push("\nLast exit: ${job.last_exit}") }
+    out.push("\nLog: $log")
+    out
+}
+
+/// What to do when macOS does not let landfall control windows. `own`: landfall runs as the
+/// service, so the list names landfall itself and not a terminal.
+pub fn permission(own: bool) -> str {
+    let app = if own { "landfall" } else { "the app that starts landfall, usually your terminal" }
+    let text = "landfall needs Accessibility permission. Open System Settings, Privacy & Security, Accessibility, and turn on $app. macOS 27 names the list Device Control and Data Access."
+    if own {
+        text.push("\nIf landfall is already on, macOS still remembers the version before an update. Remove it with the minus button, run `landfall service restart` and turn it on again.")
+    }
+    text
+}

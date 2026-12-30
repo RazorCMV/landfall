@@ -8,3 +8,4 @@
 - [ ] New behaviour in the core has a unit test.
 - [ ] Every side of a changed contract file is updated.
 - [ ] `scripts/e2e.sh` passes, or this change cannot affect windows, input or borders.
+- [ ] `CHANGELOG.md` names what users will notice.

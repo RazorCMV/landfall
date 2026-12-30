@@ -170,8 +170,8 @@ test "other replies and help" {
     assert format(.Kill, snap, false) == "ok"
     assert format(.Unknown("splash"), snap, false) == "Unknown command: splash"
     assert format(.Unknown(""), snap, false) == "No command given."
-    assert format(.Version, snap, false) == "landfall 0.3.0"
-    assert format(.Version, snap, true) == r#"{"version":"0.3.0"}"#
+    assert format(.Version, snap, false) == "landfall ${hm.VERSION}"
+    assert format(.Version, snap, true) == "{\"version\":\"${hm.VERSION}\"}"
     assert usage().starts_with("Usage: landfall")
     assert usage().contains("\n  dispatch <name> [args]")
 }
@@ -189,4 +189,11 @@ test "special workspaces have a negative id and a prefixed name" {
     let screens: Vec<Screen> = std.json.decode(format(.Monitors, snap, true))?
     assert screens[1].active_workspace.id == 3 && screens[1].special_workspace.name == "special:magic"
     assert screens[0].special_workspace.id == 0 && screens[0].special_workspace.name == ""
+}
+
+test "without permission only kill and version do something" {
+    assert waiting_reply(.Kill) == "ok"
+    assert waiting_reply(.Version) == version()
+    assert waiting_reply(.Clients) == WAITING
+    assert waiting_reply(parse("dispatch workspace 2").request) == WAITING
 }

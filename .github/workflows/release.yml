@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  # Both are for the attestation, which ties the files to this workflow run.
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag, the version and the changelog
+        run: scripts/release check "$GITHUB_REF_NAME"
+      - uses: ./.github/actions/verify
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: build/dist/*.tar.gz
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            scripts/release notes
+            cat <<'NOTES'
+
+          ## Install or update
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/akunbeben/landfall/main/install.sh | sh
+          ```
+
+          landfall needs macOS 15 or later on Apple silicon.
+          NOTES
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" build/dist/* --verify-tag \
+            --title "landfall $(scripts/release version)" --notes-file "$RUNNER_TEMP/notes.md"

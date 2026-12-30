@@ -1,0 +1,45 @@
+namespace hm.service
+
+test "verb: takes exactly one known word" {
+    assert verb(["service", "install"]) == .Some(.Install)
+    assert verb(["service", "status"]) == .Some(.Status)
+    assert verb(["service"]) == .None
+    assert verb(["service", "begin"]) == .None
+    assert verb(["service", "install", "now"]) == .None
+}
+
+test "refusal: only relative paths are a problem" {
+    assert refusal([EnvVar { name: "PATH", value: "bin:/bin" }, EnvVar { name: "LANDFALL_ONLY", value: "Terminal" }]).is_none()
+    assert refusal([EnvVar { name: "LANDFALL_CONFIG", value: "/x/my.conf" }]).is_none()
+    assert refusal([EnvVar { name: "LANDFALL_CONFIG", value: "my.conf" }]) == .Some("LANDFALL_CONFIG must be a full path for the service.")
+}
+
+test "plist: runs the binary, keeps the environment and escapes both" {
+    let text = plist("/a&b/landfall", "/h/landfall.log", [EnvVar { name: "PATH", value: "/x<y>:/bin" }])
+    assert text.starts_with("<?xml ")
+    assert text.contains("        <string>/a&amp;b/landfall</string>\n        <string>service</string>\n        <string>run</string>\n")
+    assert text.contains("        <key>PATH</key>\n        <string>/x&lt;y&gt;:/bin</string>\n    </dict>\n")
+    assert text.contains("<key>SuccessfulExit</key>\n        <false/>")
+    assert text.contains("<string>$LABEL</string>")
+}
+
+test "read_job: reads the job's own lines only" {
+    let running = "gui/501/dev.landfall.daemon = {\n\tstate = running\n\tpid = 412\n\tlast exit code = (never exited)\n\tsub = {\n\t\tpid = 9\n\t}\n}"
+    assert read_job(running) == Job { pid: 412 }
+    assert read_job("\tstate = not running\n\tlast exit code = 0\n") == Job { last_exit: "0" }
+    assert read_job("\tpid = 5\n\tlast terminating signal = Killed: 9\n") == Job { pid: 5, last_exit: "Killed: 9" }
+}
+
+test "status: names the state and the next step" {
+    assert status(Seen {}, "/l").contains("landfall service install")
+    assert status(Seen { installed: true }, "/l").contains("not loaded")
+    assert status(Seen { installed: true, job: .Some(Job { last_exit: "0" }) }, "/l") == "The service is installed but not running. Start it with: landfall service restart\nLast exit: 0\nLog: /l"
+    assert status(Seen { installed: true, job: .Some(Job { pid: 7 }), daemon: .Up }, "/l") == "The service runs with pid 7.\nLog: /l"
+    assert status(Seen { installed: true, job: .Some(Job { pid: 7 }), daemon: .Waiting }, "/l").contains("Accessibility")
+}
+
+test "permission: the service has its own entry in the list" {
+    assert permission(true).contains("turn on landfall.")
+    assert permission(false).contains("usually your terminal")
+    assert !permission(false).contains("minus")
+}

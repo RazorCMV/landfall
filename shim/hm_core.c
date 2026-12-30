@@ -2,12 +2,16 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreVideo/CoreVideo.h>
 #include <dispatch/dispatch.h>
+#include <limits.h>
+#include <mach-o/dyld.h>
 #include <math.h>
 #include <objc/message.h>
 #include <os/lock.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *);
@@ -202,16 +206,32 @@ static void quit(void *unused) {
     hm_post(&(hm_event){.kind = HM_EV_QUIT, .t_ns = hm_now_ns()});
 }
 
-int32_t hm_init(void) {
-    if (!AXIsProcessTrusted()) {
-        // The prompt makes macOS list the app that started us, so the user only flips its switch.
-        const void *key = kAXTrustedCheckOptionPrompt, *yes = kCFBooleanTrue;
-        CFDictionaryRef ask = CFDictionaryCreate(NULL, &key, &yes, 1, &kCFTypeDictionaryKeyCallBacks,
+int32_t hm_trusted(int32_t ask) {
+    if (AXIsProcessTrusted()) return 1;
+    if (!ask) return 0;
+    // The prompt makes macOS list the app that started us, so the user only flips its switch.
+    const void *key = kAXTrustedCheckOptionPrompt, *yes = kCFBooleanTrue;
+    CFDictionaryRef options = CFDictionaryCreate(NULL, &key, &yes, 1, &kCFTypeDictionaryKeyCallBacks,
                                                  &kCFTypeDictionaryValueCallBacks);
-        AXIsProcessTrustedWithOptions(ask);
-        CFRelease(ask);
-        return -1;
-    }
+    AXIsProcessTrustedWithOptions(options);
+    CFRelease(options);
+    return 0;
+}
+
+uint64_t hm_exe_path(uint8_t *buf, size_t cap) {
+    char raw[PATH_MAX], real[PATH_MAX];
+    uint32_t size = sizeof raw;
+    if (_NSGetExecutablePath(raw, &size) || !realpath(raw, real)) return 0;
+    size_t len = strlen(real);
+    if (len > cap) return 0;
+    memcpy(buf, real, len);
+    return len;
+}
+
+uint32_t hm_uid(void) { return getuid(); }
+
+int32_t hm_init(void) {
+    if (!hm_trusted(0)) return -1;
     for (int i = 0; i < SIGNAL_COUNT; i++) {
         struct sigaction ignore = {.sa_handler = SIG_IGN};
         sigaction(numbers[i], &ignore, &previous[i]);

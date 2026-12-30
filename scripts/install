@@ -1,36 +1,11 @@
 #!/bin/sh
-# Builds landfall and links it into ~/.local/bin. Safe to run again.
+# Builds this checkout and installs it as a release is installed. Takes the options of install.sh.
 set -eu
-
-fail() { echo "install: $*" >&2; exit 1; }
-
-command -v blood >/dev/null 2>&1 ||
-    fail "blood is not on PATH. Get it at https://github.com/anomalyco/blood"
-
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-bin=$root/build/landfall
-dir=$HOME/.local/bin
-link=$dir/landfall
-
-# Check before the build so a refusal comes at once.
-if [ -e "$link" ] && [ ! -L "$link" ]; then
-    fail "$link exists and is not a link. Move it away and run this again."
-fi
-
-cd "$root"
-mkdir -p build
-out=$(blood build -o build/landfall 2>&1) || {
-    printf '%s\n' "$out" >&2
-    fail "blood build failed."
+command -v blood >/dev/null 2>&1 || {
+    echo "install: blood is not on PATH. CONTRIBUTING.md says how to get it." >&2
+    exit 1
 }
-
-mkdir -p "$dir"
-# -n replaces a link to a directory instead of writing inside it.
-ln -sfn "$bin" "$link"
-
-echo "Built $bin"
-echo "Linked $link to it"
-case ":$PATH:" in
-    *":$dir:"*) ;;
-    *) echo "Warning: $dir is not on PATH. Add it to run landfall by name." ;;
-esac
+cd "$(dirname "$0")/.."
+mkdir -p build
+blood build -o build/landfall
+exec sh install.sh --binary build/landfall "$@"

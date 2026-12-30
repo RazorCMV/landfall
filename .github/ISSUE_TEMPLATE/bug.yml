@@ -13,7 +13,7 @@ body:
     id: version
     attributes:
       label: landfall version
-      description: Output of `landfall version`.
+      description: Output of `landfall --version`.
     validations:
       required: true
   - type: input
@@ -56,5 +56,5 @@ body:
     id: log
     attributes:
       label: Messages from landfall
-      description: What landfall printed in its terminal.
+      description: What landfall printed in its terminal, or the end of `~/Library/Logs/landfall.log`.
       render: text

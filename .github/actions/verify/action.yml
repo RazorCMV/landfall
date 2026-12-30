@@ -1,0 +1,32 @@
+name: Build and verify
+description: Installs Blood, tests and builds landfall, packages it and tests the installer.
+runs:
+  using: composite
+  steps:
+    - name: Install Blood
+      shell: bash
+      # The version is the one that package.blood pins. The script comes from the tag of that
+      # release and checks the archive against the checksums of the release.
+      run: |
+        version=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' package.blood)
+        curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh" -o "$RUNNER_TEMP/install-blood.sh"
+        sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    - name: Unit tests
+      shell: bash
+      run: blood test
+    - name: Check
+      shell: bash
+      run: blood check
+    - name: Lint
+      shell: bash
+      run: blood lint
+    - name: Build
+      shell: bash
+      run: mkdir -p build && blood build -o build/landfall
+    - name: Package
+      shell: bash
+      run: scripts/release package
+    - name: Test the installer
+      shell: bash
+      run: scripts/test-install

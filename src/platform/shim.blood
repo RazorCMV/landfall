@@ -78,6 +78,9 @@ pub struct RawFrame {
 }
 
 pub extern service Shim {
+    fn trusted(ask: i32) -> i32 = "hm_trusted"
+    fn exe_path(mut buf: [u8]) -> u64 = "hm_exe_path"
+    fn uid() -> u32 = "hm_uid"
     fn init() -> i32 = "hm_init"
     fn next_event(mut out: RawEvent, timeout_ms: i32) -> i32 = "hm_next_event"
     fn now_ns() -> u64 = "hm_now_ns"

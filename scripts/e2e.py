@@ -80,17 +80,13 @@ class Failed(Exception):
     pass
 
 
-class Skipped(Exception):
-    """The feature has not landed yet."""
-
-
 def need(cond, message):
     if not cond:
         raise Failed(message)
 
 
 class case:
-    """One PASS/FAIL/SKIP line. A failure inside the block never leaves it."""
+    """One PASS/FAIL line. A failure inside the block never leaves it."""
 
     def __init__(self, name):
         self.name, self.note, self.ok = name, "", False
@@ -101,9 +97,6 @@ class case:
     def __exit__(self, kind, err, tb):
         if err is not None and not isinstance(err, Exception):
             return False
-        if isinstance(err, Skipped):
-            print(f"SKIP  {self.name}  | {err}", flush=True)
-            return True
         ok = self.ok = err is None
         text = self.note if ok else (str(err) if isinstance(err, Failed) else f"{kind.__name__}: {err}")
         results.append((ok, self.name))
@@ -963,8 +956,7 @@ def extras():
         home = s.real()
         me = s.active()
         with case("special: movetoworkspace special hides the window"):
-            if "Unknown" in s.ask("dispatch movetoworkspace special"):
-                raise Skipped("not on main yet")
+            s.send("movetoworkspace", "special")
             s.settle()
             if s.json("activewindow").get("address") and not parked(s.real()[me]):
                 s.do("togglespecialworkspace")
@@ -972,16 +964,14 @@ def extras():
             need(parked(after[me]), f"window {me} is at {fmt(after[me])}")
             need_tiled({w: r for w, r in after.items() if w != me})
         with case("special: togglespecialworkspace shows it on top of the others"):
-            if "Unknown" in s.ask("dispatch togglespecialworkspace"):
-                raise Skipped("not on main yet")
+            s.send("togglespecialworkspace")
             after = s.settle()
             need(not parked(after[me]), "still hidden")
             need(not any(parked(r) for w, r in after.items() if w != me), "the normal windows went away")
             order = [w["wid"] for w in s.raw()]
             need(order[0] == me and s.active() == me, f"front to back is {order}, active {s.active()}, expected {me}")
         with case("special: toggling again hides it"):
-            if "Unknown" in s.ask("dispatch togglespecialworkspace"):
-                raise Skipped("not on main yet")
+            s.send("togglespecialworkspace")
             need(parked(s.settle()[me]), "still visible")
     with Session(2) as s:
         with case("pseudo: the window keeps its own size, centered in its tile"):
@@ -1490,11 +1480,6 @@ def races():
 TAPE = "general {{\n    layout = scrolling\n}}\nscrolling {{\n    column_width = {width}\n}}\n"
 
 
-def need_scrolling():
-    if not (ROOT / "src/layout/scrolling.blood").exists():
-        raise Skipped("the scrolling layout is not on main yet")
-
-
 def column_width(share):
     """Width of a window in a column of that share. The gaps come off both sides."""
     return share * USABLE[2] - BETWEEN
@@ -1562,7 +1547,6 @@ def scrolling():
     """Hyprland's scrolling layout: columns on an endless tape."""
     half = TAPE.format(width=0.5)
     with case("scrolling: the layout exists") as there:
-        need_scrolling()
         with Session(0, extra=half) as s:
             need(s.json("getoption general:layout").get("str") == "scrolling", f"layout is {s.ask('getoption general:layout')}")
     # A layout that is not there would fail every line below for the same reason.
@@ -1720,10 +1704,6 @@ def consume_or_expel_next(s, a, b, c):
 def columns():
     """Changing the columns of the scrolling layout."""
     half = TAPE.format(width=0.5)
-    with case("columns: the layout exists") as there:
-        need_scrolling()
-    if not there.ok:
-        return
     with Session(3, extra=half) as s:
         order = s.wids()
         with case("columns: colresize sets and changes the real width"):
@@ -1793,10 +1773,6 @@ def middle_of(r):
 
 def tapeoptions():
     """The less common messages and options of the scrolling layout."""
-    with case("tape: the layout exists") as there:
-        need_scrolling()
-    if not there.ok:
-        return
     half = TAPE.format(width=0.5)
     centre = FULL[0] + FULL[2] / 2
     with Session(4, extra=half) as s:
@@ -1974,10 +1950,6 @@ def slides():
 
 def scrollmotion():
     """How a scroll looks and how soon it starts."""
-    with case("scroll: the layout exists") as there:
-        need_scrolling()
-    if not there.ok:
-        return
     with Session(5, anim=True, live=False, extra=TAPE.format(width=0.5)) as s:
         order = s.wids()
         go(s, order, 0)

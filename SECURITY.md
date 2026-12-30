@@ -15,6 +15,7 @@ Say which version you run, what an attacker needs first, and how to repeat it. O
 - Something that landfall only reads, such as a window title or an app name, makes it run a command or crash.
 - A crafted request on the socket corrupts memory.
 - The saved layout or a log holds window titles.
+- `install.sh` installs a file that does not match its checksum, or writes outside the home folder.
 
 ## What does not count
 

@@ -1,9 +1,11 @@
-// hm_stubs.c: weak no-op fallbacks so the package links before every module is finished.
-// A real (strong) definition in another shim file always wins. Delete entries here only
-// when the whole shim is complete.
+// hm_stubs.c: weak no-op fallbacks. A real (strong) definition in another shim file always wins.
+// The programs in shim/tests link only the files they test, and these fill in for the rest.
 #include "hm_internal.h"
 #define WEAK __attribute__((weak))
 
+WEAK int32_t hm_trusted(int32_t ask) { (void)ask; return 0; }
+WEAK uint64_t hm_exe_path(uint8_t *buf, size_t cap) { (void)buf; (void)cap; return 0; }
+WEAK uint32_t hm_uid(void) { return 0; }
 WEAK int32_t hm_init(void) { return 0; }
 WEAK int32_t hm_next_event(hm_event *out, int32_t timeout_ms) { (void)out; (void)timeout_ms; return 0; }
 WEAK uint64_t hm_now_ns(void) { return 0; }

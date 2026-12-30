@@ -1,0 +1,122 @@
+#!/bin/sh
+# Tests install.sh against the files in build/dist, served by a local web server, in a home
+# folder of its own. Run scripts/release package first. Needs Python 3 for the server.
+# It never starts landfall and does not cover the login service, which needs a real login.
+set -u
+cd "$(dirname "$0")/.."
+root=$PWD
+asset=landfall-macos-arm64.tar.gz
+[ -f "build/dist/$asset" ] || { echo "Run scripts/release package first." >&2; exit 1; }
+want="landfall $(scripts/release version)"
+
+work=$(mktemp -d)
+home=$work/home
+mkdir -p "$work/www" "$work/tmp" "$work/fake"
+cp build/dist/"$asset" build/dist/"$asset.sha256" "$work/www"
+server=
+trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM HUP
+# Port 0 lets the system choose, and the server prints its choice.
+python3 -u -c '
+import functools, http.server, sys
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args): pass
+s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=sys.argv[1]))
+print(s.server_port, flush=True)
+s.serve_forever()' "$work/www" > "$work/port" &
+server=$!
+tries=0
+until [ -s "$work/port" ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 100 ] || { echo "The web server did not start." >&2; exit 1; }
+    sleep 0.1
+done
+url=http://127.0.0.1:$(cat "$work/port")
+
+failed=0
+ok() { echo "PASS  $1"; }
+bad() { echo "FAIL  $1"; sed 's/^/      /' "$work/out"; failed=1; }
+# test NAME COMMAND...: the command decides.
+test_that() { name=$1; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+
+# As a user does it: the script comes through a pipe. TMPDIR keeps it away from the socket of
+# a landfall that really runs here.
+run() {
+    env -i HOME="$home" TMPDIR="$work/tmp" SHELL=/bin/zsh PATH="${path:-/usr/bin:/bin:/usr/sbin:/sbin}" \
+        LANDFALL_DOWNLOAD="${from:-$url}" sh -s -- "$@" < "${script:-$root/install.sh}" > "$work/out" 2>&1
+}
+says() { grep -qF -- "$1" "$work/out"; }
+bin=$home/.local/bin/landfall
+is_new() { [ "$("$bin" --version)" = "$want" ] && [ ! -L "$bin" ]; }
+is_old() { [ "$("$bin" --version)" = "landfall 0.0.1" ]; }
+put_old() { mkdir -p "$home/.local/bin"; printf '#!/bin/sh\necho landfall 0.0.1\n' > "$1"; chmod +x "$1"; }
+fresh() { rm -rf "$home"; mkdir -p "$home"; }
+untouched() { [ -z "$(ls -A "$home")" ]; }
+fails() { ! run "$@"; }
+
+fresh
+installs() { run && is_new && says "Installed $want" && says ".zprofile" && says "landfall service install"; }
+test_that "installs from the pipe and names the next steps" installs
+only_bin() { [ "$(cd "$home" && find . ! -type d)" = "./.local/bin/landfall" ] && [ -z "$(ls -A "$work/tmp")" ]; }
+test_that "writes one file and leaves nothing temporary behind" only_bin
+again() { run && is_new && says "Updated"; }
+test_that "a second run is an update" again
+on_path() { path="$home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" run && ! says "not on your PATH"; }
+test_that "says nothing about PATH when it is right" on_path
+
+fresh; put_old "$bin"
+updates() { run && is_new && says "from landfall 0.0.1 to $want"; }
+test_that "updates an older version" updates
+fresh; put_old "$work/elsewhere"; ln -s "$work/elsewhere" "$bin"
+relinks() { run && is_new && [ "$("$work/elsewhere")" = "landfall 0.0.1" ]; }
+test_that "replaces a link and leaves its target alone" relinks
+
+fresh; put_old "$bin"
+mkdir -p "$work/www/cut" "$work/www/wrong" "$work/www/half"
+head -c 100000 "$work/www/$asset" > "$work/www/cut/$asset"
+cp "$work/www/$asset.sha256" "$work/www/cut"
+cut_off() { ! from=$url/cut run && says "checksum" && is_old; }
+test_that "refuses an incomplete file and keeps the old version" cut_off
+cp "$work/www/$asset" "$work/www/half"
+no_sum() { ! from=$url/half run && says "cannot download" && is_old; }
+test_that "refuses a file without a checksum" no_sum
+no_server() { ! from=http://127.0.0.1:1 run && says "cannot download" && is_old; }
+test_that "changes nothing without a connection" no_server
+
+# Every way the script itself can break off, dense at the end where main is called.
+fresh
+size=$(wc -c < install.sh)
+broken_off() {
+    at=1
+    while [ "$at" -lt "$((size - 1))" ]; do
+        head -c "$at" "$root/install.sh" > "$work/part"
+        script=$work/part run --uninstall
+        script=$work/part run
+        untouched || { echo "It ran after $at of $size bytes." >> "$work/out"; return 1; }
+        if [ "$at" -lt "$((size - 60))" ]; then at=$((at + 101)); else at=$((at + 1)); fi
+    done
+}
+test_that "a script that breaks off does nothing" broken_off
+
+fake() { printf '#!/bin/sh\n%s\n' "$2" > "$work/fake/$1"; chmod +x "$work/fake/$1"; }
+fake_path=$work/fake:/usr/bin:/bin:/usr/sbin:/sbin
+fake sysctl 'exit 1'
+intel() { ! path=$fake_path run && says "Apple silicon" && untouched; }
+test_that "refuses an Intel Mac" intel
+rm "$work/fake/sysctl"; fake sw_vers 'echo 14.7.1'
+old_macos() { ! path=$fake_path run && says "needs macOS 15 or later. This Mac has 14.7.1." && untouched; }
+test_that "refuses macOS 14" old_macos
+unknown() { fails --what && says "unknown option --what" && untouched; }
+test_that "refuses an unknown option" unknown
+
+settle_in() { run; mkdir -p "$home/.config/landfall" "$home/.local/state/landfall"; echo x > "$home/.config/landfall/landfall.conf"; }
+settle_in
+removes() { run --uninstall && [ ! -e "$bin" ] && [ -f "$home/.config/landfall/landfall.conf" ]; }
+test_that "uninstall removes the program and keeps the config" removes
+twice() { run --uninstall && says "There is no landfall"; }
+test_that "a second uninstall is fine" twice
+settle_in
+purges() { run --purge && [ -z "$(find "$home" ! -type d)" ] && [ ! -d "$home/.config/landfall" ]; }
+test_that "purge removes the config too" purges
+
+exit $failed

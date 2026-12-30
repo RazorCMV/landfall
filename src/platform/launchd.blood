@@ -1,0 +1,144 @@
+/// Installs and controls the login service with launchctl. Shell code: `hm.service` holds the texts.
+namespace hm.platform
+
+/// launchd gives a job five seconds to end. Then it kills it.
+priv const LEAVE_TRIES: u32 = 80
+priv const LEAVE_STEP_MS: i64 = 100
+
+priv struct Reply {
+    ok: bool
+    text: str
+}
+
+priv fn launchctl(args: Vec<str>) -> Reply needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/launchctl")
+    for a in args { std.sys.arg(mut cmd, a) }
+    try {
+        let out = std.sys.Process.run(cmd)?
+        Reply { ok: true, text: out.stdout }
+    } catch {
+        std.sys.Nonzero { output } => Reply { ok: false, text: output.stderr }
+        std.sys.IoError { .. } => Reply { ok: false, text: "launchctl did not start." }
+    }
+}
+
+priv fn domain() -> str needs { Shim } { "gui/${Shim.uid()}" }
+
+priv fn job() -> Option<hm.service.Job> needs { Shim, std.sys.Process } {
+    let r = launchctl(["print", "${domain()}/${hm.service.LABEL}"])
+    if r.ok { .Some(hm.service.read_job(r.text)) } else { .None }
+}
+
+/// Takes the job away from launchd, which ends landfall as Ctrl+C does. A new job with the
+/// same label is refused until the old one is really gone, so this waits for that.
+priv fn unload() -> bool needs { Shim, std.sys.Clock, std.sys.Process } {
+    if job().is_none() { return true }
+    let _asked = launchctl(["bootout", "${domain()}/${hm.service.LABEL}"])
+    for _i in 0..LEAVE_TRIES {
+        if job().is_none() { return true }
+        std.time.sleep(std.time.millis(LEAVE_STEP_MS))
+    }
+    false
+}
+
+priv fn load(file: str) -> u8 needs { Shim, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    if !unload() {
+        std.sys.Stdio.eprintln("landfall: the running service does not stop. Try again in a moment.")
+        return 1
+    }
+    let r = launchctl(["bootstrap", domain(), file.clone()])
+    if !r.ok {
+        std.sys.Stdio.eprintln("landfall: launchd refused the service. ${r.text.trim()}")
+        return 1
+    }
+    std.sys.Stdio.eprintln("The service is on. landfall starts now and at every login. Check it with: landfall service status")
+    0
+}
+
+priv fn exe_path() -> str needs { Shim } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = Shim.exe_path(mut buf)
+    text_of(buf, n)
+}
+
+priv fn install(home: str) -> u8 needs { Shim, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let env: Vec<hm.service.EnvVar> = []
+    for name in hm.service.kept() {
+        let value = std.os.env(name) ?? ""
+        if !value.is_empty() { env.push(hm.service.EnvVar { name: name.clone(), value }) }
+    }
+    if hm.service.refusal(env) is .Some(why) {
+        std.sys.Stdio.eprintln("landfall: $why")
+        return 1
+    }
+    let exe = exe_path()
+    let file = hm.service.job_file(home)
+    let log = hm.service.log_file(home)
+    if exe.is_empty() {
+        std.sys.Stdio.eprintln("landfall: cannot find its own file.")
+        return 1
+    }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
+        std.sys.Fs.make_dir_all(std.path.parent(log) ?? ".")?
+        std.sys.write_text(file, hm.service.plist(exe, log, env))?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("landfall: cannot write $file.")
+            return 1
+        }
+    }
+    load(file)
+}
+
+priv fn uninstall(file: str) -> u8 needs { Shim, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if !unload() {
+        std.sys.Stdio.eprintln("landfall: the running service does not stop. Try again in a moment.")
+        return 1
+    }
+    try {
+        if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("landfall: cannot remove $file.")
+            return 1
+        }
+    }
+    std.sys.Stdio.eprintln("The service is off and removed.")
+    0
+}
+
+/// `status` gives 0 only when the service really works, so scripts can ask.
+pub fn service(verb: hm.service.Verb, home: str, daemon: hm.service.Daemon) -> u8 needs { Shim, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let file = hm.service.job_file(home)
+    let known = job()
+    let installed = std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => false }
+    let ours = known is .Some(j) && j.pid != 0
+    match verb {
+        .Status => {
+            let seen = hm.service.Seen { installed, job: known, daemon }
+            try {
+                std.sys.Stdio.write_out("${hm.service.status(seen, hm.service.log_file(home))}\n")?
+            } catch {
+                std.sys.IoError { .. } => return 1
+            }
+            if ours && daemon == .Up { 0 } else { 1 }
+        }
+        .Uninstall => uninstall(file)
+        .Install | .Restart => {
+            // Two of them cannot run, and launchd would try again and again.
+            if daemon != .Down && !ours {
+                std.sys.Stdio.eprintln("landfall already runs outside the service. Stop it with: landfall kill")
+                return 1
+            }
+            if verb == .Install { return install(home) }
+            if !installed {
+                std.sys.Stdio.eprintln("The service is not installed. Install it with: landfall service install")
+                return 1
+            }
+            load(file)
+        }
+        // The event loop handles it.
+        .Run => 1
+    }
+}

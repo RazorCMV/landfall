@@ -1,0 +1,49 @@
+#!/bin/sh
+# The steps of a release. .github/workflows/release.yml runs them for every v* tag.
+#   scripts/release version     Prints the version of this checkout.
+#   scripts/release check TAG   Fails unless TAG, the version and CHANGELOG.md agree.
+#   scripts/release notes       Prints the CHANGELOG.md section of this version.
+#   scripts/release package     Puts the files of the release into build/dist. Build first.
+set -eu
+cd "$(dirname "$0")/.."
+
+fail() { echo "release: $*" >&2; exit 1; }
+
+version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"$/\1/p' src/version.blood)
+[ -n "$version" ] || fail "src/version.blood holds no version."
+
+notes() {
+    awk -v head="## $version " '
+        index($0, "## ") == 1 { on = index($0, head) == 1; next }
+        on && (seen || NF) { seen = 1; print }
+    ' CHANGELOG.md
+}
+
+case ${1:-} in
+    version) echo "$version" ;;
+    notes) notes ;;
+    check)
+        [ "${2:-}" = "v$version" ] || fail "the tag is ${2:-missing}, but src/version.blood says $version."
+        [ -n "$(notes)" ] || fail "CHANGELOG.md has no section for $version."
+        ;;
+    package)
+        [ "$(build/landfall --version)" = "landfall $version" ] || fail "build/landfall is not $version. Build it again."
+        [ "$(lipo -archs build/landfall)" = arm64 ] || fail "build/landfall is not an arm64 program."
+        # Only system libraries: the user has nothing else.
+        extra=$(otool -L build/landfall | awk 'NR > 1 { print $1 }' | grep -vE '^(/usr/lib/|/System/Library/)' || :)
+        [ -z "$extra" ] || fail "build/landfall needs $extra."
+        dist=build/dist
+        rm -rf "$dist"
+        mkdir -p "$dist/files"
+        cp build/landfall LICENSE README.md CHANGELOG.md "$dist/files"
+        # No ._ files for extended attributes, and no user name of the builder.
+        COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname root --gname wheel -czf "$dist/landfall-macos-arm64.tar.gz" -C "$dist/files" landfall LICENSE README.md CHANGELOG.md
+        rm -r "$dist/files"
+        cd "$dist"
+        # install.sh fetches the name without a version from the latest release.
+        cp landfall-macos-arm64.tar.gz "landfall-$version-macos-arm64.tar.gz"
+        for f in *.tar.gz; do shasum -a 256 "$f" > "$f.sha256"; done
+        ls -l
+        ;;
+    *) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+esac

@@ -1,114 +1,85 @@
+<p align="center"><img src="assets/banner.png" alt="landfall" width="100%"></p>
+
 # landfall
 
-Hyprland-style dynamic tiling for macOS. It reads `hyprland.conf` syntax and uses Hyprland's dispatcher names, layouts and bezier animations.
+[![CI](https://github.com/akunbeben/landfall/actions/workflows/ci.yml/badge.svg)](https://github.com/akunbeben/landfall/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/akunbeben/landfall)](https://github.com/akunbeben/landfall/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/akunbeben/landfall)](LICENSE)
 
-<!-- DEMO VIDEO: replace this comment with the video. -->
+landfall is a tiling window manager for macOS that works like Hyprland. It reads `hyprland.conf` syntax, animates every move, and answers a command line like `hyprctl`.
 
-landfall is written in Blood with a thin C shim. It runs beside macOS as a normal app and needs no change to System Integrity Protection.
+<!-- DEMO: when assets/demo.png and the release asset demo.mp4 are there, replace this comment with:
+<p align="center"><a href="https://github.com/akunbeben/landfall/releases/download/v0.4.0/demo.mp4"><img src="assets/demo.png" alt="Watch the demo" width="100%"></a></p>
+-->
 
-## What works today
-
-- Dwindle, master and scrolling layouts.
-- Numbered and special workspaces, floating, fullscreen, maximize and pseudotiling.
-- Binds, `binde`, `bindm`, `exec`, `exec-once`, window rules and bezier animations from a `hyprland.conf` style file.
-- A command line that answers like `hyprctl`, with `dispatch`, `keyword`, `clients`, `--batch` and `-j`.
-- A border around every window, with a gradient on the focused one.
-- Workspaces bound to a display. They return when the display does.
-- Windows go back to their workspace, tile and size after a restart.
-
-landfall is young. Read [Differences from Hyprland on Linux](#differences-from-hyprland-on-linux) and [Known issues](#known-issues) before you switch.
-
-## Requirements
-
-- macOS 15 or later on Apple silicon.
-- Accessibility permission for the app that launches landfall, usually your terminal. Grant it in System Settings, Privacy & Security, Accessibility. macOS 27 names that list Device Control and Data Access. landfall asks macOS to add your terminal to the list the first time it starts without the permission.
-- No other tiling manager while landfall runs. This includes AeroSpace, yabai and Amethyst. For AeroSpace, run `aerospace enable off`.
-
-## Install and run
-
-Building needs the Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) 0.0.26. This installs that version of Blood into `~/.blood`:
+## Install
 
 ```sh
-xcode-select --install   # skip this if you have them
-curl -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.26/tools/install/install.sh
-sh install.sh --version 0.0.26
-export PATH="$HOME/.blood/bin:$PATH"
+curl -fsSL https://raw.githubusercontent.com/akunbeben/landfall/main/install.sh | sh
 ```
 
-Then build and start landfall:
+You need macOS 15 or later on Apple silicon, and nothing else. The script downloads the latest release, checks it against its checksum and puts one file in `~/.local/bin`. It uses no sudo and writes only to your home folder. You can [read it first](install.sh).
 
-```sh
-git clone https://github.com/akunbeben/landfall
-cd landfall
-scripts/install   # builds build/landfall and links it to ~/.local/bin/landfall
-landfall          # runs in the foreground
-```
+It then offers to start landfall at login. After that one step is left: turn on landfall in System Settings, Privacy & Security, Accessibility. macOS 27 names that list Device Control and Data Access.
 
-The link points into this checkout, so keep the checkout in place.
+Stop other tiling managers first, such as AeroSpace, yabai or Amethyst. Two of them would fight over your windows. For AeroSpace, run `aerospace enable off`.
 
-Only one landfall can run. A second one exits with an error.
-
-Stop it with `landfall kill`, the `exit` dispatcher (Option+Shift+E), Ctrl+C, or by closing its terminal. Windows parked on hidden workspaces come back first.
-
-## Try it safely
-
-`LANDFALL_DRY=1` watches and decides but never touches a window, a key or the mouse. Run `landfall clients` in another terminal to see what it would manage.
-
-`LANDFALL_ONLY` limits landfall to some apps. It takes a comma-separated list of app names, bundle ids or `pid:N`. Other windows are left alone.
-
-```sh
-LANDFALL_ONLY=Terminal,com.apple.TextEdit landfall
-```
-
-## Default keys
-
-The main modifier is Option. Command is left for app shortcuts. A bound key no longer reaches apps, so Option+arrows stop working as text shortcuts.
+## First minutes
 
 | Keys | Action |
 |---|---|
 | Option+Return | Open Terminal |
-| Option+Q | Close window |
-| Option+V | Toggle floating |
-| Option+F | Fullscreen |
-| Option+Shift+F | Maximize |
-| Option+T | Toggle split direction |
-| Option+P | Toggle pseudotiling |
-| Option+Tab, Option+Shift+Tab | Next or previous window |
-| Option+arrows or H J K L | Move focus |
-| Option+Shift+arrows or H J K L | Move window |
-| Option+Ctrl+arrows or H J K L | Resize window |
-| Option+1 to 0 | Switch to workspace 1 to 10 |
-| Option+Shift+1 to 0 | Move window to workspace 1 to 10 |
-| Option+left drag | Move window |
-| Option+right drag | Resize window |
-| Option+S | Show or hide the `magic` scratchpad |
-| Option+Shift+S | Move window to the `magic` scratchpad |
-| Option+period | Scrolling layout: scroll one column |
-| Option+comma | Scrolling layout: swap the column with the one on its left |
-| Option+R | Scrolling layout: next preset column width |
-| Option+Shift+R | Reload the config |
-| Option+Shift+E | Exit landfall |
+| Option+arrows | Move focus. Add Shift to move the window |
+| Option+1 to 0 | Switch workspace. Add Shift to take the window along |
+| Option+V, Option+F | Float, fullscreen |
+| Option+Shift+E | Stop landfall and put every window back |
 
-System Settings and Calculator float by default.
+Then open `~/.config/landfall/landfall.conf`, change something and press Option+Shift+R. [All keys](#default-keys) are below.
 
-## Windows and the mouse
+## Start at login
 
-- Dragging a tiled window by its title bar onto another tile swaps the two on release.
-- Dragging the edge of a tiled window resizes the split on release.
-- A tiled window that resizes itself, for example with the zoom button, is put back on its tile. If the app insists on its size, landfall leaves it.
-- A special workspace is a scratchpad that opens on top of the current workspace.
-- On an empty workspace no window has the keyboard.
+```sh
+landfall service install     # start now, at every login and after a crash
+landfall service status      # does it run, and what does it need?
+landfall service restart     # start it again after you stopped it
+landfall service uninstall   # stop it and do not start it at login any more
+```
 
-## Scrolling layout
+- An exit that you ask for, such as `landfall kill` or Option+Shift+E, lasts until the next login or `landfall service restart`.
+- The service is the launchd agent `dev.landfall.daemon`. It writes to `~/Library/Logs/landfall.log`.
+- It keeps the `PATH` and the `LANDFALL_` variables of the shell that installs it. Run `landfall service install` again after you change them.
+- The service needs its own Accessibility permission, also when your terminal already has one. landfall waits and starts once you allow it.
 
-`layout = scrolling` puts windows in columns on an endless horizontal strip, like Hyprland's scrolling layout. The screen shows a part of the strip, and the strip scrolls so the focused column is in view. Switch at run time with `landfall dispatch setlayout scrolling`.
+To run it without the service, type `landfall` in a terminal. The permission then belongs to the terminal, and closing the terminal stops landfall. Only one landfall can run.
 
-- A new window gets its own column after the focused one. A single column fills the screen.
-- The `scrolling { }` section takes Hyprland's options: `column_width`, `fullscreen_on_one_column`, `focus_fit_method`, `follow_focus`, `follow_min_visible`, `explicit_column_widths`, `wrap_focus`, `wrap_swapcol` and `direction`.
-- `layoutmsg` takes Hyprland's messages: `move`, `colresize`, `fit`, `fit_into_view`, `center`, `focus`, `promote`, `expel`, `consume`, `consume_or_expel`, `swapcol` and `inhibit_scroll`.
-- The window rule `scrolling_width 0.5` sets the starting column width of a window.
-- A column that is partly in view is cut off by the screen edge. A column that is fully out of view is parked in a bottom corner on its side, because macOS does not allow a window fully off-screen.
-- `direction = up` and `down` act as `right`. A fullscreen window leaves fullscreen when focus moves away. Pseudotiling is ignored in this layout.
+## Update
+
+Run the install command again. It replaces the file and restarts the service. Your config stays.
+
+macOS ties the permission to the exact file, and landfall is not signed with an Apple developer certificate. So macOS can ask again after an update, or show landfall as on but not let it work. `landfall service status` tells you. Remove landfall from the Accessibility list with the minus button, run `landfall service restart` and turn it on again.
+
+## Uninstall
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/akunbeben/landfall/main/install.sh | sh -s -- --uninstall
+```
+
+This stops landfall, removes the service and the program, and keeps your config. Use `--purge` instead of `--uninstall` to remove the config, the saved layout and the log too. Then remove landfall from the Accessibility list.
+
+## Coming from Hyprland
+
+| You keep | macOS does not allow, or landfall does not do |
+|---|---|
+| `hyprland.conf` syntax: binds, window rules, variables, bezier animations | Blur, opacity, shadows or rounding of app windows |
+| Dwindle, master and scrolling layouts | Windows fully off-screen. A small sliver of a hidden window stays visible |
+| Numbered and special workspaces, bound to a display if you like | Native macOS Spaces. landfall has its own workspaces |
+| Floating, fullscreen, maximize, pseudotiling | Resizing on every frame by default. Heavy apps stutter, so a window takes its size at once and slides |
+| Mouse binds, focus follows the mouse, gradient borders | `monitor`, `env`, `source`, submaps, and binds for media keys or the scroll wheel |
+| `dispatch`, `keyword`, `clients`, `--batch` and `-j`, as in `hyprctl` | An event socket like Hyprland's `socket2` |
+
+You can start from your own `hyprland.conf`. Settings that landfall does not know are ignored. `SUPER` is the Command key, so binds on it take shortcuts away from your apps. Option (`ALT`) is the default for that reason.
+
+landfall does not need System Integrity Protection turned off. Windows also go back to their workspace, tile and size after a restart.
 
 ## Configuration
 
@@ -162,6 +133,56 @@ landfall remembers which workspace, tile and size every window has, and puts the
 
 `LANDFALL_CONFIG` sets another config path. `LANDFALL_SOCKET` sets another socket path for both the daemon and the commands. Keep it short, because macOS limits it to about 100 bytes.
 
+## Default keys
+
+The main modifier is Option. Command is left for app shortcuts. A bound key no longer reaches apps, so Option+arrows stop working as text shortcuts.
+
+| Keys | Action |
+|---|---|
+| Option+Return | Open Terminal |
+| Option+Q | Close window |
+| Option+V | Toggle floating |
+| Option+F | Fullscreen |
+| Option+Shift+F | Maximize |
+| Option+T | Toggle split direction |
+| Option+P | Toggle pseudotiling |
+| Option+Tab, Option+Shift+Tab | Next or previous window |
+| Option+arrows or H J K L | Move focus |
+| Option+Shift+arrows or H J K L | Move window |
+| Option+Ctrl+arrows or H J K L | Resize window |
+| Option+1 to 0 | Switch to workspace 1 to 10 |
+| Option+Shift+1 to 0 | Move window to workspace 1 to 10 |
+| Option+left drag | Move window |
+| Option+right drag | Resize window |
+| Option+S | Show or hide the `magic` scratchpad |
+| Option+Shift+S | Move window to the `magic` scratchpad |
+| Option+period | Scrolling layout: scroll one column |
+| Option+comma | Scrolling layout: swap the column with the one on its left |
+| Option+R | Scrolling layout: next preset column width |
+| Option+Shift+R | Reload the config |
+| Option+Shift+E | Exit landfall |
+
+System Settings and Calculator float by default.
+
+## Windows and the mouse
+
+- Dragging a tiled window by its title bar onto another tile swaps the two on release.
+- Dragging the edge of a tiled window resizes the split on release.
+- A tiled window that resizes itself, for example with the zoom button, is put back on its tile. If the app insists on its size, landfall leaves it.
+- A special workspace is a scratchpad that opens on top of the current workspace.
+- On an empty workspace no window has the keyboard.
+
+## Scrolling layout
+
+`layout = scrolling` puts windows in columns on an endless horizontal strip, like Hyprland's scrolling layout. The screen shows a part of the strip, and the strip scrolls so the focused column is in view. Switch at run time with `landfall dispatch setlayout scrolling`.
+
+- A new window gets its own column after the focused one. A single column fills the screen.
+- The `scrolling { }` section takes Hyprland's options: `column_width`, `fullscreen_on_one_column`, `focus_fit_method`, `follow_focus`, `follow_min_visible`, `explicit_column_widths`, `wrap_focus`, `wrap_swapcol` and `direction`.
+- `layoutmsg` takes Hyprland's messages: `move`, `colresize`, `fit`, `fit_into_view`, `center`, `focus`, `promote`, `expel`, `consume`, `consume_or_expel`, `swapcol` and `inhibit_scroll`.
+- The window rule `scrolling_width 0.5` sets the starting column width of a window.
+- A column that is partly in view is cut off by the screen edge. A column that is fully out of view is parked in a bottom corner on its side, because macOS does not allow a window fully off-screen.
+- `direction = up` and `down` act as `right`. A fullscreen window leaves fullscreen when focus moves away. Pseudotiling is ignored in this layout.
+
 ## Command line
 
 `landfall <command>` sends a request to the running landfall.
@@ -177,8 +198,10 @@ landfall remembers which workspace, tile and size every window has, and puts the
 | `reload` | Read the config again |
 | `kill` | Stop landfall |
 | `stats`, `stats reset` | Show or clear timing statistics |
-| `version` | Show the version |
+| `version` | Show the version that runs |
 | `--batch "a ; b"` | Run several requests |
+
+`landfall --version` shows the version of the program itself. `landfall service` is described under [Start at login](#start-at-login).
 
 Add `-j` for JSON output from queries and `stats`.
 
@@ -191,6 +214,26 @@ landfall --batch "dispatch workspace 2 ; dispatch togglefloating"
 ```
 
 `focuswindow` takes `class:REGEX`, `title:REGEX` or `address:0xHEX`.
+
+## Try it safely
+
+`LANDFALL_DRY=1` watches and decides but never touches a window, a key or the mouse. Run `landfall clients` in another terminal to see what it would manage.
+
+`LANDFALL_ONLY` limits landfall to some apps. It takes a comma-separated list of app names, bundle ids or `pid:N`. Other windows are left alone.
+
+```sh
+LANDFALL_ONLY=Terminal,com.apple.TextEdit landfall
+```
+
+## How it works on macOS
+
+- landfall is not a compositor. It moves other apps' windows through the Accessibility API.
+- Hidden workspaces are parked in a bottom corner of the screen. A small sliver stays visible because macOS does not allow a window fully off-screen.
+- A window that leaves the view slides along its row to the screen edge, then jumps to its corner. A window that enters slides in along its row.
+- Borders are separate overlay windows drawn around each app window.
+- App windows get no blur, opacity, shadows or rounding from landfall.
+- Native macOS Spaces are not used.
+- By default an animation moves a window but does not resize it step by step. Resizing a browser or another heavy app on every frame stutters on macOS. `live_resize = true` turns it on anyway.
 
 ## Speed
 
@@ -209,16 +252,6 @@ Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapp
 - An idle landfall uses 0.0 % CPU and about 29 MB of memory.
 - `landfall stats` shows the same kind of numbers for your own session.
 
-## Differences from Hyprland on Linux
-
-- landfall is not a compositor. It moves other apps' windows through the Accessibility API.
-- Hidden workspaces are parked in a bottom corner of the screen. A small sliver stays visible because macOS does not allow a window fully off-screen.
-- A window that leaves the view slides along its row to the screen edge, then jumps to its corner. A window that enters slides in along its row.
-- Borders are separate overlay windows drawn around each app window.
-- App windows get no blur, opacity, shadows or rounding from landfall.
-- Native macOS Spaces are not used.
-- By default an animation moves a window but does not resize it step by step. Resizing a browser or another heavy app on every frame stutters on macOS. `live_resize = true` turns it on anyway.
-
 ## Known issues
 
 - A Chromium browser sometimes takes only about 30 position updates per second during a workspace switch. The delay is inside the browser, which waits for the window server after each move. Other apps in the same switch keep 60.
@@ -226,9 +259,19 @@ Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapp
 - In the scrolling layout with several real apps, a slide stopped for about half a second in 3 of 100 scrolls. The cause is not known yet.
 - Tested on one 60 Hz display only. Several displays and 120 Hz are implemented but not tested.
 
+## Security
+
+landfall needs Accessibility permission to move windows and sees key presses to find your binds. It stores none and never uses the network. [SECURITY.md](SECURITY.md) says what else to know and how to report a problem.
+
+Releases are built by [a public workflow](.github/workflows/release.yml), not on someone's computer. If you have the GitHub CLI, you can check a download:
+
+```sh
+gh attestation verify landfall-macos-arm64.tar.gz -R akunbeben/landfall
+```
+
 ## Contributing
 
-Bug reports and changes are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send one. Report a security problem as [SECURITY.md](SECURITY.md) describes, not in an issue.
+Bug reports and changes are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build landfall from source, test it and send a change. It is written in [Blood](https://github.com/anomalyco/blood) with a thin C shim.
 
 ## License
 
