@@ -13,6 +13,8 @@ WEAK void hm_post_coalesced(const hm_event *ev) { (void)ev; }
 WEAK double hm_window_radius(uint32_t wid) { (void)wid; return -1; }
 WEAK void hm_border_radius_changed(uint32_t wid, double radius) { (void)wid; (void)radius; }
 WEAK void hm_border_stack_dirty(void) {}
+WEAK void hm_border_displays_changed(void) {}
+WEAK void hm_clock_displays_changed(void) {}
 WEAK void hm_border_raised(uint32_t wid) { (void)wid; }
 WEAK void hm_border_animating(bool active) { (void)active; }
 WEAK void hm_window_press(uint32_t wid) { (void)wid; }

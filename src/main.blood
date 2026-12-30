@@ -448,7 +448,10 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
                 if sh.holding && sh.held.wid == raw.wid { sh.holding = false }
             }
             if hm.platform.to_event(raw) is .Some(ev) {
-                if ev is .MonitorsChanged(ms) { sh.lead_ns = frame_period_ns(ms) }
+                if ev is .MonitorsChanged(ms) {
+                    sh.lead_ns = frame_period_ns(ms)
+                    sh.eng.reset()
+                }
                 dispatch(mut sh, ev, now)
             }
         }

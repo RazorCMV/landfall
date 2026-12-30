@@ -26,8 +26,10 @@ priv fn claim(mut st: State, ws: u32) {
     let s = space_index(st, ws)
     if !is_visible(st, ws) && st.spaces[s].order.len() == 0 {
         let here = active_space(st)
-        st.spaces[s].monitor = st.mons[st.active_mon].info.id
+        st.spaces[s].monitor = bound_monitor(st, ws) ?? st.mons[st.active_mon].info.id
         st.spaces[s].park_right = ws > here
+        st.spaces[s].home = 0
+        st.spaces[s].home_shown = false
     }
 }
 
@@ -171,39 +173,69 @@ priv fn focus_monitor(mut st: State, m: u64, mut out: Vec<hm.Effect>) {
     }
 }
 
-/// Displays were added, removed or rearranged. A workspace of a removed monitor moves to
-/// the main one. A monitor that stays keeps its workspace.
+/// Displays were added, removed or rearranged. A workspace of a removed display moves to the
+/// main one and goes back when that display returns. A display that stays keeps its workspace.
 priv fn monitors_changed(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Effect>) {
-    if now.len() == 0 || same_monitors(st, now) { return }
-    let active_id = st.mons[st.active_mon].info.id
+    if now.len() == 0 { return }
+    if same_monitors(st, now) {
+        place_again(mut st, mut out)
+        return
+    }
+    assign_spaces(mut st, now, mut out)
+}
+
+/// After a config change: moves workspaces whose rule names another display now.
+priv fn follow_rules(mut st: State, mut out: Vec<hm.Effect>) {
+    let now: Vec<hm.Monitor> = []
+    for m in st.mons { now.push(m.info) }
+    let moved = st.spaces.any({ s => (bound_among(st.cfg, s.id, now) ?? s.monitor) != s.monitor })
+    if moved { assign_spaces(mut st, now, mut out) } else { relayout_all(mut st, .Move, mut out) }
+}
+
+/// Gives every workspace its display among `now`, and every display a workspace to show.
+priv fn assign_spaces(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Effect>) {
+    let active_key = display_key(st.mons[st.active_mon].info)
+    let active_ws = active_space(st)
     let old = std.mem.take(mut st.mons)
     let main = now[0].id
     for m in now { if m.is_main { main = m.id } }
     // Workspaces that lost their monitor while on screen are the first to be shown again.
     let orphans: Vec<u32> = []
     for o in old {
-        if !now.any({ m => m.id == o.info.id }) { orphans.push(o.ws) }
+        if display_index(now, display_key(o.info)).is_none() { orphans.push(o.ws) }
     }
-    for i in 0..st.spaces.len() {
-        let id = st.spaces[i].monitor
-        if !now.any({ m => m.id == id }) { st.spaces[i].monitor = main }
-    }
-    let taken: Vec<u32> = []
-    for o in old {
-        if now.any({ m => m.id == o.info.id }) { taken.push(o.ws) }
-    }
+    let active_stays = display_index(now, active_key).is_some()
+    let back: Vec<u32> = []
+    for m in now { back.push(returning(st, old, m)) }
+    for i in 0..st.spaces.len() { rehome(mut st, i, old, now, main) }
+    // What each monitor shows, 0 while undecided. What the user works in stays in view.
+    let shows: Vec<u32> = []
     for m in now {
-        if old.find_index({ o => o.info.id == m.id }) is .Some(i) {
-            st.mons.push(Mon { info: m, ws: old[i].ws, prev: old[i].prev, special: old[i].special })
-            continue
-        }
-        let ws = spare_space(st, taken, orphans)
-        taken.push(ws)
-        st.mons.push(Mon { info: m, ws })
+        let ws: u32 = 0
+        if active_stays && belongs(st, active_ws, m) { ws = active_ws }
+        if ws == 0 && old_index(old, m) is .Some(o) && belongs(st, old[o].ws, m) { ws = old[o].ws }
+        shows.push(ws)
     }
-    st.active_mon = mon_index(st, if now.any({ m => m.id == active_id }) { active_id } else { main })
+    for i in 0..now.len() {
+        if shows[i] == 0 && belongs(st, back[i], now[i]) { shows[i] = back[i] }
+        for o in old {
+            if shows[i] == 0 && display_index(now, display_key(o.info)).is_some() && belongs(st, o.ws, now[i]) { shows[i] = o.ws }
+        }
+        if shows[i] != 0 { continue }
+        if old_index(old, now[i]) is .Some(o) && belongs(st, old[o].prev, now[i]) { shows[i] = old[o].prev }
+        if shows[i] == 0 { shows[i] = spare_space(st, now[i].id, shows, orphans) }
+    }
+    for i in 0..now.len() {
+        let mon = Mon { info: now[i], ws: shows[i] }
+        if old_index(old, now[i]) is .Some(o) {
+            mon.special = old[o].special
+            if old[o].ws == shows[i] { mon.prev = old[o].prev }
+        }
+        st.mons.push(mon)
+    }
+    st.active_mon = mon_index(st, if display_index(now, active_key) is .Some(i) { now[i].id } else { main })
     let highest: u32 = 0
-    for t in taken { highest = std.num.max(highest, t) }
+    for ws in shows { highest = std.num.max(highest, ws) }
     ensure_spaces(mut st, highest)
     for i in 0..st.mons.len() {
         let s = space_index(st, st.mons[i].ws)
@@ -230,6 +262,100 @@ priv fn monitors_changed(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Ef
     focus_top(mut st, mut out)
 }
 
+/// The displays are as they were, but macOS may have moved windows since. The view stays.
+priv fn place_again(mut st: State, mut out: Vec<hm.Effect>) {
+    if st.drag.wid != 0 { return }
+    expect_echo(mut st)
+    for i in 0..st.wins.len() { st.wins[i].dirty = true }
+    for i in 0..st.spaces.len() {
+        let id = st.spaces[i].id
+        relayout(mut st, id, .None, mut out)
+    }
+}
+
+/// The display that the config wants a workspace on. `.None` without a rule.
+priv fn bound_among(cfg: hm.config.Config, ws: u32, mons: Vec<hm.Monitor>) -> Option<u32> {
+    if is_special(ws) || mons.len() == 0 { return .None }
+    let secondary: Option<bool> = .None
+    for r in cfg.workspace_rules { if ws >= r.first && ws <= r.last { secondary = .Some(r.secondary) } }
+    let .Some(other) = secondary else { return .None }
+    for m in mons { if m.is_main != other { return .Some(m.id) } }
+    // Only one display is left.
+    .Some(mons[0].id)
+}
+
+priv fn bound_monitor(st: State, ws: u32) -> Option<u32> {
+    let mons: Vec<hm.Monitor> = []
+    for m in st.mons { mons.push(m.info) }
+    bound_among(st.cfg, ws, mons)
+}
+
+/// `ws` is a normal workspace of display `m`.
+priv fn belongs(st: State, ws: u32, m: hm.Monitor) -> bool {
+    ws != 0 && !is_special(ws) && st.spaces[space_index(st, ws)].monitor == m.id
+}
+
+/// Names a display across a reconnect.
+priv fn display_key(m: hm.Monitor) -> u64 { if m.key != 0 { m.key } else { m.id.to_u64() } }
+
+priv fn display_index(now: Vec<hm.Monitor>, key: u64) -> Option<u64> {
+    for i in 0..now.len() { if display_key(now[i]) == key { return .Some(i) } }
+    .None
+}
+
+priv fn old_index(old: Vec<Mon>, m: hm.Monitor) -> Option<u64> {
+    for i in 0..old.len() { if display_key(old[i].info) == display_key(m) { return .Some(i) } }
+    .None
+}
+
+/// The workspace that a display showed when it was unplugged, else one with windows that
+/// belongs to it. 0 if the display never left or nothing waits for it.
+priv fn returning(st: State, old: Vec<Mon>, m: hm.Monitor) -> u32 {
+    if old_index(old, m).is_some() { return 0 }
+    let key = display_key(m)
+    let found: u32 = 0
+    for s in st.spaces {
+        if s.home != key { continue }
+        if s.home_shown { return s.id }
+        if found == 0 && s.order.len() > 0 { found = s.id }
+    }
+    found
+}
+
+/// Gives workspace `i` its monitor among `now`. A rule in the config has the last word.
+priv fn rehome(mut st: State, i: u64, old: Vec<Mon>, now: Vec<hm.Monitor>, main: u32) {
+    let id = st.spaces[i].id
+    settle_owner(mut st, i, old, now, main)
+    if bound_among(st.cfg, id, now) is .Some(m) { st.spaces[i].monitor = m }
+}
+
+priv fn settle_owner(mut st: State, i: u64, old: Vec<Mon>, now: Vec<hm.Monitor>, main: u32) {
+    let id = st.spaces[i].id
+    if display_index(now, st.spaces[i].home) is .Some(m) {
+        st.spaces[i].monitor = now[m].id
+        st.spaces[i].home = 0
+        st.spaces[i].home_shown = false
+        return
+    }
+    let from: Option<u64> = .None
+    for o in 0..old.len() { if old[o].info.id == st.spaces[i].monitor { from = .Some(o) } }
+    let .Some(o) = from else {
+        st.spaces[i].monitor = main
+        return
+    }
+    let key = display_key(old[o].info)
+    if display_index(now, key) is .Some(m) {
+        st.spaces[i].monitor = now[m].id
+        return
+    }
+    // The first display it had to leave is the one it returns to. The placeholder has id 0.
+    if st.spaces[i].home == 0 && !is_special(id) && old[o].info.id != 0 {
+        st.spaces[i].home = key
+        st.spaces[i].home_shown = old[o].ws == id
+    }
+    st.spaces[i].monitor = main
+}
+
 priv fn same_monitors(st: State, now: Vec<hm.Monitor>) -> bool {
     if now.len() != st.mons.len() { return false }
     for i in 0..now.len() {
@@ -238,13 +364,30 @@ priv fn same_monitors(st: State, now: Vec<hm.Monitor>) -> bool {
     true
 }
 
-/// A workspace for a new monitor: one that just lost its monitor, else a hidden empty
-/// one, else any hidden one, else a new one.
-priv fn spare_space(st: State, taken: Vec<u32>, orphans: Vec<u32>) -> u32 {
-    for id in orphans { if !taken.contains(id) { return id } }
-    for s in st.spaces { if !is_special(s.id) && !taken.contains(s.id) && s.order.len() == 0 { return s.id } }
-    for s in st.spaces { if !is_special(s.id) && !taken.contains(s.id) { return s.id } }
+/// A workspace for a display without one: one that just lost its display, else the first one
+/// that a rule puts there, else a hidden empty one, else any hidden one, else a new one. Never
+/// one that a rule keeps on another display.
+priv fn spare_space(st: State, mon: u32, taken: Vec<u32>, orphans: Vec<u32>) -> u32 {
+    let first: u32 = 0
+    let empty: u32 = 0
+    let ruled: u32 = 0
+    for s in st.spaces {
+        if is_special(s.id) || taken.contains(s.id) { continue }
+        let rule = has_rule(st.cfg, s.id)
+        if rule && s.monitor != mon { continue }
+        if orphans.contains(s.id) { return s.id }
+        if rule && ruled == 0 { ruled = s.id }
+        if s.order.len() == 0 && empty == 0 { empty = s.id }
+        if first == 0 { first = s.id }
+    }
+    if ruled != 0 { return ruled }
+    if empty != 0 { return empty }
+    if first != 0 { return first }
     let id: u32 = st.numbered + 1
-    while taken.contains(id) { id += 1 }
+    while taken.contains(id) || has_rule(st.cfg, id) { id += 1 }
     id
+}
+
+priv fn has_rule(cfg: hm.config.Config, ws: u32) -> bool {
+    cfg.workspace_rules.any({ r => ws >= r.first && ws <= r.last })
 }

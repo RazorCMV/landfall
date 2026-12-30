@@ -64,6 +64,7 @@ pub struct RawMonitor {
     vh: f64 = 0.0
     scale: f64 = 1.0
     hz: f64 = 60.0
+    key: u64 = 0
 }
 
 @repr(C) @derive(Copy)

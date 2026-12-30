@@ -229,6 +229,13 @@ pub fn Engine.sync(mut e: Engine, wid: u32, rect: hm.Rect) {
     }
 }
 
+/// macOS moved windows by itself, so no known position holds. Every new target goes out again,
+/// without an animation from a place where the window no longer is.
+pub fn Engine.reset(mut e: Engine) {
+    e.tracks.clear()
+    e.needs_tick = true
+}
+
 pub fn Engine.forget(mut e: Engine, wid: u32) {
     e.tracks.retain { t => t.wid != wid }
     e.needs_tick = true

@@ -20,6 +20,9 @@ void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double 
 void hm_border_frame_observed(uint32_t wid, double x, double y, double w, double h);
 // Thread-safe. Changes the native corner radius without replacing a pending frame.
 void hm_border_radius_changed(uint32_t wid, double radius);
+// Main thread. The display layout changed.
+void hm_border_displays_changed(void);
+void hm_clock_displays_changed(void);
 // Thread-safe. Coalesces changes to window order and visibility.
 void hm_border_stack_dirty(void);
 // Thread-safe. A raise puts the window above its ring. Moves the ring back on top at once.

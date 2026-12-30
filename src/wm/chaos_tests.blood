@@ -103,6 +103,12 @@ test "the state stays sound under any event order" {
                 hm.config.MouseBind { mods: hm.MOD_SUPER, button: 1, resize: true }
             ]
         }
+        if start % 2 == 0 {
+            cfg.workspace_rules = [
+                hm.config.WorkspaceRule { first: 1, last: 3, secondary: false }
+                hm.config.WorkspaceRule { first: 4, last: 10, secondary: true }
+            ]
+        }
         let st = State.new(cfg, [screen(1, 0.0, true)])
         for i in 0..400 {
             let ev = some_event(mut seed)

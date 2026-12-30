@@ -58,6 +58,7 @@ pub fn monitors() -> Vec<hm.Monitor> needs { Shim } {
             usable: hm.Rect { x: m.vx, y: m.vy, w: m.vw, h: m.vh }
             scale: m.scale
             hz: m.hz
+            key: m.key
         })
     }
     out

@@ -22,7 +22,7 @@ typedef struct window Window;
 
 enum { SCAN = 1, WORK = 2, SETTLE = 4 };
 enum { GEOMETRY = 1, TITLE = 2, FRAME = 8, MAKE_KEY = 16, CLOSE = 32,
-       MINIMIZE = 64, RESTORE = 128, RAISE = 256, MOTION = 512 };
+       MINIMIZE = 64, RESTORE = 128, RAISE = 256, MOTION = 512, RECHECK = 1024 };
 
 #define SETTLE_NS (70 * NSEC_PER_MSEC)
 
@@ -969,6 +969,11 @@ static void drain(void *ctx) {
         bool dragging = (flags & MOTION) && pressed == w->info.wid;
         os_unfair_lock_unlock(&lock);
         if (stop) break;
+        if (flags & RECHECK) {
+            // macOS moved windows for its own reasons. Nothing known about this one holds.
+            w->applied.wid = 0;
+            w->suppress_until = w->settle_at = 0;
+        }
         if ((flags & GEOMETRY) || ((flags & MOTION) && (!w->settle_at || dragging))) {
             hm_window_info now = w->info;
             if (read_info(w, &now)) publish_info(w, now, false, dragging);
@@ -1147,6 +1152,48 @@ extern id NSWorkspaceDidUnhideApplicationNotification;
 extern id NSWorkspaceActiveSpaceDidChangeNotification;
 extern id NSApplicationDidChangeScreenParametersNotification;
 
+// One plug or unplug arrives as a burst with half-done states in between. macOS then moves
+// windows by itself for a few seconds. Wait for the burst to end, and check again later.
+static const uint32_t display_checks_ms[] = {150, 850, 2000};
+static dispatch_source_t display_timer;
+static size_t display_check;
+
+static void displays_changed(void) {
+    display_check = 0;
+    dispatch_source_set_timer(display_timer, dispatch_time(DISPATCH_TIME_NOW, display_checks_ms[0] * NSEC_PER_MSEC),
+                              DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+}
+
+// NSScreen learns about displays from AppKit events, and nothing else here reads those.
+static void update_screens(void) {
+    id app = get(id, objc_getClass("NSApplication"), "sharedApplication");
+    id event;
+    while ((event = ((id (*)(id, SEL, unsigned long long, id, CFStringRef, BOOL))objc_msgSend)(
+                app, sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:"),
+                ~0ull, nil, kCFRunLoopDefaultMode, YES)))
+        call(void, app, "sendEvent:", id, event);
+}
+
+static void check_displays(void *unused) {
+    (void)unused;
+    void *pool = objc_autoreleasePoolPush();
+    bool first = display_check == 0;
+    size_t next = ++display_check;
+    update_screens();
+    if (first) hm_clock_displays_changed();
+    hm_border_displays_changed();
+    os_unfair_lock_lock(&lock);
+    for (App *a = apps; a; a = a->next)
+        for (Window *w = a->windows; w; w = w->next) request(w, GEOMETRY | RECHECK);
+    os_unfair_lock_unlock(&lock);
+    hm_post_coalesced(&(hm_event){.kind = HM_EV_MONITORS_CHANGED, .t_ns = hm_now_ns()});
+    // Reading the events above can report another change, which starts over.
+    if (display_check == next && next < sizeof display_checks_ms / sizeof *display_checks_ms)
+        dispatch_source_set_timer(display_timer, dispatch_time(DISPATCH_TIME_NOW, display_checks_ms[next] * NSEC_PER_MSEC),
+                                  DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+    objc_autoreleasePoolPop(pool);
+}
+
 static void notification(id self, SEL cmd, id note) {
     (void)self; (void)cmd;
     id name = get(id, note, "name");
@@ -1156,7 +1203,7 @@ static void notification(id self, SEL cmd, id note) {
         return;
     }
     if (CFEqual(name, NSApplicationDidChangeScreenParametersNotification)) {
-        hm_post_coalesced(&(hm_event){.kind = HM_EV_MONITORS_CHANGED, .t_ns = hm_now_ns()});
+        displays_changed();
         return;
     }
     id running = call(id, get(id, note, "userInfo"), "objectForKey:", id, NSWorkspaceApplicationKey);
@@ -1195,8 +1242,7 @@ static void subscribe(id center, id name) {
 
 static void reconfigured(CGDirectDisplayID display, CGDisplayChangeSummaryFlags flags, void *ctx) {
     (void)display; (void)ctx;
-    if (!(flags & kCGDisplayBeginConfigurationFlag))
-        hm_post_coalesced(&(hm_event){.kind = HM_EV_MONITORS_CHANGED, .t_ns = hm_now_ns()});
+    if (!(flags & kCGDisplayBeginConfigurationFlag)) displays_changed();
 }
 
 int32_t hm_window_start(void) {
@@ -1221,6 +1267,9 @@ int32_t hm_window_start(void) {
     subscribe(center, NSWorkspaceDidUnhideApplicationNotification);
     subscribe(center, NSWorkspaceActiveSpaceDidChangeNotification);
     subscribe(default_center(), NSApplicationDidChangeScreenParametersNotification);
+    display_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler_f(display_timer, check_displays);
+    dispatch_resume(display_timer);
     CGDisplayRegisterReconfigurationCallback(reconfigured, NULL);
     activate(get(id, ws, "frontmostApplication"));
     CFArrayRef running = get(CFArrayRef, ws, "runningApplications");
@@ -1236,6 +1285,9 @@ void hm_window_stop(void) {
     if (!listener) return;
     void *pool = objc_autoreleasePoolPush();
     CGDisplayRemoveReconfigurationCallback(reconfigured, NULL);
+    dispatch_source_cancel(display_timer);
+    dispatch_release(display_timer);
+    display_timer = NULL;
     call(void, get(id, workspace(), "notificationCenter"), "removeObserver:", id, listener);
     call(void, default_center(), "removeObserver:", id, listener);
     get(void, listener, "release");
@@ -1261,27 +1313,55 @@ static CGRect screen_rect(id screen, const char *name) {
 #endif
 }
 
+static uint64_t display_key(CGDirectDisplayID display) {
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(display);
+    if (!uuid) return 0;
+    CFUUIDBytes bytes = CFUUIDGetUUIDBytes(uuid);
+    CFRelease(uuid);
+    uint64_t half[2];
+    memcpy(half, &bytes, sizeof half);
+    return half[0] ^ half[1] * 0x9e3779b97f4a7c15ull;
+}
+
+// The NSScreen of a display, or nil while AppKit still has the old layout.
+static id screen_of(CFArrayRef screens, CGDirectDisplayID display, CGRect bounds) {
+    for (CFIndex i = 0; i < CFArrayGetCount(screens); ++i) {
+        id screen = (id)CFArrayGetValueAtIndex(screens, i);
+        id number = call(id, get(id, screen, "deviceDescription"), "objectForKey:", CFStringRef, CFSTR("NSScreenNumber"));
+        if (get(uint32_t, number, "unsignedIntValue") != display) continue;
+        return CGSizeEqualToSize(screen_rect(screen, "frame").size, bounds.size) ? screen : nil;
+    }
+    return nil;
+}
+
 uint64_t hm_monitors(hm_monitor *out, size_t cap) {
     void *pool = objc_autoreleasePoolPush();
     CFArrayRef screens = get(CFArrayRef, objc_getClass("NSScreen"), "screens");
-    size_t n = CFArrayGetCount(screens);
-    if (n > cap) n = cap;
-    CGDirectDisplayID main = CGMainDisplayID();
-    for (size_t i = 0; i < n; ++i) {
-        id screen = (id)CFArrayGetValueAtIndex(screens, i);
-        id desc = get(id, screen, "deviceDescription");
-        id number = call(id, desc, "objectForKey:", CFStringRef, CFSTR("NSScreenNumber"));
-        uint32_t display = get(uint32_t, number, "unsignedIntValue");
+    CGDirectDisplayID displays[16], main = CGMainDisplayID();
+    uint32_t found = 0;
+    if (CGGetActiveDisplayList(sizeof displays / sizeof *displays, displays, &found)) found = 0;
+    size_t n = 0;
+    for (uint32_t i = 0; i < found && n < cap; ++i) {
+        CGDirectDisplayID display = displays[i];
+        if (CGDisplayMirrorsDisplay(display) != kCGNullDirectDisplay) continue;
         CGRect bounds = CGDisplayBounds(display);
-        CGRect full = screen_rect(screen, "frame"), visible = screen_rect(screen, "visibleFrame");
-        double hz = get(long, screen, "maximumFramesPerSecond");
-        out[i] = (hm_monitor){
+        id screen = screen_of(screens, display, bounds);
+        // Without a screen, leave room for the menu bar. The next check corrects it.
+        double top = 24, left = 0, w = bounds.size.width, h = bounds.size.height - top, scale = 1, hz = 0;
+        if (screen) {
+            CGRect full = screen_rect(screen, "frame"), visible = screen_rect(screen, "visibleFrame");
+            left = CGRectGetMinX(visible) - CGRectGetMinX(full);
+            top = CGRectGetMaxY(full) - CGRectGetMaxY(visible);
+            w = visible.size.width;
+            h = visible.size.height;
+            scale = get(double, screen, "backingScaleFactor");
+            hz = get(long, screen, "maximumFramesPerSecond");
+        }
+        out[n++] = (hm_monitor){
             .id = display, .is_main = display == main,
             .x = bounds.origin.x, .y = bounds.origin.y, .w = bounds.size.width, .h = bounds.size.height,
-            .vx = bounds.origin.x + CGRectGetMinX(visible) - CGRectGetMinX(full),
-            .vy = bounds.origin.y + CGRectGetMaxY(full) - CGRectGetMaxY(visible),
-            .vw = visible.size.width, .vh = visible.size.height,
-            .scale = get(double, screen, "backingScaleFactor"), .hz = hz > 0 ? hz : 60
+            .vx = bounds.origin.x + left, .vy = bounds.origin.y + top, .vw = w, .vh = h,
+            .scale = scale, .hz = hz > 0 ? hz : 60, .key = display_key(display)
         };
     }
     objc_autoreleasePoolPop(pool);

@@ -141,6 +141,7 @@ exec-once = open -a TextEdit
 
 - `class` matches the bundle id or the app name. Window rules can match `class` and `title` only.
 - The rule action `unmanaged` is a hyprmac addition. It leaves a window alone.
+- `workspace = r[1-3], monitor:primary` and `workspace = r[4-10], monitor:secondary` split the workspaces between two displays. Primary is the main display in System Settings. While only one display is connected, it holds them all. Other workspace rules are ignored.
 - `live_resize = false` is the default. A window takes its new size at once and only its position is animated. `true` resizes on every frame, as Hyprland looks.
 - The `dwindle`, `master` and `decoration` sections are read too. `rounding = auto` follows each window’s corners when macOS reports them. Set a radius in points to override it, or use `0` for square borders.
 - Settings that hyprmac does not support are ignored without an error. This includes `monitor`, `env`, `source` and `resize_on_border`.

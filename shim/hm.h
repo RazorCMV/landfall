@@ -79,6 +79,7 @@ typedef struct {
     double vx, vy, vw, vh; // usable frame (menu bar and Dock removed)
     double scale;
     double hz;
+    uint64_t key; // Same for one physical display after a reconnect, unlike id. 0 when unknown.
 } hm_monitor;
 
 typedef struct {

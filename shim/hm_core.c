@@ -146,8 +146,20 @@ void hm_frame_clock(int32_t on) {
     }
     os_unfair_lock_unlock(&lock);
     hm_border_animating(on != 0);
-    if (!on) CVDisplayLinkStop(display);
+    if (!on) {
+        if (display) CVDisplayLinkStop(display);
+    }
     else if (CVDisplayLinkStart(display) != kCVReturnSuccess) hm_frame_clock(0);
+}
+
+// The link is tied to the displays it was made for. It can go silent when one is unplugged,
+// and an animation would then stop half way.
+void hm_clock_displays_changed(void) {
+    if (!display) return;
+    CVDisplayLinkStop(display);
+    CVDisplayLinkRelease(display);
+    display = NULL;
+    if (!prepare_clock() || (ticking && CVDisplayLinkStart(display) != kCVReturnSuccess)) hm_frame_clock(0);
 }
 
 static void quit(void *unused) {

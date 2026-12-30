@@ -200,6 +200,17 @@ pub struct WindowRule {
     title: str = ""
 }
 
+/// `workspace = r[1-3], monitor:primary`. The names are a hyprmac extension: display ids and
+/// connector names do not survive a reconnect on macOS.
+@derive(Copy, Eq, Show)
+pub struct WorkspaceRule {
+    /// First and last workspace id, both included.
+    first: u32
+    last: u32
+    /// true: the first display that is not the main one. The main one stands in while there is none.
+    secondary: bool
+}
+
 pub struct Config {
     general: General = General {}
     decoration: Decoration = Decoration {}
@@ -211,6 +222,8 @@ pub struct Config {
     binds: Vec<Bind> = []
     mouse_binds: Vec<MouseBind> = []
     rules: Vec<WindowRule> = []
+    /// The last rule that covers a workspace wins.
+    workspace_rules: Vec<WorkspaceRule> = []
     exec_once: Vec<str> = []
     /// Number of workspaces created at start.
     workspaces: u32 = 10

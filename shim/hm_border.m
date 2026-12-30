@@ -55,7 +55,6 @@ static bool scheduled;
 static HMBorderPanel *legacy;
 static NSRect *screens;
 static NSUInteger screen_count;
-static id screen_observer;
 // Optional SkyLight calls. Without them the ring depends on Accessibility reports and the stack scan.
 // AppKit consumes the events of the main connection, so the reports get a connection of their own.
 static int reports;
@@ -577,7 +576,7 @@ void hm_border_clear(void) {
     while (rings) hm_border_detach(rings->wid);
 }
 
-static void screens_changed(void) {
+void hm_border_displays_changed(void) {
     NSArray<NSScreen *> *current = NSScreen.screens;
     NSRect *frames = calloc(current.count, sizeof(*frames));
     if (!frames) return;
@@ -607,10 +606,7 @@ int32_t hm_border_start(void) {
         dispatch_resume(stack_timer);
         CFRunLoopAddSource(CFRunLoopGetMain(), updates, kCFRunLoopCommonModes);
         start_reports();
-        screens_changed();
-        screen_observer = [NSNotificationCenter.defaultCenter
-            addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil
-            queue:nil usingBlock:^(NSNotification *note) { (void)note; screens_changed(); }];
+        hm_border_displays_changed();
     }
     return 0;
 }
@@ -641,8 +637,6 @@ void hm_border_stop(void) {
     updates = NULL;
     scheduled = false;
     @autoreleasepool {
-        [NSNotificationCenter.defaultCenter removeObserver:screen_observer];
-        screen_observer = nil;
         [legacy close];
         [legacy release];
         legacy = nil;

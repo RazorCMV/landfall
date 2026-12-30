@@ -181,3 +181,41 @@ priv fn match_rule(mut c: Config, value: str) fails { Bad } {
         c.rules.push(WindowRule { action: action.clone(), class: class.clone(), title: title.clone() })
     }
 }
+
+/// `3, monitor:primary` or `r[4-10], monitor:secondary`. Other selectors, monitor names and
+/// rules are skipped, so a config from Linux still loads.
+priv fn workspace_rule(mut c: Config, value: str) fails { Bad } {
+    let f = fields(value)
+    if f.len() < 2 || f[0].is_empty() { fail Bad { why: "workspace needs a workspace and a rule" } }
+    let which = f[0].clone()
+    let first: u32 = 0
+    let last: u32 = 0
+    if which.starts_with("r[") && which.ends_with("]") {
+        let span: str = which[2..which.len() - 1].clone()
+        let ends = span.split("-")
+        if ends.len() != 2 { fail Bad { why: "a workspace range looks like r[1-3]" } }
+        first = workspace_id(ends[0])?
+        last = workspace_id(ends[1])?
+        if first > last { fail Bad { why: "a workspace range starts with the lower number" } }
+    } else {
+        first = workspace_id(which) catch { Bad { .. } => { return } }
+        last = first
+    }
+    for i in 1..f.len() {
+        match f[i] {
+            "monitor:primary" => { c.workspace_rules.push(WorkspaceRule { first, last, secondary: false }) }
+            "monitor:secondary" => { c.workspace_rules.push(WorkspaceRule { first, last, secondary: true }) }
+            _ => {}
+        }
+    }
+}
+
+priv fn workspace_id(s: str) -> u32 fails { Bad } {
+    let why = "a workspace number goes from 1 to 100"
+    let n = std.num.parse_u64(s.trim()) catch {
+        std.Malformed { .. } => { fail Bad { why } }
+        std.Overflow { .. } => { fail Bad { why } }
+    }
+    if n == 0 || n > 100 { fail Bad { why } }
+    n.to_u32()
+}

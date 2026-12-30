@@ -108,6 +108,7 @@ priv fn keyword(mut p: Parser, key: str, value: str) -> bool fails { Bad } {
         "bezier" => bezier(mut p.config, value)?
         "animation" => animation(mut p.config, value)?
         "windowrule" | "windowrulev2" => window_rule(mut p.config, value)?
+        "workspace" => workspace_rule(mut p.config, value)?
         _ => { return false }
     }
     true

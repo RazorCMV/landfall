@@ -238,3 +238,170 @@ test "side by side displays only exchange focus horizontally despite a vertical 
     assert active(st) == 1 && snapshot(st).active_workspace == 1
     assert_sound(st)
 }
+
+/// The external display of a laptop. macOS may give it another id each time.
+priv fn external(id: u32) -> hm.Monitor {
+    let m = screen(id, 1000.0, false)
+    m.key = 77
+    m
+}
+
+priv fn laptop() -> hm.Monitor {
+    let m = screen(1, 0.0, true)
+    m.key = 55
+    m
+}
+
+/// Window 1 on the laptop, windows 2 and 3 on the external display.
+priv fn docked() -> State {
+    let st = State.new(hm.config.Config {}, [laptop(), external(2)])
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .FocusMonitor(.Right))
+    let _ = open(mut st, 2)
+    let _ = open(mut st, 3)
+    st
+}
+
+test "a display that returns gets its workspace and windows back" {
+    let st = docked()
+    let before = at(st, 2)
+    let _ = step(mut st, .MonitorsChanged([laptop()]), 0)
+    assert rect(st, 2).is_none() && ws_of(st, 2) == 2
+    assert_sound(st)
+    let _ = step(mut st, .MonitorsChanged([laptop(), external(9)]), LATER)
+    assert at(st, 2) == before && ws_of(st, 2) == 2 && view(st, 3).monitor == 9
+    assert rect(st, 1).is_some() && view(st, 1).monitor == 1
+    assert_sound(st)
+}
+
+test "a workspace in use on the laptop goes back too, and the laptop shows its own again" {
+    let st = docked()
+    let _ = step(mut st, .MonitorsChanged([laptop()]), 0)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    assert rect(st, 2).is_some() && rect(st, 1).is_none()
+    let _ = step(mut st, .MonitorsChanged([laptop(), external(2)]), LATER)
+    assert view(st, 2).monitor == 2 && rect(st, 2).is_some() && rect(st, 1).is_some()
+    assert_sound(st)
+}
+
+test "unplugging twice still finds the way back" {
+    let st = docked()
+    for i in 1u64..=3 {
+        let _ = step(mut st, .MonitorsChanged([laptop()]), i * LATER)
+        assert_sound(st)
+        let _ = step(mut st, .MonitorsChanged([laptop(), external(2 + i.to_u32())]), i * LATER + 500_000_000)
+        assert ws_of(st, 2) == 2 && rect(st, 2).is_some() && rect(st, 1).is_some()
+        assert_sound(st)
+    }
+}
+
+test "an id that moves to another display does not take its workspaces along" {
+    let st = docked()
+    let other = external(2)
+    other.key = 88
+    let _ = step(mut st, .MonitorsChanged([laptop(), other]), 0)
+    assert view(st, 1).monitor == 1 && rect(st, 1).is_some()
+    assert_sound(st)
+    let _ = step(mut st, .MonitorsChanged([laptop(), external(3)]), LATER)
+    assert view(st, 2).monitor == 3 && rect(st, 2).is_some()
+    assert_sound(st)
+}
+
+test "windows that macOS moved after a display change all go home" {
+    let st = docked()
+    let eng = hm.anim.Engine.new(hm.config.Animations {})
+    let frames: Vec<hm.Placement> = []
+    let one: Vec<hm.Monitor> = [laptop()]
+    feed(mut eng, step(mut st, .MonitorsChanged(one.clone()), 0), 0)
+    eng.tick(LATER, mut frames)
+    eng.tick(2 * LATER, mut frames)
+    let home = view(st, 1).rect
+    let corner = view(st, 2).rect
+    // The same list again is the later check. Even a hidden window gets its frame again.
+    eng.reset()
+    feed(mut eng, step(mut st, .MonitorsChanged(one.clone()), 3 * LATER), 3 * LATER)
+    eng.tick(3 * LATER, mut frames)
+    assert frames.len() == 3 && !eng.active()
+    for f in frames {
+        if f.wid == 1 { assert f.rect == home }
+        if f.wid == 2 { assert f.rect == corner }
+    }
+    assert_sound(st)
+}
+
+/// Workspaces 1 to 3 on the main display, 4 to 10 on the other one.
+priv fn split_cfg() -> hm.config.Config {
+    hm.config.Config {
+        workspace_rules: [
+            hm.config.WorkspaceRule { first: 1, last: 3, secondary: false }
+            hm.config.WorkspaceRule { first: 4, last: 10, secondary: true }
+        ]
+    }
+}
+
+/// An external display that is the main one while it is plugged in, beside the laptop.
+priv fn big() -> hm.Monitor {
+    let m = external(2)
+    m.is_main = true
+    m
+}
+
+priv fn aside() -> hm.Monitor {
+    let m = laptop()
+    m.is_main = false
+    m
+}
+
+priv fn shown_on(st: State, mon: u32) -> i32 {
+    for m in snapshot(st).workspaces { if m.monitor == mon && m.active && m.id > 0 { return m.id } }
+    0
+}
+
+test "workspace rules split the workspaces between two displays" {
+    let st = State.new(split_cfg(), [big(), aside()])
+    assert shown_on(st, 2) == 1 && shown_on(st, 1) == 4
+    for id in 1u32..=10 {
+        let _ = run(mut st, .Workspace(.Id(id)))
+        let _ = open(mut st, id)
+        assert view(st, id).monitor == (if id <= 3 { 2 } else { 1 })
+    }
+    assert shown_on(st, 2) == 3 && shown_on(st, 1) == 10
+    assert_sound(st)
+}
+
+test "workspace rules hold when the main display is unplugged and returns" {
+    let st = State.new(split_cfg(), [big(), aside()])
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(4)))
+    let _ = open(mut st, 4)
+    let _ = step(mut st, .MonitorsChanged([laptop()]), LATER)
+    assert view(st, 1).monitor == 1 && view(st, 4).monitor == 1 && rect(st, 4).is_some()
+    assert_sound(st)
+    // Work goes on in workspace 1 on the laptop. It moves over with the user.
+    let _ = run(mut st, .Workspace(.Id(1)))
+    let _ = step(mut st, .MonitorsChanged([big(), aside()]), 2 * LATER)
+    assert view(st, 1).monitor == 2 && rect(st, 1).is_some() && active(st) == 1
+    assert view(st, 4).monitor == 1 && rect(st, 4).is_some()
+    assert_sound(st)
+}
+
+test "a reload with workspace rules moves the workspaces at once" {
+    let st = State.new(hm.config.Config {}, [big(), aside()])
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let _ = open(mut st, 2)
+    let _ = run(mut st, .Workspace(.Id(5)))
+    let _ = open(mut st, 5)
+    let _ = step(mut st, .Reload(split_cfg()), 0)
+    assert view(st, 1).monitor == 2 && view(st, 2).monitor == 2 && view(st, 5).monitor == 1
+    assert rect(st, 5).is_some() && active(st) == 5
+    assert_sound(st)
+    assert step(mut st, .Reload(split_cfg()), 0).len() == 0
+}
+
+test "a display without a rule of its own gets a workspace that no rule claims" {
+    let cfg = hm.config.Config { workspace_rules: [hm.config.WorkspaceRule { first: 1, last: 10, secondary: false }] }
+    let st = State.new(cfg, [big(), aside()])
+    assert shown_on(st, 2) == 1 && shown_on(st, 1) == 11
+    assert_sound(st)
+}

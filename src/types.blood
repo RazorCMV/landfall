@@ -57,6 +57,8 @@ pub struct Monitor {
     usable: Rect = Rect {}
     scale: f64 = 1.0
     hz: f64 = 60.0
+    /// Names one physical display. macOS may give it another `id` after a reconnect. 0 when unknown.
+    key: u64 = 0
 }
 
 /// Facts from the platform. The window manager core turns these into `Effect`s.
@@ -79,6 +81,7 @@ pub enum Event {
     NativeFullscreen { wid: u32, on: bool }
     /// A configured keybind fired. `id` is the index into `Config.binds`.
     Hotkey { id: u32, repeat: bool }
+    /// Also sent again with the same list once macOS has finished moving windows around.
     MonitorsChanged(Vec<Monitor>)
     MouseMoved { x: f64, y: f64 }
     /// Mouse bind (`bindm`) gestures. `button`: 0 left, 1 right. `wid`: window under the cursor.

@@ -45,7 +45,6 @@ test "events that change nothing cause nothing" {
     assert step(mut st, .AppHidden(99), 0).len() == 0
     let same = at(st, 1)
     assert step(mut st, .WindowMoved { wid: 1, rect: same }, 0).len() == 0
-    assert step(mut st, .MonitorsChanged([screen(1, 0.0, true)]), 0).len() == 0
     assert step(mut st, .MonitorsChanged([]), 0).len() == 0
     assert step(mut st, .Reload(hm.config.Config {}), 0).len() == 0
     assert step(mut st, .Hotkey { id: 7, repeat: false }, 0).len() == 0

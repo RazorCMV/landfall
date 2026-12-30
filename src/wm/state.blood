@@ -50,6 +50,9 @@ priv struct Space {
     /// Name of a special workspace.
     name: str = ""
     monitor: u32 = 0
+    /// Key of the unplugged display it belongs to, 0 if none, and whether it was on show there.
+    home: u64 = 0
+    home_shown: bool = false
     tree: hm.layout.Tree
     /// Windows present on the workspace, least recently focused first.
     /// Doubles as focus history and floating z-order.
@@ -137,13 +140,19 @@ pub fn State.new(cfg: hm.config.Config, monitors: Vec<hm.Monitor>) -> State {
     }
     for m in monitors {
         if m.is_main { st.active_mon = st.mons.len() }
-        st.mons.push(Mon { info: m, ws: st.mons.len().to_u32() + 1 })
+        st.mons.push(Mon { info: m, ws: 0 })
     }
     let count = st.mons.len().to_u32()
     ensure_spaces(mut st, if cfg.workspaces > count { cfg.workspaces } else { count })
+    let shows: Vec<u32> = []
     for i in 0..st.mons.len() {
-        let s = space_index(st, st.mons[i].ws)
-        st.spaces[s].monitor = st.mons[i].info.id
+        let id = st.mons[i].info.id
+        let ws = spare_space(st, id, shows, [])
+        shows.push(ws)
+        ensure_spaces(mut st, ws)
+        st.mons[i].ws = ws
+        let s = space_index(st, ws)
+        st.spaces[s].monitor = id
     }
     let active = active_space(st)
     for i in 0..st.spaces.len() {
@@ -282,7 +291,7 @@ priv fn special_space(mut st: State, name: str) -> u32 {
 priv fn ensure_spaces(mut st: State, count: u32) {
     while st.numbered < count {
         st.numbered += 1
-        let owner = st.mons[st.active_mon].info.id
+        let owner = bound_monitor(st, st.numbered) ?? st.mons[st.active_mon].info.id
         st.spaces.push(Space {
             id: st.numbered
             monitor: owner

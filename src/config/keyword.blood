@@ -44,6 +44,11 @@ priv fn opt_apply(mut c: Config, name: str, value: str) fails { Bad } {
             window_rule(mut c, value)?
             if c.rules.len() == before { fail Bad { why: "hyprmac cannot check this window match" } }
         }
+        "workspace" => {
+            let before = c.workspace_rules.len()
+            workspace_rule(mut c, value)?
+            if c.workspace_rules.len() == before { fail Bad { why: "use monitor:primary or monitor:secondary" } }
+        }
         // `exec_once` only runs at start, so adding to it now would do nothing.
         "exec" | "exec-once" => { fail Bad { why: "use dispatch exec to run a command" } }
         "workspaces" => { fail Bad { why: "this option cannot be changed" } }
