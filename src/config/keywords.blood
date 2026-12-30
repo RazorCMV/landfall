@@ -5,7 +5,7 @@ namespace hm.config
 priv fn bind(mut c: Config, flags: str, value: str) fails { Bad } {
     let f = fields(value)
     let mouse = flags.contains("m")
-    let at: u64 = if flags.contains("d") && !mouse { 3 } else { 2 }
+    let at: u64 = if flags.contains("d") { 3 } else { 2 }
     if f.len() <= at { fail Bad { why: "bind needs modifiers, a key and a dispatcher" } }
     let key = std.text.ascii_lower_str(f[1])
     if mouse {

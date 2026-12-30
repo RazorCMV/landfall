@@ -181,6 +181,14 @@ test "mouse binds" {
     assert p.config.mouse_binds[1] == MouseBind { mods: hm.MOD_ALT | hm.MOD_SHIFT, button: 1, resize: true }
 }
 
+test "mouse binds with description flag" {
+    let p = parse("bindmd = ALT, mouse:272, Move window, movewindow\nbinddm = SUPER, mouse:273, Resize window, resizewindow")
+    assert p.errors.len() == 0
+    assert p.config.mouse_binds.len() == 2
+    assert p.config.mouse_binds[0] == MouseBind { mods: hm.MOD_ALT, button: 0, resize: false }
+    assert p.config.mouse_binds[1] == MouseBind { mods: hm.MOD_SUPER, button: 1, resize: true }
+}
+
 test "linux only keys are skipped without errors" {
     let p = parse("bind = , XF86AudioPlay, exec, x\nbindel = ,XF86AudioRaiseVolume, exec, x\nbind = SUPER, mouse_down, workspace, e+1\nbindl = , switch:Lid Switch, exec, x")
     assert p.errors.len() == 0
