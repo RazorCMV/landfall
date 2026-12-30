@@ -39,7 +39,9 @@ SLOW_MS = 80
 MAX_LATENCY_FRAMES = 2.0            # median, dispatch to first real change
 MAX_WORST_LATENCY_MS = 100.0
 MAX_IPC_MS = 5.0
-MIN_RATE = 0.8                      # share of refreshes that show a new position
+# Share of refreshes that show a new position. 0.8 would accept 60 a second on a 75 Hz display,
+# which is what a clock that follows a 60 Hz display beside it gives.
+MIN_RATE = 0.9
 MAX_GAP_FRAMES = 3                  # positions change once per refresh, so gaps are whole frames
 
 CONFIG = """
@@ -67,6 +69,10 @@ animations {{
     animation = workspaces, 1, {ds}, linear
 }}
 """
+
+# With several displays each one shows a workspace of its own. This keeps the numbered ones on the
+# main display, so that `workspace 2` hides workspace 1 whatever is connected.
+ON_MAIN = "workspace = r[1-10], monitor:primary\n"
 
 results = []
 numbers = []
@@ -179,15 +185,18 @@ def others():
     return out
 
 
-def screen():
-    every = json.loads(subprocess.check_output([WINPOS, "--screens"]))
-    if len(every) > 1:
-        print(f"NOTE  {len(every)} displays are connected. The suite looks at the main one and was only checked with one.", flush=True)
-    s = every[0]
-    return s, (s["x"], s["y"], s["w"], s["h"]), (s["vx"], s["vy"], s["vw"], s["vh"])
+def frame_of(s):
+    return s["x"], s["y"], s["w"], s["h"]
 
 
-SCREEN, FULL, USABLE = screen()
+def usable_of(s):
+    return s["vx"], s["vy"], s["vw"], s["vh"]
+
+
+# The main display comes first. Every scenario except `displays` keeps its workspaces there.
+SCREENS = json.loads(subprocess.check_output([WINPOS, "--screens"]))
+SCREEN = SCREENS[0]
+FULL, USABLE = frame_of(SCREEN), usable_of(SCREEN)
 FRAME_MS = 1000 / SCREEN["hz"]
 
 
@@ -198,16 +207,29 @@ def inset(r, d):
 TILED_ALONE = inset(USABLE, EDGE)
 
 
-def visible(r):
-    """Width and height of the part of r that is on the screen."""
-    w = min(r[0] + r[2], FULL[0] + FULL[2]) - max(r[0], FULL[0])
-    h = min(r[1] + r[3], FULL[1] + FULL[3]) - max(r[1], FULL[1])
+def visible(r, on=FULL):
+    """Width and height of the part of r that is on a display."""
+    w = min(r[0] + r[2], on[0] + on[2]) - max(r[0], on[0])
+    h = min(r[1] + r[3], on[1] + on[3]) - max(r[1], on[1])
     return max(w, 0), max(h, 0)
 
 
-def parked(r):
-    w, h = visible(r)
-    return w <= SLIVER and h <= SLIVER and r[1] > FULL[1] + FULL[3] / 2
+def parked(r, home=FULL):
+    """In a bottom corner of its display, and no more than a sliver of it on any display."""
+    shown = [visible(r, frame_of(q)) for q in SCREENS]
+    return all(min(w, h) == 0 or (w <= SLIVER and h <= SLIVER) for w, h in shown) and r[1] > home[1] + home[3] / 2
+
+
+def display_toward(d, start=SCREEN):
+    """The nearest display in direction d that shares a stretch of that edge. None without one."""
+    a, best = frame_of(start), None
+    for q in SCREENS:
+        b = frame_of(q)
+        ahead = {"l": a[0] - b[0] + (a[2] - b[2]) / 2, "r": b[0] - a[0] + (b[2] - a[2]) / 2,
+                 "u": a[1] - b[1] + (a[3] - b[3]) / 2, "d": b[1] - a[1] + (b[3] - a[3]) / 2}[d]
+        if q is not start and ahead > 0 and shared(a, b, 1 if d in "lr" else 0) > 0 and (best is None or ahead < best[0]):
+            best = ahead, q
+    return best and best[1]
 
 
 def shared(a, b, axis):
@@ -232,11 +254,10 @@ def beside(rects, wid, d):
     return out
 
 
-def need_tiled(rects, between=BETWEEN):
+def need_tiled(rects, between=BETWEEN, inner=TILED_ALONE):
     """The windows fill the usable area with the configured gaps."""
     need(rects, "no windows")
     BETWEEN = between
-    inner = TILED_ALONE
     for wid, r in rects.items():
         out = max(inner[0] - r[0], inner[1] - r[1], r[0] + r[2] - inner[0] - inner[2], r[1] + r[3] - inner[1] - inner[3])
         need(out <= TOL, f"window {wid} {fmt(r)} is {out:g} pt outside the gapped area {fmt(inner)}")
@@ -286,9 +307,9 @@ class App:
 class Session:
     """A daemon with its own config and socket, plus test windows."""
 
-    def __init__(self, windows, anim=False, live=True, extra="", follow=0, anim_ms=ANIM_MS):
+    def __init__(self, windows, anim=False, live=True, extra="", follow=0, anim_ms=ANIM_MS, on_main=True):
         self.windows, self.anim, self.live = windows, anim, live
-        self.extra, self.follow, self.anim_ms = extra, follow, anim_ms
+        self.extra, self.follow, self.anim_ms = (ON_MAIN if on_main else "") + extra, follow, anim_ms
         self.apps = []
 
     def __enter__(self):
@@ -555,12 +576,25 @@ def tiling():
 def focus():
     with Session(4) as s:
         rects = s.real()
-        moved, edges, bad_edges = {}, 0, []
+        moved, edges, crossed, bad_edges = {}, 0, 0, []
         # In the dwindle spiral this walk makes at least one real move each way.
         for d in "lllrdrluludrdrr":
             before = s.active()
             allowed = beside(rects, before, d)
             at_edge = not allowed
+            if at_edge and display_toward(d):
+                # Focus goes on to the next display, which has no window. The way back leads to the
+                # window it came from.
+                crossed += 1
+                try:
+                    s.do("movefocus", d)
+                    there = s.active(), s.key(), focused_display(s) == frame_of(display_toward(d))[:2]
+                    s.do("movefocus", {"l": "r", "r": "l", "u": "d", "d": "u"}[d])
+                    if there != (0, 0, True) or s.active() != before or s.key() != before:
+                        bad_edges.append(f"{d} from {before}: on the next display (active, keyboard, right display) is {there}, back again active is {s.active()}, keyboard in {s.key()}")
+                except Exception as e:
+                    bad_edges.append(f"{d} {e}")
+                continue
             if at_edge:
                 allowed = [before]
             try:
@@ -587,9 +621,9 @@ def focus():
                 need(not m["bad"], "; ".join(m["bad"]))
                 need(m["moves"], "focus never moved")
                 c.note = f"{m['moves']} moves"
-        with case("focus: with nothing in that direction, focus stays") as c:
+        with case("focus: at the edge focus stays, or goes to the display there and back") as c:
             need(not bad_edges, "; ".join(bad_edges))
-            c.note = f"{edges} presses"
+            c.note = f"{edges} presses without a display there, {crossed} with one"
         with case("focus: moving focus does not move windows"):
             need_same(s.real(), rects, "bounds")
         with case("focus: cyclenext visits every window"):
@@ -598,6 +632,11 @@ def focus():
                 s.do("cyclenext")
                 seen.add(s.active())
             need(seen == set(rects), f"visited {sorted(seen)} of {sorted(rects)}")
+
+
+def focused_display(s):
+    """Origin of the display that landfall works on."""
+    return next((m["x"], m["y"]) for m in s.json("monitors") if m["focused"])
 
 
 def movement():
@@ -674,6 +713,77 @@ def workspaces():
             need_tiled({w: after[w] for w in (me, gone)})
 
 
+def displays():
+    """Several displays without a workspace rule: each one shows a workspace of its own."""
+    if len(SCREENS) < 2:
+        print("NOTE  displays: only one display is connected, so nothing was tested", flush=True)
+        return
+    with Session(3, on_main=False) as s:
+        home = s.real()
+        mons = {(m["x"], m["y"]): m["activeWorkspace"]["id"] for m in s.json("monitors")}
+        main = mons[FULL[:2]]
+        for other in SCREENS[1:]:
+            full, area = frame_of(other), inset(usable_of(other), EDGE)
+            name = f"{full[2]:g}x{full[3]:g}"
+            there = str(mons[tuple(map(int, full[:2]))])
+            with case(f"displays: {name} shows a workspace of its own, and going there moves no window"):
+                need(int(there) != main, f"both show workspace {main}")
+                need_same(s.do("workspace", there), home, "bounds")
+                need(focused_display(s) == full[:2], f"landfall works on the display at {focused_display(s)}")
+                need(s.active() == s.key() == 0, f"active is {s.active()}, keyboard in {s.key()}")
+            with case(f"displays: a new window on {name} fills it"):
+                new = s.open()
+                need_tiled({new: s.real()[new]}, inner=area)
+                need_same({w: q for w, q in s.real().items() if w != new}, home, "the other display")
+                need_rings(s, s.wids())
+            with case(f"displays: movetoworkspace takes a window to {name} and both sides tile"):
+                s.do("workspace", str(main))
+                me = s.active()
+                after = s.do("movetoworkspace", there)
+                need_tiled({w: after[w] for w in (me, new)}, inner=area)
+                need_tiled({w: q for w, q in after.items() if w not in (me, new)})
+                need(s.active() == s.key() == me, f"active is {s.active()}, keyboard in {s.key()}, expected {me}")
+            with case(f"displays: a hidden workspace of {name} is parked where no display shows it"):
+                before = s.real()
+                after = s.do("workspace", "9")
+                bad = [fmt(after[w]) for w in (me, new) if not parked(after[w], full)]
+                need(not bad, f"not parked: {' '.join(bad)}")
+                need_same({w: q for w, q in after.items() if w not in (me, new)}, {w: q for w, q in before.items() if w not in (me, new)}, "the main display")
+                need_same(s.do("workspace", there), before, "after coming back", tol=0.5)
+            with case(f"displays: a hidden workspace of the main display does not show on {name}"):
+                before = s.real()
+                s.do("workspace", str(main))
+                after = s.do("workspace", "8")
+                bad = [fmt(q) for w, q in after.items() if w not in (me, new) and not parked(q)]
+                need(not bad, f"not parked: {' '.join(bad)}")
+                need_same({w: after[w] for w in (me, new)}, {w: before[w] for w in (me, new)}, name)
+                need_same(s.do("workspace", str(main)), before, "after coming back", tol=0.5)
+            with case(f"displays: windows go back from {name}"):
+                for w in (me, new):
+                    s.do("focuswindow", f"address:0x{w:x}")
+                    s.do("movetoworkspacesilent", str(main))
+                need_tiled(s.settle())
+                s.do("workspace", str(main))
+                s.focus(new)
+                s.do("killactive")
+                home = s.settle()
+                need_tiled(home)
+    with case("displays: kill brings back the windows of every display"):
+        with Session(2, on_main=False) as s:
+            other = SCREENS[1]
+            s.do("movetoworkspacesilent", str(next(m["activeWorkspace"]["id"] for m in s.json("monitors") if not m["focused"])))
+            before = s.real()
+            for ws in ("8", "9"):
+                s.do("workspace", ws)
+                s.do("movefocus", next(d for d in "lrud" if display_toward(d)))
+            s.ask("kill")
+            s.daemon.wait(5)
+            after = s.settle()
+            bad = [fmt(q) for q in after.values() if max(visible(q, frame_of(m))[0] * visible(q, frame_of(m))[1] for m in SCREENS) < 0.95 * q[2] * q[3]]
+            need(not bad, f"still off screen: {' '.join(bad)}")
+            need(len(after) == len(before) == 2, f"{len(after)} windows are left")
+
+
 def floating():
     with Session(3) as s:
         home = s.real()
@@ -724,6 +834,16 @@ def layouts():
             need_tiled(after)
         with case("togglesplit: again restores the layout"):
             need_same(s.do("togglesplit"), before, "restored")
+        with case("resizeactive: a tile at the bottom edge follows small steps"):
+            s.do("togglesplit")
+            home = s.real()
+            top, low = sorted(home, key=lambda w: home[w][1])
+            s.focus(top)
+            for step in (4, 4, 4, 9, -21):
+                s.do("resizeactive", "0", str(step))
+                need_tiled(s.settle())
+            need_same(s.real(), home, "after as many steps back")
+            s.do("togglesplit")
         with case("setlayout: master gives one master and a stack") as c:
             s.open()
             after = s.do("setlayout", "master")
@@ -2082,7 +2202,7 @@ def idle():
             need(later - cpu < 0.02, c.note)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, slides, latency, smoothness, moveonly, slowapp, readback, idle]
+SCENARIOS = [tiling, focus, movement, workspaces, displays, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, slides, latency, smoothness, moveonly, slowapp, readback, idle]
 
 
 def main():
@@ -2093,7 +2213,7 @@ def main():
     unknown = set(names) - {f.__name__ for f in SCENARIOS}
     if unknown:
         sys.exit(f"Unknown scenario: {', '.join(sorted(unknown))}. Known: {', '.join(f.__name__ for f in SCENARIOS)}")
-    print(f"screen {fmt(FULL)}, usable {fmt(USABLE)}, {SCREEN['hz']} Hz", flush=True)
+    print("screen " + ", then ".join(f"{fmt(frame_of(q))}, usable {fmt(usable_of(q))}, {q['hz']} Hz" for q in SCREENS), flush=True)
     try:
         for f in SCENARIOS:
             if names and f.__name__ not in names:

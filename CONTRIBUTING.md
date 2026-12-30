@@ -71,7 +71,7 @@ LANDFALL_ONLY=TextEdit LANDFALL_CONFIG=/tmp/lf.conf LANDFALL_SOCKET=/tmp/lf.sock
 - It needs Python 3 and Accessibility permission for your terminal.
 - It moves the cursor, sends clicks and keys, and takes the focus. Leave the keyboard and the mouse alone until it ends.
 - `scripts/e2e.sh tiling focus` runs only the named scenarios.
-- It has been checked with one display only. If you can, unplug the others.
+- It works with one display or several. Most scenarios use the main one. `displays` needs at least two and tests how they work together.
 
 `scripts/realapps.py` measures real apps in separate instances. It skips groups whose apps you do not have.
 

@@ -39,6 +39,7 @@ struct window {
     double radius;
     bool quick_look;
     unsigned retries;
+    bool stuck;
 };
 
 struct app {
@@ -403,6 +404,27 @@ static bool center_visible(double x, double y, CGSize size) {
     return !CGGetDisplaysWithPoint(center, 1, &display, &count) && count;
 }
 
+// Where another display continues below, macOS holds on to the bottom edge of a window: it
+// ignores a smaller height that ends less than 24 points above the edge of the display. It
+// accepts one that ends higher up, and from there also the height that it ignored.
+#define STICKY 24
+
+// The height to pass through on the way to f, or 0 when f does not end in that strip.
+static double sticky_detour(hm_frame f, CGRect display) {
+    double above = CGRectGetMaxY(display) - f.y - f.h;
+    if (above < 0 || above >= STICKY || f.h <= 2 * STICKY) return 0;
+    return f.h + above - STICKY - 1;
+}
+
+static bool display_under(hm_frame f, CGRect *bounds) {
+    CGDirectDisplayID display;
+    uint32_t count = 0;
+    CGPoint bottom = {f.x + f.w / 2, f.y + f.h - 1};
+    if (CGGetDisplaysWithPoint(bottom, 1, &display, &count) || !count) return false;
+    *bounds = CGDisplayBounds(display);
+    return true;
+}
+
 static void arm_settle(App *a, int64_t delay) {
     a->settling = true;
     dispatch_source_set_timer(a->settle, dispatch_time(DISPATCH_TIME_NOW, delay),
@@ -450,6 +472,22 @@ static void settle_positions(App *a, bool flush) {
         }
         w->retries = 0;
         bool dragging = held && !matches_frame(now, f);
+        CGRect display;
+        if (w->stuck && !held && now.h > f.h && display_under(f, &display) && still_current(w, f)) {
+            CGSize s = {f.w, sticky_detour(f, display)};
+            if (s.height) {
+                set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
+                s.height = f.h;
+                set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
+                w->suppress_until = hm_now_ns() + SETTLE_NS;
+                if (!read_info(w, &now)) {
+                    os_unfair_lock_lock(&lock);
+                    if (!a->stopped) request(w, GEOMETRY);
+                    os_unfair_lock_unlock(&lock);
+                }
+            }
+        }
+        w->stuck = false;
         if (!dragging && (now.x != f.x || now.y != f.y) &&
             center_visible(f.x, f.y, CGSizeMake(f.w, f.h)) && still_current(w, f)) {
             CGPoint p = {f.x, f.y};
@@ -539,6 +577,14 @@ static void apply(Window *w, hm_frame f) {
     // result, including app size constraints, before processing notifications.
     w->applied = f;
     if (paused || !valid || position || resize) w->applied.wid = 0;
+    CGRect display;
+    w->stuck = w->applied.wid && size && now.h > f.h && now.h == i.h &&
+               display_under(f, &display) && sticky_detour(f, display) > 0;
+    if (w->stuck) {
+        // The detour shows for a moment, so it waits for the last frame of an animation.
+        w->settle_at = hm_now_ns() + SETTLE_NS;
+        if (!w->app->settling) arm_settle(w->app, SETTLE_NS);
+    }
     // Some clients acknowledge AX before moving, or resize in several steps.
     // Stop filtering at the requested frame or after two AX timeout intervals.
     w->suppress_until = hm_now_ns() + 80 * NSEC_PER_MSEC;

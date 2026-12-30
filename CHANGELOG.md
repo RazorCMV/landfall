@@ -12,6 +12,7 @@ The first release under the name landfall.
 - An empty `LANDFALL_CONFIG` or `XDG_STATE_HOME` counts as not set.
 - The command is `landfall`, the config is `~/.config/landfall/landfall.conf`, and the environment variables start with `LANDFALL_`.
 - landfall has a license: MIT.
+- Fixed: with another display below, a window at the bottom of the screen could stay a little taller than its tile. This happened after a double-click on its title bar and after small resize steps.
 - Releases are built and tested by a public workflow. Their files carry a build attestation.
 
 ## 0.3.0 (2026-12-30)

@@ -66,7 +66,7 @@ if [ $# -gt 0 ] || [ -n "$LANDFALL_E2E" ]; then
 else
     # Several turns of less than a minute, so other live tests get the screen in between.
     turn tiling focus movement workspaces floating layouts closing leaving requests extras borders second stubborn
-    turn nativedrag mousebinds readback
+    turn nativedrag mousebinds readback displays
     turn hotkeys races
     turn scrolling columns tapeoptions
     turn scrollmotion slides
