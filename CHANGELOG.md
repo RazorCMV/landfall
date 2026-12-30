@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `##` in the config stands for one `#`. Before, everything after it was cut off.
+- Fixed: a `match:` rule whose regex is cut at a comma is reported. Before, it loaded and never matched.
+- Fixed: `bindmd`, a mouse bind with a description, works.
+
 ## 0.4.1 (2026-12-31)
 
 - Fixed: a command sent while landfall waits for Accessibility permission now fails with exit code 1. Before, it printed the notice and reported success.
