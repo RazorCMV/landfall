@@ -27,6 +27,7 @@ test "binds plain text" {
 
 test "getoption replies" {
     let c = hm.config.Config {}
+    assert format_option(c, "decoration:rounding", true) == r#"{"option":"decoration:rounding","str":"auto"}"#
     assert format_option(c, "general:gaps_in", false) == "int: 5"
     assert format_option(c, "general:gaps_in", true) == r#"{"option":"general:gaps_in","int":5}"#
     assert format_option(c, "master:mfact", true) == r#"{"option":"master:mfact","float":0.550000}"#

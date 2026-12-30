@@ -138,8 +138,11 @@ priv fn strip_cells(s: Strip, view: hm.Rect, cfg: hm.config.Scrolling) -> Vec<hm
     let out = Vec.with_capacity<hm.Placement>(strip_len(s))
     let x = view.x + origin(s, view.w, cfg)
     let from = 0.0
+    let widths = 0.0
     for c in 0..s.cols.len() {
-        let to = start_of(s, c + 1, view.w, cfg)
+        // Round cumulative edges so fractional columns share the same boundary.
+        widths += width_of(s, c, cfg)
+        let to = (widths * view.w).round()
         let sum = 0.0
         for w in s.cols[c].wins { sum += w.share }
         let used = 0.0

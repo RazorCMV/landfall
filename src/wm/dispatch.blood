@@ -12,7 +12,7 @@ priv fn dispatch(mut st: State, d: hm.config.Dispatch, mut out: Vec<hm.Effect>) 
         .FocusWindow(m) => focus_match(mut st, m, mut out)
         .FocusLast => focus_last(mut st, mut out)
         .FocusMonitor(dir) => {
-            if mon_toward(st, st.active_mon, dir) is .Some(m) { focus_monitor(mut st, m, mut out) }
+            if mon_toward(st, st.active_mon, dir, true) is .Some(m) { focus_monitor(mut st, m, mut out) }
         }
         .SetLayout(kind) => set_layout(mut st, kind, mut out)
         .Reload => out.push(hm.Effect.ReloadConfig)
@@ -184,7 +184,7 @@ priv fn push_to_edge(mut st: State, w: u64, dir: hm.Dir, mut out: Vec<hm.Effect>
 
 /// Sends a window to the monitor in a direction. False if there is none.
 priv fn send_toward(mut st: State, w: u64, dir: hm.Dir, mut out: Vec<hm.Effect>) -> bool {
-    let .Some(m) = mon_toward(st, mon_of(st, st.wins[w].ws), dir) else { return false }
+    let .Some(m) = mon_toward(st, mon_of(st, st.wins[w].ws), dir, false) else { return false }
     let ws = front_space(st, m)
     send_to(mut st, w, ws, true, mut out)
     true
@@ -197,7 +197,7 @@ priv fn move_focus(mut st: State, dir: hm.Dir, mut out: Vec<hm.Effect>) {
             focus_top(mut st, mut out)
             return
         }
-        if mon_toward(st, st.active_mon, dir) is .Some(m) { focus_monitor(mut st, m, mut out) }
+        if mon_toward(st, st.active_mon, dir, true) is .Some(m) { focus_monitor(mut st, m, mut out) }
         return
     }
     let ws = st.wins[w].ws
@@ -208,7 +208,7 @@ priv fn move_focus(mut st: State, dir: hm.Dir, mut out: Vec<hm.Effect>) {
         st.spaces[space_index(st, ws)].tree.neighbor(st.focused, dir, area_of(st, ws), st.cfg)
     }
     if next == 0 {
-        if mon_toward(st, m, dir) is .Some(other) {
+        if mon_toward(st, m, dir, true) is .Some(other) {
             focus_monitor(mut st, other, mut out)
         }
         return

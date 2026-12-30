@@ -4,6 +4,7 @@ test "the default config loads without errors" {
     let p = parse(default_text())
     assert p.errors.len() == 0
     let c = p.config.clone()
+    assert c.decoration.rounding < 0.0
     assert c.general.gaps_in == 5.0
     assert c.general.gaps_out == 10.0
     assert c.general.col_active_a == 0x33ccffee

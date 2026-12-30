@@ -126,7 +126,7 @@ void hm_warp_cursor(double x, double y);
 uint32_t hm_window_at(double x, double y); // topmost managed window under a point, 0 if none
 
 // ---- border (hm_border.m) ----
-// One click-through ring just outside each window. Attach also updates its style.
+// One click-through ring just outside each window. A negative radius selects native corners.
 void hm_border_attach(uint32_t wid, double width, double radius, uint32_t rgba_a, uint32_t rgba_b, double angle_deg);
 void hm_border_detach(uint32_t wid);
 void hm_border_clear(void);

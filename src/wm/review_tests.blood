@@ -368,6 +368,7 @@ test "a late report from the edge of the screen does not move a floating window 
 /// The shell in short: effects go to the engine.
 priv fn feed(mut eng: hm.anim.Engine, out: Vec<hm.Effect>, now: u64) {
     for e in out {
+        if e is .Scroll { wid, path } { eng.scroll(wid, path, now) }
         if e is .Place { wid, rect: r, from, anim } { eng.place(wid, r, from, anim, now) }
         if e is .Park { wid, via, rect: r, anim } { eng.park(wid, via, r, anim, now) }
     }

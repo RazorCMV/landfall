@@ -21,6 +21,7 @@ priv struct Win {
     target: hm.Rect = hm.Rect {}
     /// `target` is an on-screen rect, not a parking spot.
     shown: bool = false
+    column: Option<hm.Rect> = .None
     /// Just entered the layout: the next `Place` is an opening one and always goes out.
     fresh: bool = true
     /// The real rect may differ from `target`: the next `Place` always goes out.

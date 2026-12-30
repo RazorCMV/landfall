@@ -74,19 +74,22 @@ void hm_post_coalesced(const hm_event *event) {
 static void perform(void *unused) { (void)unused; }
 
 int32_t hm_next_event(hm_event *out, int32_t timeout_ms) {
+    // Border updates and AX notifications share the main run loop. A sustained
+    // backlog must still let them run between input events.
+    static uint64_t service_at;
     uint64_t deadline = timeout_ms < 0 ? UINT64_MAX : hm_now_ns() + timeout_ms * 1000000ull;
     bool ran = false;
     for (;;) {
         os_unfair_lock_lock(&lock);
         waiting = false;
-        if (count) {
+        uint64_t now = hm_now_ns();
+        if (count && (ran || now < service_at)) {
             *out = events[head];
             head = (head + 1) % capacity;
             count--;
             os_unfair_lock_unlock(&lock);
             return 1;
         }
-        uint64_t now = hm_now_ns();
         if (ran && now >= deadline) {
             os_unfair_lock_unlock(&lock);
             return 0;
@@ -96,11 +99,13 @@ int32_t hm_next_event(hm_event *out, int32_t timeout_ms) {
             wake = CFRunLoopSourceCreate(NULL, 0, &ctx);
             CFRunLoopAddSource(CFRunLoopGetMain(), wake, kCFRunLoopDefaultMode);
         }
-        waiting = true;
+        waiting = !count;
+        double wait = waiting && now < deadline ? (deadline - now) * 1e-9 : 0;
         os_unfair_lock_unlock(&lock);
         void *pool = objc_autoreleasePoolPush();
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, now < deadline ? (deadline - now) * 1e-9 : 0, true);
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait, true);
         objc_autoreleasePoolPop(pool);
+        service_at = hm_now_ns() + 2 * NSEC_PER_MSEC;
         ran = true;
     }
 }
@@ -117,16 +122,20 @@ static CVReturn tick(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTime
 // CVDisplayLink provides a refresh callback without an NSView or a visible window.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+// Creating the display link can take several refresh periods. Prepare it
+// before accepting input, but keep it stopped until the first animation.
+static bool prepare_clock(void) {
+    if (display) return true;
+    if (CVDisplayLinkCreateWithActiveCGDisplays(&display) != kCVReturnSuccess) return false;
+    if (CVDisplayLinkSetOutputCallback(display, tick, NULL) == kCVReturnSuccess) return true;
+    CVDisplayLinkRelease(display);
+    display = NULL;
+    return false;
+}
+
 void hm_frame_clock(int32_t on) {
     if (!!on == ticking) return;
-    if (on && !display) {
-        if (CVDisplayLinkCreateWithActiveCGDisplays(&display) != kCVReturnSuccess) return;
-        if (CVDisplayLinkSetOutputCallback(display, tick, NULL) != kCVReturnSuccess) {
-            CVDisplayLinkRelease(display);
-            display = NULL;
-            return;
-        }
-    }
+    if (on && !prepare_clock()) return;
     os_unfair_lock_lock(&lock);
     ticking = !!on;
     if (!on) {
@@ -136,6 +145,7 @@ void hm_frame_clock(int32_t on) {
         count = keep;
     }
     os_unfair_lock_unlock(&lock);
+    hm_border_animating(on != 0);
     if (!on) CVDisplayLinkStop(display);
     else if (CVDisplayLinkStart(display) != kCVReturnSuccess) hm_frame_clock(0);
 }
@@ -146,7 +156,15 @@ static void quit(void *unused) {
 }
 
 int32_t hm_init(void) {
-    if (!AXIsProcessTrusted()) return -1;
+    if (!AXIsProcessTrusted()) {
+        // The prompt makes macOS list the app that started us, so the user only flips its switch.
+        const void *key = kAXTrustedCheckOptionPrompt, *yes = kCFBooleanTrue;
+        CFDictionaryRef ask = CFDictionaryCreate(NULL, &key, &yes, 1, &kCFTypeDictionaryKeyCallBacks,
+                                                 &kCFTypeDictionaryValueCallBacks);
+        AXIsProcessTrustedWithOptions(ask);
+        CFRelease(ask);
+        return -1;
+    }
     for (int i = 0; i < SIGNAL_COUNT; i++) {
         struct sigaction ignore = {.sa_handler = SIG_IGN};
         sigaction(numbers[i], &ignore, &previous[i]);
@@ -158,6 +176,7 @@ int32_t hm_init(void) {
     void *pool = objc_autoreleasePoolPush();
     int failed = hm_window_start() || hm_input_start() || hm_border_start();
     objc_autoreleasePoolPop(pool);
+    if (!failed) prepare_clock();
     if (failed) hm_shutdown();
     return failed ? -2 : 0;
 }

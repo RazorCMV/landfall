@@ -129,6 +129,7 @@ static void verify_frame(int i) {
     require(hm_window_info_get(ids[i], &info), "frame");
     NSWindow *w = hm_test_panel(ids[i]);
     CGRect rect = w.contentView.layer.sublayers.firstObject.presentationLayer.frame;
+    require(CGPointEqualToPoint(rect.origin, CGPointZero), "ring stays fixed in its panel");
     double x = w.frame.origin.x + rect.origin.x + 3;
     double y = NSMaxY(NSScreen.screens.firstObject.frame) - w.frame.origin.y - CGRectGetMaxY(rect) + 3;
     if (x != info.x || y != info.y || rect.size.width != info.w + 6 || rect.size.height != info.h + 6) {
@@ -142,6 +143,7 @@ static void animate(int hz, bool resize, bool direct) {
     hm_window_info info[N];
     for (int j = 0; j < N; j++) require(hm_window_info_get(ids[j], &info[j]), "animation seed");
     unsigned before = redraws;
+    hm_border_animating(true);
     hm_test_time = hm_test_stack = hm_test_draws = 0;
     uint64_t start = hm_now_ns();
     for (int step = 0; step < hz; step++) {
@@ -161,6 +163,8 @@ static void animate(int hz, bool resize, bool direct) {
         }
         pump(fmax(.0001, (step + 1.) / hz - (hm_now_ns()-start) / 1e9));
     }
+    require(!hm_test_stack, "no stacking scan during animation");
+    hm_border_animating(false);
     printf("%s %d Hz, %llu updates, draw %.2f us/frame, stack %.2f us/frame, redraws %u\n",
         direct ? "callback" : "AX", hz, hm_test_draws, hm_test_time / (hz*1000.),
         hm_test_stack / (hz*1000.), redraws - before);
@@ -171,6 +175,7 @@ static void animate(int hz, bool resize, bool direct) {
             hm_border_frame_applied(ids[i], info[i].x, info[i].y, info[i].w, info[i].h);
     }
     pump(.25);
+    require(hm_test_stack, "stacking checked after motion");
     for (int i = 0; i < N; i++) verify_frame(i);
 }
 
@@ -206,14 +211,28 @@ int main(int argc, char **argv) {
         CFRelease(value);
         pump(.15);
         verify_frame(0);
+        hm_window_info seed;
+        require(hm_window_info_get(ids[0], &seed), "scroll seed");
+        hm_border_frame_applied(ids[0], 40 - seed.w, seed.y, seed.w, seed.h);
+        pump(.05);
+        require(hm_test_panel(ids[0]).frame.origin.x == 40 - seed.w - 3, "partially visible column");
+        hm_border_frame_applied(ids[0], 40 - seed.w, NSScreen.screens.firstObject.frame.size.height - 32, seed.w, seed.h);
+        pump(.05);
+        require(!hm_test_panel(ids[0]).visible, "no ring on parked corner");
+        hm_border_frame_applied(ids[0], seed.x, seed.y, seed.w, seed.h);
+        pump(.05);
+        verify_frame(0);
         animate(60, false, true);
         animate(120, true, true);
         animate(60, false, false);
         animate(120, true, false);
+        NSWindow *reused = hm_test_panel(ids[0]);
         for (int i = 0; i < 30; i++) {
             hm_border_detach(ids[0]);
             require(!hm_test_panel(ids[0]), "detach");
+            require(!reused.visible, "detached panel is not visible");
             attach(0);
+            require(hm_test_panel(ids[0]) == reused, "reuse the hidden panel");
             pump(.005);
         }
         verify_order();

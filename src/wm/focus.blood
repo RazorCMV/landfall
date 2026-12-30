@@ -130,6 +130,8 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
         touch(mut st, w)
         show_space(mut st, ws, mut out)
     }
+    // A confirmation of our own focus request has already updated os_focus.
+    if wid == st.focused && ws == front_space(st, st.active_mon) && on_screen(st, w) && top_window(st, ws) == wid { return }
     focus_window(mut st, w, true, mut out)
 }
 

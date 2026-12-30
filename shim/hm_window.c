@@ -35,7 +35,9 @@ struct window {
     unsigned pending;
     hm_frame frame;
     hm_frame applied;
-    uint64_t suppress_until, settle_at;
+    uint64_t suppress_until, settle_at, radius_at;
+    double radius;
+    bool quick_look;
     unsigned retries;
 };
 
@@ -70,6 +72,67 @@ static Window *lookup(uint32_t wid) {
         for (Window *w = a->windows; w; w = w->next)
             if (w->info.wid == wid) return w;
     return NULL;
+}
+
+// Resolve the optional SkyLight query once. The iterator returns a retained array
+// of corner radii in points. Zero is a valid result for a square window.
+static int (*connection_id)(void);
+static CFTypeRef (*window_query)(int, CFArrayRef, uint32_t);
+static CFTypeRef (*query_windows)(CFTypeRef);
+static int (*iterator_count)(CFTypeRef);
+static uint32_t (*iterator_id)(CFTypeRef, long);
+static CFArrayRef (*iterator_radii)(CFTypeRef, long);
+
+static void resolve_corners(void *unused) {
+    (void)unused;
+    connection_id = dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
+    window_query = dlsym(RTLD_DEFAULT, "SLSWindowQueryWindows");
+    query_windows = dlsym(RTLD_DEFAULT, "SLSWindowQueryResultCopyWindows");
+    iterator_count = dlsym(RTLD_DEFAULT, "SLSWindowIteratorGetCount");
+    iterator_id = dlsym(RTLD_DEFAULT, "SLSWindowIteratorGetWindowID");
+    iterator_radii = dlsym(RTLD_DEFAULT, "SLSWindowIteratorGetCornerRadii");
+}
+
+static double read_radius(uint32_t wid) {
+    static dispatch_once_t once;
+    dispatch_once_f(&once, NULL, resolve_corners);
+    if (!connection_id || !window_query || !query_windows || !iterator_count || !iterator_id || !iterator_radii) return -1;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt32Type, &wid);
+    CFArrayRef ids = CFArrayCreate(NULL, (const void **)&number, 1, &kCFTypeArrayCallBacks);
+    CFTypeRef query = window_query(connection_id(), ids, 0);
+    CFTypeRef it = query ? query_windows(query) : NULL;
+    // A window may close between AX discovery and the query. Indexing an empty iterator aborts.
+    bool found = it && iterator_count(it) == 1 && iterator_id(it, 0) == wid;
+    CFArrayRef radii = found ? iterator_radii(it, 0) : NULL;
+    double radius = -1;
+    if (radii && CFGetTypeID(radii) == CFArrayGetTypeID() && CFArrayGetCount(radii) == 4) {
+        CFNumberRef value = CFArrayGetValueAtIndex(radii, 0);
+        if (CFGetTypeID(value) != CFNumberGetTypeID() ||
+            !CFNumberGetValue(value, kCFNumberDoubleType, &radius) || !isfinite(radius) || radius < 0)
+            radius = -1;
+    }
+    if (radii) CFRelease(radii);
+    if (it) CFRelease(it);
+    if (query) CFRelease(query);
+    CFRelease(ids);
+    CFRelease(number);
+    return radius;
+}
+
+// Quick Look rounds its own content in a transparent window, so the window server
+// reports square corners. This is the radius measured from the drawn panel.
+#define QUICK_LOOK_RADIUS 21
+
+static double drawn_radius(double reported, bool quick_look) {
+    return quick_look && reported == 0 ? QUICK_LOOK_RADIUS : reported;
+}
+
+double hm_window_radius(uint32_t wid) {
+    os_unfair_lock_lock(&lock);
+    Window *w = lookup(wid);
+    double radius = w ? w->radius : -1;
+    os_unfair_lock_unlock(&lock);
+    return radius;
 }
 
 int32_t hm_window_info_get(uint32_t wid, hm_window_info *out) {
@@ -194,7 +257,11 @@ static bool capability(Window *w, CFStringRef name, uint32_t flag) {
     return true;
 }
 
-static bool classify(Window *w, CFStringRef subrole) {
+static bool classify(Window *w, CFStringRef subrole, bool sheet) {
+    if (sheet) {
+        w->info.flags |= HM_WIN_DIALOG;
+        return true;
+    }
     if (subrole && CFEqual(subrole, kAXStandardWindowSubrole)) {
         // AppKit file panels also report AXStandardWindow. A single button
         // confirms a normal window, but a timeout proves nothing.
@@ -219,12 +286,6 @@ static bool classify(Window *w, CFStringRef subrole) {
         if (identifier && (CFEqual(identifier, CFSTR("open-panel")) || CFEqual(identifier, CFSTR("save-panel"))))
             w->info.flags |= HM_WIN_DIALOG;
         if (identifier) CFRelease(identifier);
-        if (!(w->info.flags & HM_WIN_DIALOG)) {
-            CFTypeRef kind = NULL;
-            if (unavailable(AXUIElementCopyAttributeValue(w->ax, kAXRoleAttribute, &kind))) return false;
-            if (kind && CFEqual(kind, kAXSheetRole)) w->info.flags |= HM_WIN_DIALOG;
-            if (kind) CFRelease(kind);
-        }
     }
     return true;
 }
@@ -243,6 +304,7 @@ static void emit(Window *w, int kind, unsigned arg) {
 static void focus_changed(uint32_t wid) {
     if (focused == wid) return;
     focused = wid;
+    hm_border_raised(wid);
     hm_border_stack_dirty();
     hm_post(&(hm_event){.kind = HM_EV_WINDOW_FOCUSED, .wid = wid, .t_ns = hm_now_ns()});
 }
@@ -275,10 +337,16 @@ static bool matches_frame(hm_window_info i, hm_frame f) {
     return i.x == f.x && i.y == f.y && i.w == f.w && i.h == f.h;
 }
 
+static void arm_settle(App *a, int64_t delay);
+
 static void publish_info(Window *w, hm_window_info now, bool written, bool dragging) {
     hm_window_info old = w->info;
     bool moved = now.x != old.x || now.y != old.y;
     bool resized = now.w != old.w || now.h != old.h;
+    if (resized || ((now.flags ^ old.flags) & HM_WIN_FULLSCREEN)) {
+        w->radius_at = hm_now_ns() + SETTLE_NS;
+        if (!w->app->settling) arm_settle(w->app, SETTLE_NS);
+    }
     bool self = written || (!dragging && hm_now_ns() < w->suppress_until);
     if (!self || matches_frame(now, w->applied)) w->suppress_until = 0;
     if (!self && (moved || resized)) {
@@ -346,6 +414,20 @@ static void arm_settle(App *a, int64_t delay) {
 static void settle_positions(App *a, bool flush) {
     uint64_t next = UINT64_MAX;
     for (Window *w = a->windows; w; w = w->next) {
+        if (!flush && w->radius_at) {
+            if (w->radius_at > hm_now_ns()) {
+                if (w->radius_at < next) next = w->radius_at;
+            } else {
+                w->radius_at = 0;
+                double radius = drawn_radius(read_radius(w->info.wid), w->quick_look);
+                if (radius >= 0 && radius != w->radius) {
+                    os_unfair_lock_lock(&lock);
+                    w->radius = radius;
+                    os_unfair_lock_unlock(&lock);
+                    hm_border_radius_changed(w->info.wid, radius);
+                }
+            }
+        }
         if (!w->settle_at) continue;
         if (!flush && w->settle_at > hm_now_ns()) {
             if (w->settle_at < next) next = w->settle_at;
@@ -504,7 +586,7 @@ static void update_title(Window *w) {
     if (old) CFRelease(old);
 }
 
-static uint32_t discover(App *a, AXUIElementRef ax);
+static bool discover(App *a, AXUIElementRef ax, uint32_t *found);
 
 // Hidden apps can expose incomplete window attributes. Unhide schedules a scan.
 static bool can_discover(App *a) {
@@ -531,7 +613,7 @@ static void window_notice(void *ctx) {
             }
         }
     } else if (can_discover(a)) {
-        discover(a, event->ax);
+        discover(a, event->ax, NULL);
         dispatch_source_merge_data(a->work, SCAN);
     }
     CFRelease(event->ax);
@@ -572,41 +654,117 @@ static bool watch(App *a, AXUIElementRef ax, CFStringRef name) {
            err == kAXErrorNotificationUnsupported;
 }
 
-static uint32_t discover(App *a, AXUIElementRef ax) {
+static bool window_role(CFStringRef role) {
+    return role && (CFEqual(role, kAXWindowRole) || CFEqual(role, kAXSheetRole));
+}
+
+static bool browser_bundle(CFStringRef bundle) {
+    if (!bundle) return false;
+    return CFStringHasPrefix(bundle, CFSTR("com.brave.Browser")) ||
+           CFStringHasPrefix(bundle, CFSTR("com.google.Chrome")) ||
+           CFStringHasPrefix(bundle, CFSTR("com.microsoft.edgemac")) ||
+           CFEqual(bundle, CFSTR("org.chromium.Chromium")) ||
+           CFEqual(bundle, CFSTR("org.mozilla.firefox")) ||
+           CFEqual(bundle, CFSTR("com.apple.Safari")) ||
+           CFEqual(bundle, CFSTR("company.thebrowser.Browser")) ||
+           CFEqual(bundle, CFSTR("com.vivaldi.Vivaldi"));
+}
+
+static bool browser_panel(bool sheet, CFStringRef subrole, uint32_t flags) {
+    if (sheet || (flags & HM_WIN_STANDARD)) return false;
+    if (subrole && CFEqual(subrole, kAXDialogSubrole)) return false;
+    // Link previews and suggestion lists can have their own window ID without window controls.
+    return !(flags & HM_WIN_RESIZABLE) || !(flags & HM_WIN_DIALOG);
+}
+
+static bool discover(App *a, AXUIElementRef ax, uint32_t *found) {
     uint32_t wid = 0;
-    if (_AXUIElementGetWindow(ax, &wid) || !wid) return 0;
+    if (_AXUIElementGetWindow(ax, &wid) || !wid) return false;
     for (Window *w = a->windows; w; w = w->next)
-        if (w->info.wid == wid) return wid;
+        if (w->info.wid == wid) {
+            if (found) *found = wid;
+            return true;
+        }
+    CFTypeRef kind = NULL;
+    AXError kind_error = AXUIElementCopyAttributeValue(ax, kAXRoleAttribute, &kind);
+    if (!kind) return kind_error == kAXErrorAttributeUnsupported;
+    bool sheet = CFEqual(kind, kAXSheetRole);
+    bool window = window_role(kind);
+    CFRelease(kind);
+    if (!window) return true;
     Window *w = calloc(1, sizeof *w);
     w->app = a;
     w->ax = CFRetain(ax);
     w->info = (hm_window_info){.pid = a->pid, .wid = wid};
-    if (!read_info(w, &w->info) || !watch(a, ax, kAXUIElementDestroyedNotification)) {
+    if (!read_info(w, &w->info)) {
         release_window(w);
-        return 0;
+        return false;
     }
     CFStringRef role = NULL;
     if (unavailable(AXUIElementCopyAttributeValue(ax, kAXSubroleAttribute, (CFTypeRef *)&role)) ||
-        !classify(w, role) || !capability(w, kAXSizeAttribute, HM_WIN_RESIZABLE) ||
+        !classify(w, role, sheet) || !capability(w, kAXSizeAttribute, HM_WIN_RESIZABLE) ||
         !capability(w, kAXPositionAttribute, HM_WIN_MOVABLE)) {
         if (role) CFRelease(role);
         release_window(w);
-        return 0;
+        return false;
     }
+    if (browser_bundle(a->bundle) && browser_panel(sheet, role, w->info.flags)) {
+        CFTypeRef modal = NULL, identifier = NULL;
+        AXError m = AXUIElementCopyAttributeValue(ax, kAXModalAttribute, &modal);
+        AXError id_error = AXUIElementCopyAttributeValue(ax, kAXIdentifierAttribute, &identifier);
+        bool file = identifier && (CFEqual(identifier, CFSTR("open-panel")) || CFEqual(identifier, CFSTR("save-panel")));
+        bool skip = modal != kCFBooleanTrue && !file;
+        if (identifier) CFRelease(identifier);
+        if (modal) CFRelease(modal);
+        bool retry = unavailable(m) || unavailable(id_error);
+        if (skip || retry) {
+            if (role) CFRelease(role);
+            release_window(w);
+            return !retry;
+        }
+    }
+    w->quick_look = role && CFEqual(role, CFSTR("Quick Look"));
+    AXError title = AXUIElementCopyAttributeValue(ax, kAXTitleAttribute, (CFTypeRef *)&w->title);
+    bool candidate = role && CFEqual(role, kAXSystemDialogSubrole) &&
+                     a->bundle && CFEqual(a->bundle, CFSTR("com.superlogical.rex"));
     if (role) CFRelease(role);
-    w->title = copy_attr(ax, kAXTitleAttribute);
+    // Rex owns an empty companion panel. Moving it separately leaves a stray ring.
+    if (candidate) {
+        if (unavailable(title)) {
+            release_window(w);
+            return false;
+        }
+        if (w->title && !CFStringGetLength(w->title)) {
+            CFTypeRef modal = NULL;
+            CFIndex children = -1;
+            AXError m = AXUIElementCopyAttributeValue(ax, kAXModalAttribute, &modal);
+            AXError c = AXUIElementGetAttributeValueCount(ax, kAXChildrenAttribute, &children);
+            bool skip = !m && !c && modal == kCFBooleanFalse && children == 0;
+            if (modal) CFRelease(modal);
+            if (skip || unavailable(m) || unavailable(c)) {
+                release_window(w);
+                return skip;
+            }
+        }
+    }
+    if (!watch(a, ax, kAXUIElementDestroyedNotification)) {
+        release_window(w);
+        return false;
+    }
+    w->radius = drawn_radius(read_radius(wid), w->quick_look);
     watch(a, ax, kAXTitleChangedNotification);
     os_unfair_lock_lock(&lock);
     if (a->hidden || a->stopped) {
         os_unfair_lock_unlock(&lock);
         release_window(w);
-        return 0;
+        return false;
     }
     w->next = a->windows;
     a->windows = w;
     emit(w, HM_EV_WINDOW_CREATED, 0);
     os_unfair_lock_unlock(&lock);
-    return wid;
+    if (found) *found = wid;
+    return true;
 }
 
 static void retry_later(App *a) {
@@ -677,7 +835,7 @@ static bool scan(App *a) {
     if (!list) return false;
     if (!CFArrayGetCount(list) && a->retries < 2) complete = false;
     for (CFIndex i = 0; i < CFArrayGetCount(list); i++)
-        if (!discover(a, CFArrayGetValueAtIndex(list, i))) complete = false;
+        if (!discover(a, CFArrayGetValueAtIndex(list, i), NULL)) complete = false;
     if (!reconcile(a, list)) complete = false;
     CFRelease(list);
     return complete;
@@ -691,9 +849,11 @@ static bool update_focus(App *a) {
     AXUIElementRef ax = NULL;
     AXError err = AXUIElementCopyAttributeValue(a->ax, kAXFocusedWindowAttribute, (CFTypeRef *)&ax);
     if (err == kAXErrorCannotComplete) return false;
-    uint32_t wid = ax ? discover(a, ax) : 0;
+    uint32_t wid = 0;
+    bool complete = !ax || discover(a, ax, &wid);
     if (ax) CFRelease(ax);
-    if (!err && !wid) return false;
+    if (!complete || (!err && !ax)) return false;
+    if (ax && !wid) return true;
     os_unfair_lock_lock(&lock);
     if (!a->stopped && active == a->pid) focus_changed(wid);
     os_unfair_lock_unlock(&lock);
@@ -785,7 +945,10 @@ static void actions(Window *w, unsigned flags) {
     }
     if (flags & MAKE_KEY) focus_window(w);
     else if (flags & RAISE) raise_only(w);
-    if (flags & (MAKE_KEY | RAISE)) hm_border_stack_dirty();
+    if (flags & (MAKE_KEY | RAISE)) {
+        hm_border_raised(w->info.wid);
+        hm_border_stack_dirty();
+    }
 }
 
 static void drain(void *ctx) {

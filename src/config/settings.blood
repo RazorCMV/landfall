@@ -15,7 +15,7 @@ priv fn setting(mut c: Config, path: str, value: str) fails { Bad } {
         "general:col.inactive_border" => { c.general.col_inactive = gradient(value)?.first }
         "general:layout" => { c.general.layout = one_of(value, ["dwindle", "master", "scrolling"])? }
         "general:resize_on_border" => { c.general.resize_on_border = boolean(value)? }
-        "decoration:rounding" => { c.decoration.rounding = size(value)? }
+        "decoration:rounding" => { c.decoration.rounding = if value == "auto" { -1.0 } else { size(value)? } }
         "dwindle:preserve_split" => { c.dwindle.preserve_split = boolean(value)? }
         "dwindle:force_split" => { c.dwindle.force_split = whole(value, 2)? }
         "dwindle:default_split_ratio" => {

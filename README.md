@@ -26,7 +26,7 @@ Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapp
 - macOS 15 or later on Apple silicon.
 - Blood 0.0.26. Get it at https://github.com/anomalyco/blood.
 - Xcode Command Line Tools.
-- Accessibility permission for the app that launches hyprmac, usually your terminal. Grant it in System Settings, Privacy & Security, Accessibility.
+- Accessibility permission for the app that launches hyprmac, usually your terminal. Grant it in System Settings, Privacy & Security, Accessibility. macOS 27 names that list Device Control and Data Access. hyprmac asks macOS to add your terminal to the list the first time it starts without the permission.
 - No other tiling manager while hyprmac runs. This includes AeroSpace, yabai and Amethyst. For AeroSpace, run `aerospace enable off`.
 
 ## Install and run
@@ -142,7 +142,7 @@ exec-once = open -a TextEdit
 - `class` matches the bundle id or the app name. Window rules can match `class` and `title` only.
 - The rule action `unmanaged` is a hyprmac addition. It leaves a window alone.
 - `live_resize = false` is the default. A window takes its new size at once and only its position is animated. `true` resizes on every frame, as Hyprland looks.
-- The `dwindle`, `master` and `decoration` sections are read too. `rounding` shapes the border ring only.
+- The `dwindle`, `master` and `decoration` sections are read too. `rounding = auto` follows each window’s corners when macOS reports them. Set a radius in points to override it, or use `0` for square borders.
 - Settings that hyprmac does not support are ignored without an error. This includes `monitor`, `env`, `source` and `resize_on_border`.
 - Binds for media keys, the scroll wheel and switches are skipped. So are binds inside a `submap`.
 - Lines that cannot be parsed are reported with their line number and skipped.

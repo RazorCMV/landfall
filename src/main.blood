@@ -22,6 +22,7 @@ priv struct Shell {
     /// Reused every frame so the frame path does not allocate.
     out: Vec<Placement> = []
     frames: Vec<hm.platform.RawFrame> = []
+    ipc_buf: Vec<u8> = Vec.filled(IPC_REQUEST_CAP, 0)
     clock_on: bool = false
     /// Windows that carry a border ring now, and which of them has the focused style.
     rings: Vec<u32> = []
@@ -125,6 +126,7 @@ priv fn sync_borders(mut sh: Shell) needs { hm.platform.Shim } {
     let want = std.mem.take(mut sh.ring_want)
     if sh.cfg.general.border_size > 0.0 {
         hm.wm.bordered(sh.st, mut want)
+        sh.eng.include_scrolling(mut want)
     } else {
         want.clear()
     }
@@ -198,14 +200,16 @@ priv fn adopt_config(mut sh: Shell, cfg: hm.config.Config, now: u64) needs { hm.
 }
 
 priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
+    let start = if now > sh.lead_ns { now - sh.lead_ns } else { now }
     for eff in move effects {
-        if sh.dry && !(eff is .Place { .. } | .Park { .. } | .Quit | .ReloadConfig) {
+        if sh.dry && !(eff is .Scroll { .. } | .Place { .. } | .Park { .. } | .Quit | .ReloadConfig) {
             if eff is .Focus(wid) && wid == 0 { dispatch(mut sh, .WindowFocused(0), now) }
             continue
         }
         match eff {
-            .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, if now > sh.lead_ns { now - sh.lead_ns } else { now })
-            .Park { wid, via, rect, anim } => sh.eng.park(wid, via, rect, anim, if now > sh.lead_ns { now - sh.lead_ns } else { now })
+            .Scroll { wid, path } => sh.eng.scroll(wid, path, start)
+            .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, start)
+            .Park { wid, via, rect, anim } => sh.eng.park(wid, via, rect, anim, start)
             .Focus(wid) => {
                 hm.platform.Shim.focus_window(wid)
                 // Nothing managed has the keyboard now. The core waits for this confirmation.
@@ -291,9 +295,8 @@ priv fn answer(mut sh: Shell, line: str, now: u64) -> str needs { hm.platform.Sh
 }
 
 priv fn handle_ipc(mut sh: Shell, client: u32, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
-    let buf: Vec<u8> = Vec.filled(IPC_REQUEST_CAP, 0)
-    let n = hm.platform.Shim.ipc_read(client, mut buf)
-    let line = std.text.from_utf8_slice(buf[0..n]) ?? ""
+    let n = hm.platform.Shim.ipc_read(client, mut sh.ipc_buf)
+    let line = std.text.from_utf8_slice(sh.ipc_buf[0..n]) ?? ""
     let requests = hm.ipc.split_batch(line)
     let reply: str = ""
     // hyprctl separates the replies of a batch with blank lines.
@@ -324,7 +327,7 @@ priv fn skip_unmanaged(mut sh: Shell, raw: hm.platform.RawEvent, now: u64) -> bo
     } else if k == hm.platform.EV_WINDOW_FOCUSED {
         // Focus left the managed windows.
         dispatch(mut sh, .WindowFocused(0), now)
-        pump(mut sh, now)
+        if sh.eng.needs_tick { pump(mut sh, now) }
         sync_borders(mut sh)
     }
     true
@@ -368,7 +371,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
     }
     let started = hm.platform.Shim.init()
     if started == -1 {
-        std.sys.Stdio.eprintln("hyprmac needs Accessibility permission. Open System Settings, Privacy & Security, Accessibility, and allow the app that starts hyprmac.")
+        std.sys.Stdio.eprintln("hyprmac needs Accessibility permission. Open System Settings, Privacy & Security, and allow the app that starts hyprmac. The list is named Accessibility, or Device Control and Data Access on macOS 27.")
         return 1
     }
     if started != 0 {
@@ -409,6 +412,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         let k = raw.kind
         if k == hm.platform.EV_FRAME {
             pump(mut sh, now)
+            if sh.eng.scroll_finished { sync_borders(mut sh) }
             sh.stats.frame(now, hm.platform.Shim.now_ns() - now, sh.frames.len())
             end_run(mut sh)
             continue
@@ -449,7 +453,7 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
             }
         }
         // Apply the first frame now instead of waiting for the next display refresh.
-        pump(mut sh, now)
+        if sh.eng.needs_tick { pump(mut sh, now) }
         end_run(mut sh)
         sync_borders(mut sh)
         let done = hm.platform.Shim.now_ns()

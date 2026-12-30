@@ -24,6 +24,8 @@ test "every option changes and reads back" {
     expect_change("general:layout", "master", "master")
     expect_change("general:resize_on_border", "true", "1")
     expect_change("decoration:rounding", "0", "0")
+    expect_change("decoration:rounding", "14.5", "14.5")
+    expect_change("decoration:rounding", "auto", "auto")
     expect_change("dwindle:preserve_split", "no", "0")
     expect_change("dwindle:force_split", "2", "2")
     expect_change("dwindle:default_split_ratio", "1.2", "1.200000")

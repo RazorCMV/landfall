@@ -56,15 +56,16 @@ priv fn past_edge(st: State, r: hm.Rect, mon: u64, right: bool) -> Option<hm.Rec
     if spills(st, out, mon) { .None } else { .Some(out) }
 }
 
-/// On-screen rect of every window of a workspace, as if it were visible.
-priv fn home_rects(st: State, ws: u32) -> Vec<hm.Placement> {
+/// Apply window overrides to the tiles and add floating windows.
+priv fn finish_homes(st: State, ws: u32, mut out: Vec<hm.Placement>) {
     let s = space_index(st, ws)
     let mon = st.mons[mon_of(st, ws)].info
     let area = area_of(st, ws)
-    let out = st.spaces[s].tree.arrange(area, st.cfg)
-    for i in 0..out.len() {
-        let .Some(w) = win_index(st, out[i].wid) else { continue }
-        if is_pseudo(st, w) { out[i].rect = pseudo_rect(st.wins[w].float_rect, out[i].rect) }
+    if !st.spaces[s].tree.scrolls() && st.cfg.dwindle.pseudotile {
+        for i in 0..out.len() {
+            let .Some(w) = win_index(st, out[i].wid) else { continue }
+            if is_pseudo(st, w) { out[i].rect = pseudo_rect(st.wins[w].float_rect, out[i].rect) }
+        }
     }
     for wid in st.spaces[s].order {
         let .Some(w) = win_index(st, wid) else { continue }
@@ -76,7 +77,6 @@ priv fn home_rects(st: State, ws: u32) -> Vec<hm.Placement> {
             if out[i].wid == st.spaces[s].fs { out[i] = hm.Placement { wid: out[i].wid, rect: full } }
         }
     }
-    out
 }
 
 priv fn is_pseudo(st: State, w: u64) -> bool {
@@ -93,7 +93,7 @@ priv fn pseudo_rect(own: hm.Rect, tile: hm.Rect) -> hm.Rect {
     hm.Rect { w, h }.centered_in(tile)
 }
 
-/// Gives a pseudotiled window another size of its own. `home_rects` keeps it inside its tile.
+/// Gives a pseudotiled window another size of its own. `finish_homes` keeps it inside its tile.
 priv fn set_pseudo_size(mut st: State, w: u64, width: f64, height: f64) {
     st.wins[w].float_rect.w = max2(MIN_SIZE, width)
     st.wins[w].float_rect.h = max2(MIN_SIZE, height)
@@ -101,8 +101,24 @@ priv fn set_pseudo_size(mut st: State, w: u64, width: f64, height: f64) {
 
 /// Sends every window of a workspace to where it belongs.
 priv fn relayout(mut st: State, ws: u32, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
-    keep_in_view(mut st, ws)
-    let homes = home_rects(st, ws)
+    let s = space_index(st, ws)
+    let area = area_of(st, ws)
+    let homes = st.spaces[s].tree.arrange(area, st.cfg)
+    if st.spaces[s].tree.scrolls() {
+        let top = top_window(st, ws)
+        let reveal = false
+        for h in homes {
+            if h.wid == top {
+                reveal = beyond(st, ws, h.rect).is_some()
+                break
+            }
+        }
+        if reveal {
+            st.spaces[s].tree.reveal(top, area, st.cfg)
+            homes = st.spaces[s].tree.arrange(area, st.cfg)
+        }
+    }
+    finish_homes(st, ws, mut homes)
     for h in homes {
         if win_index(st, h.wid) is .Some(w) { place(mut st, w, h.rect, anim, mut out) }
     }
@@ -124,6 +140,23 @@ priv fn beyond(st: State, ws: u32, home: hm.Rect) -> Option<bool> {
         if i != mon && st.mons[i].info.frame.intersects(home) { return .Some(right) }
     }
     .None
+}
+
+/// Only displays crossing this row constrain horizontal travel. A display above or
+/// below can still affect the parking corner, which is selected independently.
+priv fn scroll_bounds(st: State, mon: u64, r: hm.Rect) -> hm.ScrollBounds {
+    let f = st.mons[mon].info.frame
+    let peek = min2(KEPT_W, r.w)
+    let lo = f.x - r.w + peek
+    let hi = f.right() - peek
+    for i in 0..st.mons.len() {
+        if i == mon { continue }
+        let other = st.mons[i].info.frame
+        if other.bottom() <= r.y || other.y >= r.bottom() { continue }
+        if other.right() <= f.x { lo = max2(lo, other.right()) }
+        if other.x >= f.right() { hi = min2(hi, other.x - r.w) }
+    }
+    hm.ScrollBounds { min_x: lo, max_x: hi }
 }
 
 /// Place of a tiled window on the strip of the scrolling layout.
@@ -153,17 +186,6 @@ priv fn bring_top(mut st: State, ws: u32) {
     if win_index(st, top_window(st, ws)) is .Some(w) { bring(mut st, w) }
 }
 
-/// Whatever changed on the strip, the window in use is never parked.
-priv fn keep_in_view(mut st: State, ws: u32) {
-    let s = space_index(st, ws)
-    if !st.spaces[s].tree.scrolls() { return }
-    let top = top_window(st, ws)
-    let .Some(r) = strip_rect(st, ws, top) else { return }
-    if beyond(st, ws, r).is_none() { return }
-    let area = area_of(st, ws)
-    st.spaces[s].tree.reveal(top, area, st.cfg)
-}
-
 /// Part of a window that is visible in the scrolling layout, from 0 to 1. Always 1 in others.
 priv fn visible_part(st: State, w: u64) -> f64 {
     let ws = st.wins[w].ws
@@ -184,7 +206,7 @@ priv fn relayout_all(mut st: State, anim: hm.AnimKind, mut out: Vec<hm.Effect>) 
 
 /// Sends one window to `home`, or to its parking spot when its workspace is hidden or it is
 /// scrolled out of view.
-/// Emits nothing when the window is already there.
+/// A parked window may still be traversing the screen when its column moves again.
 priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: Vec<hm.Effect>) {
     let ws = st.wins[w].ws
     let mon = mon_of(st, ws)
@@ -199,6 +221,20 @@ priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: 
     let old = st.wins[w].target
     let still = !fresh && !st.wins[w].dirty && goal.near(st.wins[w].target, 0.25)
     st.wins[w].shown = visible
+    let previous = st.wins[w].column
+    let column = shows && !is_fs && !st.wins[w].floating && st.spaces[space_index(st, ws)].tree.scrolls()
+    st.wins[w].column = if column { .Some(home) } else { .None }
+    let wid = st.wins[w].wid
+    let scrolling = false
+    if column && !fresh && anim == .Move && previous is .Some(start)
+        && start.x != home.x && start.y == home.y && start.w == home.w && start.h == home.h {
+        let bounds = scroll_bounds(st, mon, home)
+        if !visible || !was_shown {
+            st.wins[w].edge = past_edge(st, home, mon, if visible { st.wins[w].parked_right } else { right })
+        }
+        out.push(hm.Effect.Scroll { wid, path: hm.ScrollPath { start, end: home, bounds, goal } })
+        scrolling = true
+    }
     if still { return }
     st.wins[w].target = goal
     st.wins[w].fresh = false
@@ -210,7 +246,7 @@ priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: 
         st.wins[w].left_ns = st.now
         st.wins[w].late = 0
     }
-    let wid = st.wins[w].wid
+    if scrolling { return }
     if visible {
         let from: Option<hm.Rect> = .None
         if !fresh && !was_shown {
@@ -245,7 +281,8 @@ priv fn unpark_all(st: State, mut out: Vec<hm.Effect>) {
         let strip = s.tree.scrolls()
         if shows && !strip { continue }
         let area = area_of(st, s.id)
-        let homes = home_rects(st, s.id)
+        let homes = s.tree.arrange(area, st.cfg)
+        finish_homes(st, s.id, mut homes)
         for h in homes {
             // Outside the view there is no place to leave a column, so it goes to that side.
             let r = if strip && s.fs != h.wid && s.tree.contains(h.wid) { fit(h.rect, area) } else { h.rect }

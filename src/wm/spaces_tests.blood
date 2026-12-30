@@ -207,3 +207,34 @@ test "starting without a monitor" {
     assert rect(st, 1).is_some() && snapshot(st).monitors[0].id == 4
     assert_sound(st)
 }
+
+test "stacked displays only exchange focus vertically despite a horizontal offset" {
+    let lower = screen(2, 4.0, false)
+    lower.frame = lower.frame.translate(0.0, 800.0)
+    lower.usable = lower.usable.translate(0.0, 800.0)
+    let st = State.new(hm.config.Config {}, [screen(1, 0.0, true), lower])
+    let _ = run(mut st, .SetLayout("scrolling"))
+    let _ = open(mut st, 1)
+    assert run(mut st, .MoveFocus(.Right)).is_empty()
+    let _ = run(mut st, .MoveFocus(.Down))
+    assert active(st) == 0 && snapshot(st).active_workspace == 2
+    assert run(mut st, .MoveFocus(.Left)).is_empty()
+    let _ = run(mut st, .MoveFocus(.Up))
+    assert active(st) == 1 && snapshot(st).active_workspace == 1
+    assert_sound(st)
+}
+
+test "side by side displays only exchange focus horizontally despite a vertical offset" {
+    let right = screen(2, 1000.0, false)
+    right.frame = right.frame.translate(0.0, 300.0)
+    right.usable = right.usable.translate(0.0, 300.0)
+    let st = State.new(hm.config.Config {}, [screen(1, 0.0, true), right])
+    let _ = open(mut st, 1)
+    assert run(mut st, .MoveFocus(.Down)).is_empty()
+    let _ = run(mut st, .MoveFocus(.Right))
+    let _ = open(mut st, 2)
+    assert run(mut st, .MoveFocus(.Up)).is_empty()
+    let _ = run(mut st, .MoveFocus(.Left))
+    assert active(st) == 1 && snapshot(st).active_workspace == 1
+    assert_sound(st)
+}

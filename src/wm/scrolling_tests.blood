@@ -54,9 +54,9 @@ test "movefocus scrolls to a parked column, which slides in along its row" {
     let out = run(mut st, .MoveFocus(.Left))
     // It slides below the cursor, so the cursor can stay.
     assert orders(out) == "focus 2;" && active(st) == 2 && seen(st) == "2 3 "
-    assert placed(out, 2).anim == .Move && placed(out, 2).from == off_left(at(st, 2))
-    assert sits_right(placed(out, 4).rect) && placed(out, 4).anim == .Move && placed(out, 4).via == off_right(last)
-    // A far jump: both ends change places, and nothing else moves.
+    assert placed(out, 2).anim == .Move && placed(out, 2).from == .Some(at(st, 2).translate(-495.0, 0.0))
+    assert sits_right(placed(out, 4).rect) && placed(out, 4).anim == .Move && placed(out, 4).via == .Some(last.translate(495.0, 0.0))
+    // Wrapping to the first column shifts the entire row.
     let _ = msg(mut st, "focus r")
     let _ = msg(mut st, "focus r")
     let wrap = msg(mut st, "focus r")
@@ -309,5 +309,149 @@ test "closing the last column shows the ones before it" {
     assert active(st) == 3 && seen(st) == "2 3 " && placed(out, 3).n == 1 && placed(out, 2).n == 1
     let _ = step(mut st, .WindowMinimized(3), 0)
     let _ = step(mut st, .WindowDeminimized(3), 0)
+    assert_sound(st)
+}
+
+test "wrapping across six columns keeps the row together and passes the middle columns" {
+    let cfg = strip_cfg()
+    cfg.animations.rules = [hm.config.AnimRule { name: "windowsMove", speed: 6.0, curve: "linear" }]
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let eng = hm.anim.Engine.new(cfg.animations)
+    let frames: Vec<hm.Placement> = []
+    for id in 1u32..=6 { feed(mut eng, open(mut st, id), 0) }
+    eng.tick(LATER, mut frames)
+    let left = at(st, 5)
+    let right = at(st, 6)
+    let stride = right.x - left.x
+    feed(mut eng, msg(mut st, "focus r"), LATER)
+    assert active(st) == 1
+    for i in 0u64..=60 {
+        eng.tick(LATER + i * 10_000_000, mut frames)
+        for id in 1u32..=6 {
+            let want = left.translate(((id.to_f64() - 5.0) + i.to_f64() / 15.0) * stride, 0.0)
+            let actual = eng.current(id) ?? hm.Rect {}
+            if want.right() < 40.0 {
+                assert sits_left(actual)
+            } else if want.x > 960.0 {
+                assert sits_right(actual)
+            } else {
+                assert actual.near(want, 0.51)
+            }
+        }
+    }
+    assert !eng.active()
+}
+
+test "a reversed wrap starts at the current column positions and leaves no stranded window" {
+    let cfg = strip_cfg()
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let eng = hm.anim.Engine.new(cfg.animations)
+    let frames: Vec<hm.Placement> = []
+    for id in 1u32..=4 { feed(mut eng, open(mut st, id), 0) }
+    eng.tick(LATER, mut frames)
+    let left = at(st, 3)
+    let right = at(st, 4)
+    feed(mut eng, msg(mut st, "focus r"), LATER)
+    eng.tick(LATER + 16_666_667, mut frames)
+    let first = eng.current(3) ?? hm.Rect {}
+    assert first.x > left.x && first.x - left.x < 75.0
+    let turn = LATER + 150_000_000
+    eng.tick(turn, mut frames)
+    feed(mut eng, msg(mut st, "focus l"), turn)
+    eng.tick(turn, mut frames)
+    assert frames.is_empty()
+    eng.tick(3 * LATER, mut frames)
+    assert eng.current(3) == .Some(left) && eng.current(4) == .Some(right)
+    assert sits_left(eng.current(1) ?? hm.Rect {}) && sits_left(eng.current(2) ?? hm.Rect {})
+}
+
+test "with animations disabled a wrap goes straight to the physical endpoints" {
+    let cfg = strip_cfg()
+    cfg.animations.enabled = false
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let eng = hm.anim.Engine.new(cfg.animations)
+    let frames: Vec<hm.Placement> = []
+    for id in 1u32..=5 { feed(mut eng, open(mut st, id), 0) }
+    eng.tick(0, mut frames)
+    feed(mut eng, msg(mut st, "focus r"), LATER)
+    eng.tick(LATER, mut frames)
+    assert !eng.active()
+    assert eng.current(1) == .Some(at(st, 1)) && eng.current(2) == .Some(at(st, 2))
+    for id in 3u32..=5 { assert sits_right(eng.current(id) ?? hm.Rect {}) }
+}
+
+test "a display below the 75 Hz monitor leaves horizontal scrolling synchronized" {
+    let top = screen(2, 0.0, true)
+    top.hz = 75.0
+    top.frame = hm.Rect { w: 1920.0, h: 1080.0 }
+    top.usable = hm.Rect { y: 30.0, w: 1920.0, h: 1050.0 }
+    let bottom = screen(1, 109.0, false)
+    bottom.frame = hm.Rect { x: 109.0, y: 1080.0, w: 1710.0, h: 1112.0 }
+    bottom.usable = hm.Rect { x: 109.0, y: 1118.0, w: 1710.0, h: 1074.0 }
+    let cfg = strip_cfg()
+    cfg.animations.rules = [hm.config.AnimRule { name: "windowsMove", speed: 6.0, curve: "linear" }]
+    let st = State.new(cfg, [top, bottom])
+    let eng = hm.anim.Engine.new(cfg.animations)
+    let frames: Vec<hm.Placement> = []
+    for id in 1u32..=4 { feed(mut eng, open(mut st, id), 0) }
+    eng.tick(LATER, mut frames)
+    let left = at(st, 3)
+    let stride = at(st, 4).x - left.x
+    assert left.w == 941.0 && stride == 955.0
+    for pass in 0u64..2 {
+        let now = LATER * (pass + 1)
+        feed(mut eng, msg(mut st, if pass == 0 { "focus r" } else { "focus l" }), now)
+        for i in 0u64..=45 {
+            eng.tick(now + i * 600_000_000 / 45, mut frames)
+            let offset = if pass == 0 { i } else { 45 - i }
+            for id in 1u32..=4 {
+                let want = left.translate((id.to_f64() - 3.0 + 2.0 * offset.to_f64() / 45.0) * stride, 0.0)
+                let actual = eng.current(id) ?? hm.Rect {}
+                if want.right() < 40.0 || want.x > 1880.0 {
+                    assert actual.y == 1079.0
+                } else {
+                    assert actual.near(want, 0.51)
+                }
+            }
+        }
+    }
+}
+
+test "a column crosses the row even when both ends share one safe parking corner" {
+    let cfg = strip_cfg()
+    cfg.animations.rules = [hm.config.AnimRule { name: "windowsMove", speed: 6.0, curve: "linear" }]
+    let neighbor = screen(2, 1000.0, false)
+    let st = State.new(cfg, [screen(1, 0.0, true), neighbor])
+    let eng = hm.anim.Engine.new(cfg.animations)
+    let frames: Vec<hm.Placement> = []
+    for id in 1u32..=6 { feed(mut eng, open(mut st, id), 0) }
+    eng.tick(LATER, mut frames)
+    let left = at(st, 5)
+    let right = at(st, 6)
+    assert sits_left(eng.current(3) ?? hm.Rect {})
+    feed(mut eng, msg(mut st, "focus r"), LATER)
+    for i in 0u64..=60 {
+        eng.tick(LATER + i * 10_000_000, mut frames)
+        for p in frames { assert !p.rect.intersects(neighbor.frame) }
+        if i == 30 {
+            assert eng.current(3) == .Some(left)
+            assert eng.current(4) == .Some(right)
+        }
+    }
+    assert sits_left(eng.current(3) ?? hm.Rect {})
+}
+
+@budget(max_heap_allocs: 0)
+priv fn confirm_focus(mut st: State, wid: u32) {
+    assert step(mut st, .WindowFocused(wid), 10_000_000).is_empty()
+}
+
+test "confirming keyboard focus during a scroll does not allocate or move the strip" {
+    let st = strip_of(32)
+    let _ = run(mut st, .MoveFocus(.Left))
+    let _ = run(mut st, .MoveFocus(.Left))
+    let before = seen(st)
+    confirm_focus(mut st, 30)
+    assert st.os_focus == 30 && active(st) == 30 && seen(st) == before
     assert_sound(st)
 }

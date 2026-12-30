@@ -2,6 +2,7 @@
 #ifndef HM_INTERNAL_H
 #define HM_INTERNAL_H
 #include "hm.h"
+#include <stdbool.h>
 
 // Thread-safe. Appends an event and wakes hm_next_event. Implemented in hm_core.c.
 void hm_post(const hm_event *ev);
@@ -9,10 +10,19 @@ void hm_post(const hm_event *ev);
 // overwritten instead. Use for MOUSE_MOVED, MOUSE_DRAG, FRAME, WINDOW_MOVED, WINDOW_RESIZED.
 void hm_post_coalesced(const hm_event *ev);
 
+// Cached on the AX queue. Negative means the window server supplied no radius.
+double hm_window_radius(uint32_t wid);
+
 // Thread-safe. Reports the actual frame after an AX write or external change.
 void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h);
+// Thread-safe. Changes the native corner radius without replacing a pending frame.
+void hm_border_radius_changed(uint32_t wid, double radius);
 // Thread-safe. Coalesces changes to window order and visibility.
 void hm_border_stack_dirty(void);
+// Thread-safe. A raise puts the window above its ring. Moves the ring back on top at once.
+void hm_border_raised(uint32_t wid);
+// Main thread. Defer WindowServer queries until the frame clock stops.
+void hm_border_animating(bool active);
 
 // A native left press owns its WindowServer target until release (wid = 0).
 void hm_window_press(uint32_t wid);

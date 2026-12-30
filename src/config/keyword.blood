@@ -69,7 +69,7 @@ pub fn get_option(cfg: Config, name: str) -> Option<str> {
         "general:col.inactive_border" => "${opt_color(cfg.general.col_inactive)} 0deg"
         "general:layout" => cfg.general.layout.clone()
         "general:resize_on_border" => opt_bool(cfg.general.resize_on_border)
-        "decoration:rounding" => opt_number(cfg.decoration.rounding)
+        "decoration:rounding" => if cfg.decoration.rounding < 0.0 { "auto" } else { opt_number(cfg.decoration.rounding) }
         "dwindle:preserve_split" => opt_bool(cfg.dwindle.preserve_split)
         "dwindle:force_split" => "${cfg.dwindle.force_split}"
         "dwindle:default_split_ratio" => opt_fixed(cfg.dwindle.default_split_ratio)

@@ -20,6 +20,11 @@ typedef struct {
 @end
 
 @implementation HMBorderPanel
+// The panel must be allowed to follow a partially visible column past the screen edge.
+- (NSRect)constrainFrameRect:(NSRect)rect toScreen:(NSScreen *)screen {
+    (void)screen;
+    return rect;
+}
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
@@ -28,7 +33,8 @@ typedef struct ring {
     struct ring *next;
     uint32_t wid;
     CGRect pending, frame;
-    bool dirty, hidden;
+    double native_radius;
+    bool dirty, hidden, reorder;
     border_style style;
     HMBorderPanel *panel;
 } ring;
@@ -37,10 +43,12 @@ typedef struct ring {
 // rectangle under this lock, never calling AppKit or waiting for a draw.
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static ring *rings;
+// One spare covers consecutive single-column scrolls without retaining an entire workspace.
+static HMBorderPanel *spare_panel;
 static CFRunLoopSourceRef updates;
 static dispatch_source_t stack_timer;
-static unsigned checks;
-static bool scanning, discard_scan;
+static bool check_pending;
+static bool scanning, discard_scan, animating;
 static bool scheduled;
 static HMBorderPanel *legacy;
 static NSRect *screens;
@@ -100,17 +108,21 @@ static id color(uint32_t rgba) {
         alpha:(rgba & 255) / 255.0].CGColor;
 }
 
+static void shape_mask(CALayer *mask, CGRect bounds, border_style style, CGFloat scale) {
+    mask.frame = bounds;
+    mask.borderWidth = style.width;
+    mask.cornerRadius = style.radius > 0 ? style.radius + style.width : 0;
+    mask.contentsScale = scale;
+}
+
 static void update_ring(HMBorderPanel *panel, NSSize size, border_style next, CGFloat scale) {
 #ifdef HM_BORDER_TEST
     extern void hm_test_redraw(void);
     hm_test_redraw();
 #endif
     CAGradientLayer *gradient = panel->gradient;
-    CALayer *mask = gradient.mask;
-    mask.frame = gradient.bounds;
-    mask.borderWidth = next.width;
-    mask.cornerRadius = next.radius + next.width;
-    mask.contentsScale = gradient.contentsScale = scale;
+    shape_mask(gradient.mask, gradient.bounds, next, scale);
+    gradient.contentsScale = scale;
     border_style old = panel->style;
     if (!old.width || old.a != next.a || old.b != next.b)
         gradient.colors = @[color(next.a), color(next.b)];
@@ -130,35 +142,49 @@ static bool same_style(border_style a, border_style b) {
     return a.width == b.width && a.radius == b.radius && a.angle == b.angle && a.a == b.a && a.b == b.b;
 }
 
-static void draw(HMBorderPanel *panel, CGRect frame, border_style style) {
-    // Keep the host stationary and move only the ring in the compositor.
+static double ring_radius(double native, double requested, CGSize size) {
+    double radius = requested < 0 ? native : requested;
+    if (radius < 0) radius = 10;
+    return fmin(radius, fmin(size.width, size.height) / 2);
+}
+
+static void draw(HMBorderPanel *panel, CGRect frame, border_style style, double native_radius) {
+    // Move the panel itself. A layer translation waits for a separate compositor commit.
 #ifdef HM_RING_TEST
     hm_test_draws++;
 #endif
     double top = screen_count ? NSMaxY(screens[0]) : 0;
     NSRect rect = NSInsetRect(frame, -style.width, -style.width);
     rect.origin.y = top - NSMaxY(rect);
-    NSRect bounds = NSZeroRect;
+    bool visible = false;
     if (!NSIsEmptyRect(frame) && style.width > 0) {
-        for (NSUInteger i = 0; i < screen_count; ++i)
-            if (NSIntersectsRect(screens[i], rect)) bounds = NSUnionRect(bounds, screens[i]);
+        NSRect window = NSInsetRect(rect, style.width, style.width);
+        for (NSUInteger i = 0; i < screen_count; ++i) {
+            NSRect part = NSIntersectionRect(screens[i], window);
+            if (NSIsEmptyRect(part)) continue;
+            // AX may clamp a parked window to a 40 by 32 pt corner.
+            if (panel->target && part.size.width <= 40 && part.size.height <= 32 &&
+                part.size.width < window.size.width && part.size.height < window.size.height) continue;
+            visible = true;
+            break;
+        }
     }
-    if (NSIsEmptyRect(bounds)) {
+    if (!visible) {
         if (panel->shown) [panel orderOut:nil];
         panel->shown = false;
         return;
     }
-    double scale = panel->scale;
-    if (!NSEqualRects(panel->canvas, bounds)) {
-        panel->canvas = bounds;
-        [panel setFrame:bounds display:NO];
-        scale = panel.backingScaleFactor;
+    if (!NSEqualSizes(panel->canvas.size, rect.size)) {
+        [panel setFrame:rect display:NO];
+    } else if (!NSEqualPoints(panel->canvas.origin, rect.origin)) {
+        [panel setFrameOrigin:rect.origin];
     }
-    rect.origin.x -= bounds.origin.x;
-    rect.origin.y -= bounds.origin.y;
-    style.radius = fmax(0, fmin(style.radius, fmin(frame.size.width, frame.size.height) / 2));
+    panel->canvas = rect;
+    double scale = panel.backingScaleFactor;
+    rect.origin = NSZeroPoint;
+    style.radius = ring_radius(native_radius, style.radius, frame.size);
     BOOL resize = !CGSizeEqualToSize(rect.size, panel->gradient.bounds.size);
-    panel->gradient.frame = rect;
+    if (resize) panel->gradient.frame = rect;
     if (resize || !same_style(style, panel->style) || scale != panel->scale)
         update_ring(panel, rect.size, style, scale);
     if (!panel->shown) {
@@ -168,13 +194,25 @@ static void draw(HMBorderPanel *panel, CGRect frame, border_style style) {
     }
 }
 
-// One check per 30 ms during motion, then a final check for late AppKit
-// ordering. The one-shot timer stays disarmed once the stack has settled.
+// CGWindowListCreate can hold the SkyLight connection lock while waiting for
+// a transaction that the main thread is still committing. Keep it out of motion.
 static void arm_check(void) {
-    if (!checks || scanning) return;
-    int64_t delay = (checks == 2 ? 30 : 120) * NSEC_PER_MSEC;
+    if (!check_pending || scanning || animating) return;
+    int64_t delay = 90 * NSEC_PER_MSEC;
     dispatch_source_set_timer(stack_timer, dispatch_time(DISPATCH_TIME_NOW, delay),
                               DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+}
+
+void hm_border_animating(bool active) {
+    animating = active;
+    if (!stack_timer) return;
+    if (active) {
+        discard_scan = true;
+        dispatch_source_set_timer(stack_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+    } else if (rings) {
+        check_pending = true;
+        arm_check();
+    }
 }
 
 static void apply_pending(void *unused) {
@@ -186,21 +224,27 @@ static void apply_pending(void *unused) {
         os_unfair_lock_lock(&lock);
         scheduled = false;
         os_unfair_lock_unlock(&lock);
-        if (rings && checks < 2) {
-            checks = 2;
+        if (rings && !animating) {
+            check_pending = true;
             arm_check();
         }
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         for (ring *r = rings; r; r = r->next) {
             os_unfair_lock_lock(&lock);
-            bool dirty = r->dirty;
+            bool dirty = r->dirty, reorder = r->reorder;
+            double native_radius = r->native_radius;
             if (dirty) {
-                r->dirty = false;
+                r->dirty = r->reorder = false;
                 r->frame = r->pending;
             }
             os_unfair_lock_unlock(&lock);
-            if (dirty && !r->hidden) draw(r->panel, r->frame, r->style);
+            if (dirty && !r->hidden) {
+                reorder = reorder && r->panel->shown;
+                draw(r->panel, r->frame, r->style, native_radius);
+                if (reorder && r->panel->shown)
+                    [r->panel orderWindow:NSWindowAbove relativeTo:r->wid];
+            }
         }
         [CATransaction commit];
     }
@@ -223,9 +267,31 @@ static void schedule(ring *r, CGRect frame) {
     signal_updates();
 }
 
+void hm_border_radius_changed(uint32_t wid, double radius) {
+    os_unfair_lock_lock(&lock);
+    ring *r = find_ring(wid);
+    if (r && r->native_radius != radius) {
+        // During attachment the initial frame has not been seeded yet.
+        bool seeded = !isnan(r->native_radius);
+        r->native_radius = radius;
+        if (seeded && r->style.radius < 0 && !r->dirty) schedule(r, r->frame);
+    }
+    os_unfair_lock_unlock(&lock);
+}
+
 void hm_border_stack_dirty(void) {
     os_unfair_lock_lock(&lock);
     if (rings) signal_updates();
+    os_unfair_lock_unlock(&lock);
+}
+
+void hm_border_raised(uint32_t wid) {
+    os_unfair_lock_lock(&lock);
+    ring *r = find_ring(wid);
+    if (r) {
+        r->reorder = true;
+        if (!r->dirty) schedule(r, r->frame);
+    }
     os_unfair_lock_unlock(&lock);
 }
 
@@ -233,7 +299,6 @@ void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double 
     os_unfair_lock_lock(&lock);
     ring *r = find_ring(wid);
     if (r) schedule(r, CGRectMake(x, y, w, h));
-    else if (rings) signal_updates();
     os_unfair_lock_unlock(&lock);
 }
 
@@ -290,8 +355,12 @@ static void query_stack(void *unused) {
 
 static void refresh_stack(void *unused) {
     (void)unused;
-    if (!checks || scanning) return;
-    checks--;
+    if (!check_pending || scanning || animating) return;
+    os_unfair_lock_lock(&lock);
+    bool pending = scheduled;
+    os_unfair_lock_unlock(&lock);
+    if (pending) return; // apply_pending will rearm the timer.
+    check_pending = false;
     scanning = true;
     discard_scan = false;
     dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), NULL, query_stack);
@@ -308,19 +377,26 @@ void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uin
         ring *r = find_ring(wid);
         if (r) {
             if (same_style(r->style, style)) return;
-            r->style = style;
             os_unfair_lock_lock(&lock);
+            r->style = style;
+            r->reorder = true;
             if (!r->dirty) schedule(r, r->frame);
             os_unfair_lock_unlock(&lock);
-            if (r->panel->shown) [r->panel orderWindow:NSWindowAbove relativeTo:wid];
             return;
         }
         discard_scan = true;
         r = calloc(1, sizeof(*r));
         if (!r) return;
         r->wid = wid;
+        r->native_radius = NAN;
         r->style = style;
-        r->panel = new_panel(wid);
+        if (spare_panel) {
+            r->panel = spare_panel;
+            spare_panel = nil;
+            r->panel->target = wid;
+        } else {
+            r->panel = new_panel(wid);
+        }
         if (!r->panel) {
             free(r);
             return;
@@ -335,8 +411,10 @@ void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uin
             hm_border_detach(wid);
             return;
         }
+        double native_radius = hm_window_radius(wid);
         r->hidden = (info.flags & (HM_WIN_MINIMIZED | HM_WIN_FULLSCREEN)) != 0;
         os_unfair_lock_lock(&lock);
+        if (isnan(r->native_radius)) r->native_radius = native_radius;
         if (!r->dirty) schedule(r, CGRectMake(info.x, info.y, info.w, info.h));
         os_unfair_lock_unlock(&lock);
     }
@@ -351,13 +429,23 @@ void hm_border_detach(uint32_t wid) {
     os_unfair_lock_unlock(&lock);
     if (!r) return;
     @autoreleasepool {
-        [r->panel close];
-        [r->panel release];
+        if (!spare_panel && rings) {
+            spare_panel = r->panel;
+            if (spare_panel->shown) [spare_panel orderOut:nil];
+            spare_panel->shown = false;
+            spare_panel->target = 0;
+        } else {
+            [r->panel close];
+            [r->panel release];
+        }
         free(r);
     }
     if (!rings) {
+        [spare_panel close];
+        [spare_panel release];
+        spare_panel = nil;
         discard_scan = true;
-        checks = 0;
+        check_pending = false;
         dispatch_source_set_timer(stack_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
     }
 }
@@ -375,6 +463,7 @@ static void screens_changed(void) {
     screen_count = current.count;
     for (NSUInteger i = 0; i < screen_count; i++) screens[i] = current[i].frame;
     if (legacy) legacy->canvas = NSZeroRect;
+    if (spare_panel) spare_panel->canvas = NSZeroRect;
     os_unfair_lock_lock(&lock);
     for (ring *r = rings; r; r = r->next) {
         r->panel->canvas = NSZeroRect;
@@ -410,7 +499,7 @@ void hm_border_set(double x, double y, double w, double h, double width, double 
         if (!legacy) return;
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
-        draw(legacy, CGRectMake(x, y, w, h), (border_style){width, radius, angle, a, b});
+        draw(legacy, CGRectMake(x, y, w, h), (border_style){width, radius, angle, a, b}, -1);
         [CATransaction commit];
     }
 }
@@ -418,6 +507,7 @@ void hm_border_set(double x, double y, double w, double h, double width, double 
 void hm_border_stop(void) {
     if (!updates) return;
     hm_border_clear();
+    animating = false;
     dispatch_source_cancel(stack_timer);
     dispatch_release(stack_timer);
     stack_timer = NULL;

@@ -33,6 +33,7 @@ priv struct Track {
     running: bool
     /// Where the window jumps when it has reached `to`. Only while running.
     rest: Option<hm.Rect> = .None
+    viewport: Option<hm.ScrollBounds> = .None
 }
 
 /// A `.None` plan means windows of that kind jump.
@@ -42,6 +43,10 @@ pub struct Engine {
     priv switching: Option<Plan>
     priv live_resize: bool
     priv tracks: Vec<Track> = []
+    pub scroll_finished: bool = false
+    /// A changed target needs an immediate frame. Unrelated events wait for vsync.
+    pub needs_tick: bool = false
+    priv last_tick_ns: u64 = 0
 }
 
 pub fn Engine.new(cfg: hm.config.Animations) -> Engine {
@@ -65,16 +70,25 @@ pub fn Engine.configure(mut e: Engine, cfg: hm.config.Animations) {
 /// New target for a window. `from` overrides the start rect, unless the window is still on its
 /// way out: then it turns around where it is.
 pub fn Engine.place(mut e: Engine, wid: u32, rect: hm.Rect, from: Option<hm.Rect>, kind: hm.AnimKind, now_ns: u64) {
-    aim(mut e, wid, rect, from, .None, kind, now_ns)
+    aim(mut e, wid, rect, from, .None, kind, now_ns, .None)
 }
 
 /// Moves a window to `via` like `place`, then puts it at `rest` in one frame. Without an
 /// animation it goes to `rest` at once.
 pub fn Engine.park(mut e: Engine, wid: u32, via: hm.Rect, rest: hm.Rect, kind: hm.AnimKind, now_ns: u64) {
-    aim(mut e, wid, via, .None, .Some(rest), kind, now_ns)
+    aim(mut e, wid, via, .None, .Some(rest), kind, now_ns, .None)
 }
 
-priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, rest: Option<hm.Rect>, kind: hm.AnimKind, now_ns: u64) {
+/// Keep interpolation in column coordinates. Only the emitted frame is clipped.
+pub fn Engine.scroll(mut e: Engine, wid: u32, path: hm.ScrollPath, now_ns: u64) {
+    let rest: Option<hm.Rect> = if path.goal == path.end { .None } else { .Some(path.goal) }
+    aim(mut e, wid, path.end, .Some(path.start), rest, .Move, now_ns, .Some(path.bounds))
+}
+
+priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, rest: Option<hm.Rect>, kind: hm.AnimKind, now_ns: u64, viewport: Option<hm.ScrollBounds>) {
+    // The shell leads by one refresh for immediate feedback. On a rapid retarget
+    // never sample the old animation earlier than the last frame already sent.
+    let start_ns = if now_ns < e.last_tick_ns { e.last_tick_ns } else { now_ns }
     let from = from_rect
     let plan: Option<Plan> = match kind {
         .None => .None
@@ -87,20 +101,28 @@ priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, 
     let last: Option<hm.Rect> = .None
     if found is .Some(i) {
         last = e.tracks[i].last
-        if e.tracks[i].rest.is_some() { from = .None }
+        if e.tracks[i].running && (e.tracks[i].rest.is_some() || (viewport.is_some() && e.tracks[i].viewport.is_some())) {
+            from = .None
+        }
         // Already parked there.
-        if !e.tracks[i].running && rest == .Some(e.tracks[i].to) { return }
+        if !e.tracks[i].running && rest == .Some(e.tracks[i].to) {
+            // Both sides can share a safe parking corner on a multi-display desktop.
+            let .Some(bounds) = viewport else { return }
+            let .Some(origin) = from else { return }
+            if (origin.x < bounds.min_x && rect.x < bounds.min_x) || (origin.x > bounds.max_x && rect.x > bounds.max_x) { return }
+        }
         if plan is .Some(_) && from.is_none() {
             // The same goal again must not restart the clock. An idle window may still pop in.
             if e.tracks[i].to == rect && e.tracks[i].rest == rest && (e.tracks[i].running || kind != .Open) { return }
             if e.tracks[i].running {
-                start = .Some(value_at(e.tracks[i], now_ns))
+                start = .Some(value_at(e.tracks[i], start_ns))
             } else if kind != .Open {
                 start = .Some(e.tracks[i].to)
             }
         }
     }
 
+    e.needs_tick = true
     // The end of a jump. An animation below replaces it.
     let end = rest ?? rect
     let track = Track {
@@ -108,7 +130,7 @@ priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, 
         from: end
         to: end
         last
-        start_ns: now_ns
+        start_ns: start_ns
         dur_ns: 0
         curve: Curve { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
         live_resize: e.live_resize
@@ -125,6 +147,7 @@ priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, 
             track.from = if e.live_resize { s } else { hm.Rect { x: s.x, y: s.y, w: rect.w, h: rect.h } }
             track.to = rect
             track.rest = rest
+            track.viewport = viewport
             track.dur_ns = p.dur_ns
             track.curve = p.curve
             track.running = true
@@ -141,6 +164,9 @@ priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, 
 /// Clears `out`, then pushes the rect every moving window should have at `now_ns`.
 pub fn Engine.tick(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
     out.clear()
+    e.needs_tick = false
+    e.last_tick_ns = now_ns
+    e.scroll_finished = false
     for t in mut e.tracks {
         if !t.running { continue }
         let done = elapsed_ns(t, now_ns) >= t.dur_ns
@@ -148,12 +174,29 @@ pub fn Engine.tick(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
             t.running = false
             t.to = t.rest ?? t.to
             t.rest = .None
+            if t.viewport.is_some() { e.scroll_finished = true }
+            t.viewport = .None
         }
         let rect = if done { t.to } else { frame_at(t, now_ns) }
+        if t.viewport is .Some(bounds) {
+            let left = rect.x < bounds.min_x
+            if left || rect.x > bounds.max_x {
+                // Hold the previous parking spot until the column actually enters.
+                if left == (t.to.x > t.from.x) { continue }
+                rect = t.rest ?? t.to
+            }
+        }
         if !same(t.last, rect) {
             t.last = .Some(rect)
             out.push(hm.Placement { wid: t.wid, rect })
         }
+    }
+}
+
+/// A leaving or passing column still needs its ring until the final frame.
+pub fn Engine.include_scrolling(e: Engine, mut ids: Vec<u32>) {
+    for t in e.tracks {
+        if t.viewport.is_some() && !ids.contains(t.wid) { ids.push(t.wid) }
     }
 }
 
@@ -163,11 +206,6 @@ pub fn Engine.active(e: Engine) -> bool {
         if t.running { return true }
     }
     false
-}
-
-/// The last emitted rect.
-pub fn Engine.current(e: Engine, wid: u32) -> Option<hm.Rect> {
-    if track_index(e.tracks, wid) is .Some(i) { e.tracks[i].last } else { .None }
 }
 
 /// The user moved the window: adopt `rect` and cancel its animation.
@@ -184,6 +222,7 @@ pub fn Engine.sync(mut e: Engine, wid: u32, rect: hm.Rect) {
         running: false
     }
     if track_index(e.tracks, wid) is .Some(i) {
+        if e.tracks[i].running { e.needs_tick = true }
         e.tracks[i] = track
     } else {
         e.tracks.push(track)
@@ -192,6 +231,7 @@ pub fn Engine.sync(mut e: Engine, wid: u32, rect: hm.Rect) {
 
 pub fn Engine.forget(mut e: Engine, wid: u32) {
     e.tracks.retain { t => t.wid != wid }
+    e.needs_tick = true
 }
 
 priv fn track_index(tracks: Vec<Track>, wid: u32) -> Option<u64> {
@@ -213,7 +253,15 @@ priv fn elapsed_ns(t: Track, now_ns: u64) -> u64 {
 priv fn value_at(t: Track, now_ns: u64) -> hm.Rect {
     let elapsed = elapsed_ns(t, now_ns)
     if elapsed >= t.dur_ns { return t.to }
-    let r = t.from.lerp(t.to, ease(t.curve, elapsed.to_f64() / t.dur_ns.to_f64()))
+    let fraction = elapsed.to_f64() / t.dur_ns.to_f64()
+    let progress = ease(t.curve, fraction)
+    if t.viewport.is_some() {
+        // Steep window curves can skip a whole column on the first frame of a long scroll.
+        // Bound travel by cubic ease-out while preserving slower curves and linear timing.
+        let remaining = 1.0 - fraction
+        progress = std.f64.clamp(progress, 0.0, 1.0 - remaining * remaining * remaining)
+    }
+    let r = t.from.lerp(t.to, progress)
     // An overshooting curve can push a shrinking size below zero.
     hm.Rect { x: r.x, y: r.y, w: std.f64.max(r.w, 0.0), h: std.f64.max(r.h, 0.0) }
 }

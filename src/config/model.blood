@@ -103,7 +103,8 @@ pub struct General {
 
 @derive(Copy)
 pub struct Decoration {
-    rounding: f64 = 10.0
+    /// Negative selects the native window radius. Zero is an explicit square corner.
+    rounding: f64 = -1.0
 }
 
 @derive(Copy)

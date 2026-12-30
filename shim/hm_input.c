@@ -1,6 +1,9 @@
 #include "hm_internal.h"
 #include <CoreGraphics/CoreGraphics.h>
 #include <dispatch/dispatch.h>
+#include <os/lock.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -13,10 +16,14 @@ typedef struct {
     bool bound;
 } binding;
 
+static os_unfair_lock keys_lock = OS_UNFAIR_LOCK_INIT;
 static binding keys[MOD_COUNT][KEY_COUNT];
 static bool captured[KEY_COUNT];
 static CFMachPortRef input_tap, follow_tap;
-static uint32_t mouse_mods;
+static _Atomic uint32_t mouse_mods;
+static pthread_t input_thread;
+static CFRunLoopRef input_loop;
+static CFRunLoopSourceRef stop_source;
 static bool dragging[2], following;
 static CGPoint drag_point[2];
 static CFRunLoopTimerRef follow_timer;
@@ -154,13 +161,17 @@ void hm_mouse_mod(uint32_t mods) {
 
 int32_t hm_hotkey_register(uint32_t id, uint32_t mods, uint32_t keycode) {
     if (mods >= MOD_COUNT || keycode >= KEY_COUNT) return -1;
+    os_unfair_lock_lock(&keys_lock);
     keys[mods][keycode] = (binding){id, true};
+    os_unfair_lock_unlock(&keys_lock);
     return 0;
 }
 
 void hm_hotkey_clear(void) {
     // A key held across a config reload still needs its key-up swallowed.
+    os_unfair_lock_lock(&keys_lock);
     memset(keys, 0, sizeof(keys));
+    os_unfair_lock_unlock(&keys_lock);
 }
 
 static uint32_t modifiers(CGEventFlags flags) {
@@ -177,7 +188,10 @@ static CGEventRef button_event(CGEventType type, CGEventRef event) {
     bool up = type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp;
     uint32_t mods = modifiers(CGEventGetFlags(event));
     // Own the whole gesture, including its up if a modifier was released first.
-    if (down) dragging[right] = mouse_mods && mods == mouse_mods;
+    if (down) {
+        uint32_t bound = mouse_mods;
+        dragging[right] = bound && mods == bound;
+    }
     bool swallowed = dragging[right];
     // Keep the target from mouse-down even when the cursor crosses another tile.
     uint32_t wid = 0;
@@ -259,7 +273,10 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         return NULL;
     }
 
-    binding key = keys[modifiers(CGEventGetFlags(event))][code];
+    uint32_t mods = modifiers(CGEventGetFlags(event));
+    os_unfair_lock_lock(&keys_lock);
+    binding key = keys[mods][code];
+    os_unfair_lock_unlock(&keys_lock);
     bool repeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
     // The app that received the down must also receive its repeats and up.
     if (repeat && !captured[code]) return event;
@@ -295,7 +312,7 @@ static bool attach(CFMachPortRef *tap, CGEventMask mask, CGEventTapOptions optio
         *tap = NULL;
         return false;
     }
-    CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+    CFRunLoopAddSource(tap == &input_tap ? input_loop : CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
     CFRelease(source);
     return true;
 }
@@ -336,19 +353,69 @@ void hm_mouse_follow(int32_t on) {
     CFRunLoopAddTimer(CFRunLoopGetMain(), follow_timer, kCFRunLoopCommonModes);
 }
 
+// A filtering tap must return before WindowServer can deliver the event.
+// AppKit commits on the main run loop can themselves be waiting for WindowServer.
+static void stop_input_loop(void *unused) {
+    (void)unused;
+    CFRunLoopStop(CFRunLoopGetCurrent());
+}
+
+static void *run_input(void *context) {
+    pthread_setname_np("hyprmac.input");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    input_loop = (CFRunLoopRef)CFRetain(CFRunLoopGetCurrent());
+    CFRunLoopAddSource(input_loop, stop_source, kCFRunLoopDefaultMode);
+    dispatch_semaphore_signal(context);
+    CFRunLoopRun();
+    return NULL;
+}
+
+static bool start_input_loop(void) {
+    CFRunLoopSourceContext ctx = {.perform = stop_input_loop};
+    stop_source = CFRunLoopSourceCreate(NULL, -1, &ctx);
+    if (!stop_source) return false;
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    if (pthread_create(&input_thread, NULL, run_input, ready)) {
+        dispatch_release(ready);
+        CFRelease(stop_source);
+        stop_source = NULL;
+        return false;
+    }
+    dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
+    dispatch_release(ready);
+    return true;
+}
+
+static void join_input_loop(void) {
+    if (!input_loop) return;
+    CFRunLoopSourceSignal(stop_source);
+    CFRunLoopWakeUp(input_loop);
+    pthread_join(input_thread, NULL);
+    CFRunLoopSourceInvalidate(stop_source);
+    CFRelease(stop_source);
+    CFRelease(input_loop);
+    input_loop = NULL;
+    stop_source = NULL;
+}
+
 int32_t hm_input_start(void) {
     if (input_tap) return 0;
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
         CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
         CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
         CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventRightMouseUp);
-    if (!attach(&input_tap, mask, kCGEventTapOptionDefault)) return -1;
+    if (!start_input_loop()) return -1;
+    if (!attach(&input_tap, mask, kCGEventTapOptionDefault)) {
+        join_input_loop();
+        return -1;
+    }
     if (following) hm_mouse_follow(1);
     return 0;
 }
 
 void hm_input_stop(void) {
     hm_mouse_follow(0);
+    join_input_loop();
     detach(&input_tap);
     hm_window_press(0);
     hm_hotkey_clear();

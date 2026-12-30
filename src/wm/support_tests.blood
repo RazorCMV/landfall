@@ -61,6 +61,9 @@ priv struct Placed {
 priv fn placed(out: Vec<hm.Effect>, wid: u32) -> Placed {
     let p = Placed {}
     for e in out {
+        if e is .Scroll { wid: id, path } && id == wid {
+            p = Placed { n: p.n + 1, rect: path.goal, from: .Some(path.start), via: .Some(path.end), anim: .Move }
+        }
         if e is .Place { wid: id, rect: r, from, anim } {
             if id == wid { p = Placed { n: p.n + 1, rect: r, from, anim } }
         }
@@ -76,7 +79,7 @@ priv fn orders(out: Vec<hm.Effect>) -> str {
     let s = ""
     for e in out {
         match e {
-            .Place { .. } | .Park { .. } => {}
+            .Scroll { .. } | .Place { .. } | .Park { .. } => {}
             .Focus(w) => s.push("focus $w;")
             .Raise(w) => s.push("raise $w;")
             .Close(w) => s.push("close $w;")

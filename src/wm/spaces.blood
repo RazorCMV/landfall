@@ -134,12 +134,23 @@ priv fn send_to(mut st: State, w: u64, ws: u32, follow: bool, mut out: Vec<hm.Ef
 }
 
 /// Nearest monitor in a direction.
-priv fn mon_toward(st: State, from: u64, dir: hm.Dir) -> Option<u64> {
+priv fn mon_toward(st: State, from: u64, dir: hm.Dir, for_focus: bool) -> Option<u64> {
     let best: Option<u64> = .None
     let best_d = 0.0
+    let a = st.mons[from].info.frame
     for i in 0..st.mons.len() {
         if i == from { continue }
-        let d = distance(st.mons[from].info.frame, st.mons[i].info.frame, dir)
+        let b = st.mons[i].info.frame
+        // Offset centers do not make stacked displays horizontal neighbors.
+        if for_focus {
+            let overlap = if dir is .Left | .Right {
+                a.y < b.bottom() && b.y < a.bottom()
+            } else {
+                a.x < b.right() && b.x < a.right()
+            }
+            if !overlap { continue }
+        }
+        let d = distance(a, b, dir)
         if d >= 0.0 && (best.is_none() || d < best_d) {
             best = .Some(i)
             best_d = d

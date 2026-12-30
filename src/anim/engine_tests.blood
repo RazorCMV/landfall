@@ -1,5 +1,10 @@
 namespace hm.anim
 
+/// The last emitted rect.
+pub fn Engine.current(e: Engine, wid: u32) -> Option<hm.Rect> {
+    if track_index(e.tracks, wid) is .Some(i) { e.tracks[i].last } else { .None }
+}
+
 priv const MS: u64 = 1_000_000
 
 priv fn rule(name: str, speed: f64, curve: str) -> hm.config.AnimRule {
@@ -484,4 +489,64 @@ test "a park tick does not allocate" {
     tick_without_allocating(mut e, 300 * MS, mut out)
     tick_without_allocating(mut e, 600 * MS, mut out)
     assert e.current(1) == .Some(box(-599.0, 799.0, 600.0, 400.0))
+}
+
+test "scroll rings follow departing and passing columns until the last tick" {
+    let eng = Engine.new(linear_cfg())
+    let bounds = hm.ScrollBounds { min_x: -440.0, max_x: 960.0 }
+    let tile = box(12.0, 40.0, 480.0, 740.0)
+    let parked = box(-479.0, 799.0, 480.0, 740.0)
+    eng.sync(1, tile)
+    eng.sync(2, parked)
+    eng.scroll(1, hm.ScrollPath { bounds, start: tile, end: tile.translate(-500.0, 0.0), goal: parked }, 0)
+    eng.scroll(2, hm.ScrollPath { bounds, start: tile.translate(-500.0, 0.0), end: tile, goal: tile }, 0)
+    eng.scroll(3, hm.ScrollPath { bounds, start: tile.translate(-500.0, 0.0), end: tile.translate(1000.0, 0.0), goal: box(999.0, 799.0, 480.0, 740.0) }, 0)
+    let _ = frame(mut eng, 350 * MS)
+    let ids: Vec<u32> = [2]
+    eng.include_scrolling(mut ids)
+    assert ids.len() == 3 && ids.contains(1) && ids.contains(3) && !eng.scroll_finished
+    let _ = frame(mut eng, 700 * MS)
+    assert eng.scroll_finished
+    ids.clear()
+    eng.include_scrolling(mut ids)
+    assert ids.is_empty()
+}
+
+test "unrelated events do not add animation frames between display ticks" {
+    let e = Engine.new(linear_cfg())
+    let out: Vec<hm.Placement> = []
+    let a = box(0.0, 0.0, 400.0, 600.0)
+    let b = a.translate(700.0, 0.0)
+    e.sync(1, a)
+    assert !e.needs_tick
+    e.place(1, b, .None, .Move, 0)
+    assert e.needs_tick
+    e.tick(10 * MS, mut out)
+    let writes: u64 = out.len()
+    for ms in 11u64..=700 {
+        if ms % 3 == 0 { e.place(1, b, .None, .Move, ms * MS) }
+        assert !e.needs_tick
+        if ms % 10 == 0 {
+            tick_without_allocating(mut e, ms * MS, mut out)
+            writes += out.len()
+        }
+    }
+    assert writes == 70 && e.current(1) == .Some(b) && !e.active()
+    e.place(1, a, .None, .Move, 710 * MS)
+    e.tick(720 * MS, mut out)
+    e.sync(1, b)
+    assert e.needs_tick && !e.active()
+}
+
+test "a one-frame lead cannot rewind the last displayed position on rapid retarget" {
+    let e = Engine.new(linear_cfg())
+    let a = box(0.0, 0.0, 400.0, 600.0)
+    e.sync(1, a)
+    e.place(1, a.translate(1400.0, 0.0), .None, .Move, 0)
+    expect_frame(mut e, 300 * MS, a.translate(600.0, 0.0))
+    // A second command 2 ms later, backdated by the 13 ms display period.
+    e.place(1, a.translate(700.0, 0.0), .None, .Move, 289 * MS)
+    let _ = frame(mut e, 302 * MS)
+    assert (e.current(1) ?? a).x >= 600.0
+    expect_frame(mut e, 1000 * MS, a.translate(700.0, 0.0))
 }

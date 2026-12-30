@@ -24,8 +24,11 @@ static void pump(double seconds) {
     CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
 }
 
-static uint64_t entered, latency, created;
-static unsigned hotkeys, repeats, passed, leaked;
+static _Thread_local uint64_t entered;
+static _Atomic uint64_t created;
+static uint64_t latency;
+static atomic_uint hotkeys, repeats;
+static unsigned passed, leaked;
 static atomic_bool done;
 static char path[104];
 static uint32_t queued;
