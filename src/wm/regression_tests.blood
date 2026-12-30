@@ -156,6 +156,11 @@ test "move rules support expressions, cursor anchoring, and ignore bad syntax" {
     assert at(st, 1) == hm.Rect { x: 400.0, y: 250.0, w: 400.0, h: 300.0 }
 }
 
+test "a workspace rule above the limit is ignored instead of wrapping" {
+    assert ruled(["workspace 4294967298"]).workspace == 1
+    assert ruled(["workspace 101"]).workspace == 1
+}
+
 test "off cancels a rule, and the later of move and center wins" {
     let v = ruled(["float", "fullscreen", "pseudo", "float off", "fullscreen off", "pseudo off"])
     assert !v.floating && !v.fullscreen && v.rect.w > 900.0

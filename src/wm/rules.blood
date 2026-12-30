@@ -78,7 +78,8 @@ priv fn wish_for(rules: Vec<Rule>, info: hm.WindowInfo) -> Wish {
                 if r.args.len() > 1 {
                     let to = r.args[1].clone()
                     wish.special = if to == "special" { "special" } else if to.starts_with("special:") { to[8..].clone() } else { "" }
-                    wish.ws = (std.num.parse_u64(to) ?? 0).to_u32()
+                    let n = std.num.parse_u64(to) ?? 0
+                    wish.ws = if n <= MAX_SPACES.to_u64() { n.to_u32() } else { 0 }
                 }
                 wish.silent = r.args.len() > 2 && r.args[2] == "silent"
             }
