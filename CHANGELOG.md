@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 (2026-12-31)
 
 - Fixed: a command sent while landfall waits for Accessibility permission now fails with exit code 1. Before, it printed the notice and reported success.
+- [Watch the 24-second intro](https://github.com/akunbeben/landfall/releases/download/v0.4.1/demo.mp4) to see how the scrolling layout works.
 
 ## 0.4.0 (2026-12-30)
 
