@@ -139,6 +139,23 @@ test "size and move rules never give an impossible rect" {
     assert ruled(["float", "move 90000 20"]).rect == hm.Rect { x: 300.0, y: 265.0, w: 400.0, h: 300.0 }
 }
 
+test "move rules support expressions, cursor anchoring, and ignore bad syntax" {
+    assert ruled(["float", "move 100%-420 60"]).rect == hm.Rect { x: 580.0, y: 60.0, w: 400.0, h: 300.0 }
+    assert ruled(["float", "move 100%-w-20 100%-w-20"]).rect == hm.Rect { x: 580.0, y: 480.0, w: 400.0, h: 300.0 }
+    assert ruled(["float", "move bogus 60"]).rect == win(1).rect
+    assert ruled(["float", "move cursor -50% -50%"]).rect == win(1).rect
+    let cfg = hm.config.Config {
+        rules: [
+            hm.config.WindowRule { action: "float", class: "com.test.App" }
+            hm.config.WindowRule { action: "move cursor -50% -50%", class: "com.test.App" }
+        ]
+    }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let _ = step(mut st, .MouseMoved { x: 600.0, y: 400.0 }, 0)
+    let _ = open(mut st, 1)
+    assert at(st, 1) == hm.Rect { x: 400.0, y: 250.0, w: 400.0, h: 300.0 }
+}
+
 test "off cancels a rule, and the later of move and center wins" {
     let v = ruled(["float", "fullscreen", "pseudo", "float off", "fullscreen off", "pseudo off"])
     assert !v.floating && !v.fullscreen && v.rect.w > 900.0
