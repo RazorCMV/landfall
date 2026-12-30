@@ -575,7 +575,13 @@ priv fn client(args: Vec<str>) -> u8 needs { hm.platform.Shim, std.sys.Env, std.
         std.sys.Stdio.eprintln("landfall is not running. Start it with: landfall")
         return 1
     }
-    print(std.text.from_utf8_slice(out[0..n.to_u64()]) ?? "")
+    let reply = std.text.from_utf8_slice(out[0..n.to_u64()]) ?? ""
+    // No request was carried out, so a script must see a failure.
+    if reply == hm.ipc.WAITING {
+        std.sys.Stdio.eprintln(reply)
+        return 1
+    }
+    print(reply)
 }
 
 /// `landfall service ...`

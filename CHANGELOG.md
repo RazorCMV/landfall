@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: a command sent while landfall waits for Accessibility permission now fails with exit code 1. Before, it printed the notice and reported success.
+
 ## 0.4.0 (2026-12-30)
 
 The first release under the name landfall.
