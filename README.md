@@ -257,6 +257,7 @@ Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapp
 - A Chromium browser sometimes takes only about 30 position updates per second during a workspace switch. The delay is inside the browser, which waits for the window server after each move. Other apps in the same switch keep 60.
 - An app with a minimum size larger than its tile overlaps its neighbour. Brave refuses less than 500 by 375 points, which shows with four windows on a small screen.
 - In the scrolling layout with several real apps, a slide stopped for about half a second in 3 of 100 scrolls. The cause is not known yet.
+- Beside an app that needs 80 ms for every resize, a swap or a workspace switch on a 75 Hz display sometimes drops to 65 to 67 positions per second, with one gap of up to 57 ms. It shows when the Mac is busy with other work, and the live suite then reports a failure. The cause is not known yet.
 - Tested with one 60 Hz display, and with two: a 75 Hz main display above the built-in 60 Hz one. Displays side by side, more than two displays and 120 Hz are not tested. Smoothness was measured on the main display only.
 
 ## Security
