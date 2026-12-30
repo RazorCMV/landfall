@@ -170,8 +170,8 @@ test "other replies and help" {
     assert format(.Kill, snap, false) == "ok"
     assert format(.Unknown("splash"), snap, false) == "Unknown command: splash"
     assert format(.Unknown(""), snap, false) == "No command given."
-    assert format(.Version, snap, false) == "hyprmac 0.2.0"
-    assert format(.Version, snap, true) == r#"{"version":"0.2.0"}"#
+    assert format(.Version, snap, false) == "hyprmac 0.3.0"
+    assert format(.Version, snap, true) == r#"{"version":"0.3.0"}"#
     assert usage().starts_with("Usage: hyprmac")
     assert usage().contains("\n  dispatch <name> [args]")
 }

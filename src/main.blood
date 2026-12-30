@@ -6,7 +6,7 @@ namespace hm
 /// Changes are collected for this long before the layout is written.
 priv const SESSION_DELAY_NS: u64 = 2_000_000_000
 
-priv const VERSION: str = "hyprmac 0.2.0"
+priv const VERSION: str = "hyprmac 0.3.0"
 priv const IPC_CAP: u64 = 1_048_576
 /// macOS limits a unix socket path to 104 bytes including the terminator.
 priv const SOCKET_PATH_MAX: u64 = 100
