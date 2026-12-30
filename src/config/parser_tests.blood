@@ -29,6 +29,16 @@ test "comments, blank lines and CRLF" {
     assert p.config.general.gaps_in == 7.0
 }
 
+test "double hash escapes a literal hash" {
+    let p = parse("### banner ###\n################\nbind = ALT, x, exec, open 'http://a/##b' && echo hi\nbind = ALT, y, exec, echo #### # trailing\nbind = ALT, z, exec, echo a ### comment\nwindowrule = float, title:^foo##bar$$")
+    assert p.errors.len() == 0
+    assert p.config.binds.len() == 3
+    assert dispatch_text(p.config.binds[0].dispatch).args == "open 'http://a/#b' && echo hi"
+    assert dispatch_text(p.config.binds[1].dispatch).args == "echo ##"
+    assert dispatch_text(p.config.binds[2].dispatch).args == "echo a #"
+    assert p.config.rules.len() == 1 && p.config.rules[0].title == "^foo#bar$$"
+}
+
 test "nested and flat section forms" {
     let p = parse("general {\n gaps_in = 1\n gaps_out = 2\n border_size = 3\n layout = master\n resize_on_border = yes\n}\ndecoration:rounding = 4\ngeneral:gaps_in = 9")
     assert p.errors.len() == 0
