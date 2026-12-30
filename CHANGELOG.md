@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `move` rules take `100%-20`, `100%-w-20` and `cursor x y`. A position landfall cannot read leaves the window where it opened.
+- Fixed: a `workspace` rule with a very large number no longer picks another workspace.
+- Fixed: in the master layout, `mfact -0.05` works at once after `mfact +0.05` has reached the limit.
+
 ## 0.4.1 (2026-12-31)
 
 - Fixed: a command sent while landfall waits for Accessibility permission now fails with exit code 1. Before, it printed the notice and reported success.
