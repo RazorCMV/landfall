@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: `getoption -j` answers valid JSON for `scrolling:direction` and `scrolling:explicit_column_widths`.
+- Fixed: a maximized window has `"fullscreen": 1` in the JSON replies. Before, it had 2, like a fullscreen window.
+
 ## 0.4.1 (2026-12-31)
 
 - Fixed: a command sent while landfall waits for Accessibility permission now fails with exit code 1. Before, it printed the notice and reported success.
