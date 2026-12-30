@@ -17,6 +17,7 @@ WEAK void hm_border_raised(uint32_t wid) { (void)wid; }
 WEAK void hm_border_animating(bool active) { (void)active; }
 WEAK void hm_window_press(uint32_t wid) { (void)wid; }
 WEAK void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) { (void)wid; (void)x; (void)y; (void)w; (void)h; }
+WEAK void hm_border_frame_observed(uint32_t wid, double x, double y, double w, double h) { (void)wid; (void)x; (void)y; (void)w; (void)h; }
 WEAK int32_t hm_window_start(void) { return 0; }
 WEAK void hm_window_stop(void) {}
 WEAK int32_t hm_input_start(void) { return 0; }

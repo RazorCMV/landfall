@@ -1,6 +1,7 @@
 #include "hm_internal.h"
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#include <dlfcn.h>
 #include <os/lock.h>
 
 typedef struct {
@@ -34,7 +35,8 @@ typedef struct ring {
     uint32_t wid;
     CGRect pending, frame;
     double native_radius;
-    bool dirty, hidden, reorder;
+    bool dirty, hidden, reorder, follow_later;
+    uint64_t written_until;
     border_style style;
     HMBorderPanel *panel;
 } ring;
@@ -54,6 +56,17 @@ static HMBorderPanel *legacy;
 static NSRect *screens;
 static NSUInteger screen_count;
 static id screen_observer;
+// Optional SkyLight calls. Without them the ring depends on Accessibility reports and the stack scan.
+// AppKit consumes the events of the main connection, so the reports get a connection of their own.
+static int reports;
+static CFRunLoopSourceRef report_source;
+static bool watch_changed;
+static CGError (*notify_windows)(int, const uint32_t *, int);
+static CGError (*window_bounds)(int, uint32_t, CGRect *);
+static CGEventRef (*next_report)(int);
+enum { WINDOW_MOVED = 806, WINDOW_RESIZED = 807, WINDOW_REORDERED = 808 };
+// An accepted Accessibility write is ahead of the window for a moment. Older reports must not pull the ring back.
+#define WRITE_LEAD_NS (100 * NSEC_PER_MSEC)
 
 static ring *find_ring(uint32_t wid) {
     for (ring *r = rings; r; r = r->next)
@@ -66,7 +79,8 @@ NSWindow *hm_test_panel(uint32_t wid) {
     ring *r = find_ring(wid);
     return r ? r->panel : nil;
 }
-uint64_t hm_test_time, hm_test_stack, hm_test_draws;
+uint64_t hm_test_time, hm_test_stack, hm_test_draws, hm_test_reorders;
+bool hm_test_ignore_reports;
 #endif
 
 static HMBorderPanel *new_panel(uint32_t wid) {
@@ -215,6 +229,103 @@ void hm_border_animating(bool active) {
     }
 }
 
+static void schedule(ring *r, CGRect frame);
+static void follow_again(void *context);
+
+static void follow(void *context) {
+    uint32_t wid = (uint32_t)(uintptr_t)context;
+    CGRect frame;
+    if (!reports || window_bounds(reports, wid, &frame)) return;
+    os_unfair_lock_lock(&lock);
+    ring *r = find_ring(wid);
+    uint64_t now = hm_now_ns();
+    if (r && now >= r->written_until) {
+        if (!CGRectEqualToRect(r->dirty ? r->pending : r->frame, frame)) schedule(r, frame);
+    } else if (r && !r->follow_later) {
+        // The last report may be the final one, so look again once the write has landed.
+        r->follow_later = true;
+        dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(r->written_until - now)),
+                         dispatch_get_main_queue(), context, follow_again);
+    }
+    os_unfair_lock_unlock(&lock);
+}
+
+static void follow_again(void *context) {
+    os_unfair_lock_lock(&lock);
+    ring *r = find_ring((uint32_t)(uintptr_t)context);
+    if (r) r->follow_later = false;
+    os_unfair_lock_unlock(&lock);
+    if (r) follow(context);
+}
+
+// The window server reports what Accessibility tells late or not at all: a title bar
+// drag as it happens, and a click that raises the focused window above its ring.
+static void window_report(uint32_t event, const uint32_t *wid, size_t size, void *context) {
+    (void)context;
+    if (!wid || size < sizeof *wid) return;
+#ifdef HM_RING_TEST
+    if (event == WINDOW_REORDERED) hm_test_reorders++;
+    if (hm_test_ignore_reports) return;
+#endif
+    if (event == WINDOW_REORDERED) hm_border_raised(*wid);
+    else follow((void *)(uintptr_t)*wid);
+}
+
+// Taking an event off the queue runs `window_report`.
+static void drain_reports(CFMachPortRef port, void *message, CFIndex size, void *context) {
+    (void)port; (void)message; (void)size; (void)context;
+    for (CGEventRef event; (event = next_report(reports));) CFRelease(event);
+}
+
+static void stop_reports(void) {
+    CGError (*off)(void *, uint32_t, void *) = dlsym(RTLD_DEFAULT, "SLSRemoveNotifyProc");
+    CGError (*release)(int) = dlsym(RTLD_DEFAULT, "SLSReleaseConnection");
+    for (uint32_t e = WINDOW_MOVED; off && e <= WINDOW_REORDERED; e++) off(window_report, e, NULL);
+    if (report_source) {
+        CFRunLoopSourceInvalidate(report_source);
+        CFRelease(report_source);
+        report_source = NULL;
+    }
+    if (reports && release) release(reports);
+    reports = 0;
+}
+
+static void start_reports(void) {
+    CGError (*connect)(int, int *) = dlsym(RTLD_DEFAULT, "SLSNewConnection");
+    CGError (*event_port)(int, mach_port_t *) = dlsym(RTLD_DEFAULT, "SLSGetEventPort");
+    CGError (*on)(void *, uint32_t, void *) = dlsym(RTLD_DEFAULT, "SLSRegisterNotifyProc");
+    notify_windows = dlsym(RTLD_DEFAULT, "SLSRequestNotificationsForWindows");
+    window_bounds = dlsym(RTLD_DEFAULT, "SLSGetWindowBounds");
+    next_report = dlsym(RTLD_DEFAULT, "SLEventCreateNextEvent");
+    if (!connect || !event_port || !on || !notify_windows || !window_bounds || !next_report) return;
+    if (connect(0, &reports)) {
+        reports = 0;
+        return;
+    }
+    mach_port_t port = MACH_PORT_NULL;
+    CFMachPortRef queue = event_port(reports, &port) ? NULL
+        : CFMachPortCreateWithPort(NULL, port, drain_reports, NULL, NULL);
+    bool ok = queue && (report_source = CFMachPortCreateRunLoopSource(NULL, queue, 0));
+    if (queue) CFRelease(queue);
+    for (uint32_t e = WINDOW_MOVED; ok && e <= WINDOW_REORDERED; e++) ok = !on(window_report, e, NULL);
+    if (ok) CFRunLoopAddSource(CFRunLoopGetMain(), report_source, kCFRunLoopCommonModes);
+    else stop_reports();
+}
+
+// Each request replaces the previous list. Windows without a ring are ignored on arrival.
+static void watch_windows(void) {
+    watch_changed = false;
+    if (!reports) return;
+    int count = 0;
+    for (ring *r = rings; r; r = r->next) count++;
+    uint32_t *ids = malloc((count + 1) * sizeof *ids);
+    if (!ids) return;
+    count = 0;
+    for (ring *r = rings; r; r = r->next) ids[count++] = r->wid;
+    notify_windows(reports, ids, count);
+    free(ids);
+}
+
 static void apply_pending(void *unused) {
     (void)unused;
 #ifdef HM_RING_TEST
@@ -224,6 +335,7 @@ static void apply_pending(void *unused) {
         os_unfair_lock_lock(&lock);
         scheduled = false;
         os_unfair_lock_unlock(&lock);
+        if (watch_changed) watch_windows();
         if (rings && !animating) {
             check_pending = true;
             arm_check();
@@ -298,6 +410,16 @@ void hm_border_raised(uint32_t wid) {
 void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) {
     os_unfair_lock_lock(&lock);
     ring *r = find_ring(wid);
+    if (r) {
+        r->written_until = hm_now_ns() + WRITE_LEAD_NS;
+        schedule(r, CGRectMake(x, y, w, h));
+    }
+    os_unfair_lock_unlock(&lock);
+}
+
+void hm_border_frame_observed(uint32_t wid, double x, double y, double w, double h) {
+    os_unfair_lock_lock(&lock);
+    ring *r = reports ? NULL : find_ring(wid);
     if (r) schedule(r, CGRectMake(x, y, w, h));
     os_unfair_lock_unlock(&lock);
 }
@@ -404,6 +526,7 @@ void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uin
         os_unfair_lock_lock(&lock);
         r->next = rings;
         rings = r;
+        watch_changed = true;
         os_unfair_lock_unlock(&lock);
         // Seed once from AX's real snapshot. A concurrent callback wins.
         hm_window_info info;
@@ -483,6 +606,7 @@ int32_t hm_border_start(void) {
         dispatch_source_set_event_handler_f(stack_timer, refresh_stack);
         dispatch_resume(stack_timer);
         CFRunLoopAddSource(CFRunLoopGetMain(), updates, kCFRunLoopCommonModes);
+        start_reports();
         screens_changed();
         screen_observer = [NSNotificationCenter.defaultCenter
             addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil
@@ -507,6 +631,7 @@ void hm_border_set(double x, double y, double w, double h, double width, double 
 void hm_border_stop(void) {
     if (!updates) return;
     hm_border_clear();
+    stop_reports();
     animating = false;
     dispatch_source_cancel(stack_timer);
     dispatch_release(stack_timer);

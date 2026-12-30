@@ -357,7 +357,7 @@ static void publish_info(Window *w, hm_window_info now, bool written, bool dragg
     w->info = now;
     if (!w->app->stopped && (written || moved || resized)) {
         os_unfair_lock_unlock(&lock);
-        hm_border_frame_applied(now.wid, now.x, now.y, now.w, now.h);
+        (written ? hm_border_frame_applied : hm_border_frame_observed)(now.wid, now.x, now.y, now.w, now.h);
         os_unfair_lock_lock(&lock);
     }
     if (!w->app->stopped) {

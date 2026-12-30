@@ -13,8 +13,11 @@ void hm_post_coalesced(const hm_event *ev);
 // Cached on the AX queue. Negative means the window server supplied no radius.
 double hm_window_radius(uint32_t wid);
 
-// Thread-safe. Reports the actual frame after an AX write or external change.
+// Thread-safe. The frame that an AX write by hyprmac produced.
 void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h);
+// Thread-safe. A frame that the app or the user changed. AX delivers it late, so the
+// ring uses it only when the window server cannot report moves.
+void hm_border_frame_observed(uint32_t wid, double x, double y, double w, double h);
 // Thread-safe. Changes the native corner radius without replacing a pending frame.
 void hm_border_radius_changed(uint32_t wid, double radius);
 // Thread-safe. Coalesces changes to window order and visibility.
