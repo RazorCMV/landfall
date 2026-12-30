@@ -2,7 +2,7 @@
 /// hyprctl, so scripts written for Hyprland keep working.
 namespace hm.ipc
 
-priv const VERSION: str = "0.1.0"
+priv const VERSION: str = "0.2.0"
 
 @derive(Eq, Show)
 pub enum Request {

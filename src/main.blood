@@ -3,7 +3,7 @@
 /// and hands frames to the shim. No window-management decisions live here.
 namespace hm
 
-priv const VERSION: str = "hyprmac 0.1.0"
+priv const VERSION: str = "hyprmac 0.2.0"
 priv const IPC_CAP: u64 = 1_048_576
 /// macOS limits a unix socket path to 104 bytes including the terminator.
 priv const SOCKET_PATH_MAX: u64 = 100
