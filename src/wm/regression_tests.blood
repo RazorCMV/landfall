@@ -444,3 +444,19 @@ test "a slide ends and starts with exactly the strip that macOS keeps on screen"
     assert far.frame.right() - right.x == 40.0
     assert placed(run(mut st, .Workspace(.Id(2))), 2).from == .Some(right)
 }
+
+test "master mfact reverses on the first press after hitting a limit" {
+    let cfg = hm.config.Config { general: hm.config.General { layout: "master" } }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    let _ = open(mut st, 2)
+    let _ = step(mut st, .WindowFocused(1), LATER)
+    for _ in 0..20 { let _ = run(mut st, .LayoutMsg("mfact +0.05")) }
+    let widest = at(st, 1).w
+    let _ = run(mut st, .LayoutMsg("mfact -0.05"))
+    assert at(st, 1).w < widest
+    for _ in 0..30 { let _ = run(mut st, .LayoutMsg("mfact -0.05")) }
+    let narrowest = at(st, 1).w
+    let _ = run(mut st, .LayoutMsg("mfact +0.05"))
+    assert at(st, 1).w > narrowest
+}
