@@ -59,7 +59,8 @@ A live test moves real windows on a Mac that someone is using.
 - Wrap every live test in `scripts/live-test <command>`. It gives live tests turns: a second caller waits until the first has finished. Keep each wrapped command under about two minutes.
 - The wrapper refuses to start while another tiling manager runs, and an everyday landfall counts as one. Do not stop, pause, quit or restart it yourself. Ask the user to stop it, or to set `LANDFALL_TEST_PAUSE` and `LANDFALL_TEST_RESUME`. The top of the script explains them.
 - Run the daemon under test with `LANDFALL_ONLY=<app name or pid:N>` so it manages only your test windows, a short `LANDFALL_SOCKET` path of your own, and a `LANDFALL_CONFIG` without key binds. `LANDFALL_DRY=1` observes without touching anything.
-- `scripts/e2e.sh` is the live acceptance suite. It must stay green.
+- `scripts/e2e.sh` is the live acceptance suite. It must stay green. So must `scripts/shim-tests --live`, which tests the C shim on its own.
+- The first line of every file in `shim/tests/` says what it needs. `scripts/shim-tests` and CI run each one that needs nothing. The others print `NOT RUN` and the reason where they cannot run.
 - The daemon needs Accessibility permission, which it gets from the terminal or app that started you. If it says the permission is missing, ask the user to grant it.
 - Never run `landfall service install`, `install.sh` or `scripts/install` with the user's real home folder. `scripts/test-install` uses a temporary one.
 - Kill every test process you start. Do not leave event taps, overlay windows or sockets behind.

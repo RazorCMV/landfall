@@ -1,5 +1,7 @@
+// Needs: a display session and Accessibility permission.
 // clang -O2 -Wall -Wextra -Werror -DHM_RING_TEST -DHM_BORDER_TEST -Ishim shim/tests/rings.m shim/hm_border.m shim/hm_{core,window,stubs,input}.c -framework Cocoa -framework QuartzCore -framework Carbon -framework CoreVideo -framework ApplicationServices -o build/rings
 #include "hm_internal.h"
+#include "needs.h"
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <spawn.h>
@@ -182,6 +184,8 @@ static void animate(int hz, bool resize, bool direct) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2) { fixture(); return 0; }
+        needs_display();
+        needs_permission();
         setbuf(stdout, NULL);
         panels = [[NSHashTable weakObjectsHashTable] retain];
         launch(argv[0]);

@@ -1,3 +1,4 @@
+// Needs: nothing.
 // clang -O2 -Wall -Wextra -Werror shim/tests/input_loop.c shim/hm_stubs.c -framework CoreGraphics -framework CoreFoundation -o build/input_loop
 // Exercise the input loop without installing a tap or posting events to the desktop.
 #include "../hm_input.c"

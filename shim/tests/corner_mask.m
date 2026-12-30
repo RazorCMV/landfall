@@ -1,3 +1,4 @@
+// Needs: nothing.
 // clang -O2 shim/tests/corner_mask.m shim/hm_stubs.c -framework Cocoa -framework QuartzCore -o build/corner_mask
 // Render offscreen so this check never orders a panel on the desktop.
 #import "../hm_border.m"

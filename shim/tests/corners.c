@@ -1,4 +1,5 @@
-// Read-only. Pass window IDs in decimal or hexadecimal to inspect native radii.
+// Needs: nothing.
+// Read-only. Pass window IDs in decimal or hexadecimal to inspect native radii too.
 // clang -O2 -Ishim shim/tests/corners.c shim/hm_{core,stubs}.c -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc -o build/corners
 #include "../hm_window.c"
 #include <assert.h>

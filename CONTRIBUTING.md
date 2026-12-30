@@ -23,6 +23,13 @@ mkdir -p build
 blood build -o build/landfall
 ```
 
+If you change `shim/`, also run its tests:
+
+```sh
+scripts/shim-tests               # the ones that need no display, CI runs these too
+scripts/shim-tests --live        # all of them, see "Test on your own Mac" first
+```
+
 `scripts/install` builds the checkout and installs it like a release, with the same options as `install.sh`. macOS sees every build as a new program, so you may have to allow it again.
 
 Run all four before you send a change. CI runs them too. If you change `install.sh`, also run `scripts/release package` and `scripts/test-install`. That test uses a home folder of its own.

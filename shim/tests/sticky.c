@@ -1,3 +1,4 @@
+// Needs: nothing.
 // clang -Ishim shim/tests/sticky.c shim/hm_{core,stubs}.c -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc -o build/sticky
 #include "../hm_window.c"
 #include <assert.h>

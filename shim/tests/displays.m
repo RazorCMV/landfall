@@ -1,7 +1,9 @@
+// Needs: a display session and Accessibility permission.
 // clang -O2 -Wall -Wextra -Werror -Ishim shim/tests/displays.m shim/hm_{core,window,stubs}.c -framework Cocoa -framework ApplicationServices -framework CoreVideo -o build/displays
 // The desktop stays as it is. One test sends a window server notice down the path that a real
 // display change takes. The other announces a change that did not happen.
 #include "hm_internal.h"
+#include "needs.h"
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
 #include <signal.h>
@@ -77,6 +79,8 @@ static void check_delivery(char *program) {
 
 int main(int argc, char **argv) {
     if (argc == 2) { fixture(); return 0; }
+    needs_display();
+    needs_permission();
     check_delivery(argv[0]);
     require(!hm_window_start(), "start");
     hm_monitor m[16];

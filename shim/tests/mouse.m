@@ -1,5 +1,7 @@
+// Needs: a display session and Accessibility permission.
 // clang -O2 -Wall -Wextra -Werror -DHM_MOUSE_TEST shim/tests/mouse.m shim/hm_input.c shim/hm_border.m shim/hm_stubs.c -framework QuartzCore -framework Cocoa -framework CoreGraphics -o build/mouse
 #include "../hm_internal.h"
+#include "needs.h"
 #import <Cocoa/Cocoa.h>
 #include <assert.h>
 #include <time.h>
@@ -115,6 +117,8 @@ static void warp_and_move(CGPoint point) {
 }
 
 int main(void) {
+    needs_display();
+    needs_permission();
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(100, 100, 160, 120)

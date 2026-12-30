@@ -1,0 +1,47 @@
+#!/bin/bash
+# Builds and runs the tests of the C shim. Each one names what it needs in its first line.
+#   scripts/shim-tests           The ones that need nothing. CI runs these.
+#   scripts/shim-tests --live    All of them. The others open windows, move the mouse and send
+#                                keys, so they take a turn through scripts/live-test.
+#                                It takes about a minute.
+#   scripts/shim-tests NAME...   Only these, for example: ipc window
+cd "$(dirname "$0")/.." || exit 1
+mkdir -p build
+
+live=
+if [ "${1:-}" = --live ]; then
+    # One turn for all of them, so a tiling manager is paused only once.
+    [ -n "$LANDFALL_LIVE_TURN" ] || exec scripts/live-test scripts/shim-tests "$@"
+    live=1
+    shift
+fi
+failed=0 passed=0 missing=0
+for src in shim/tests/*.[cm]; do
+    file=${src##*/}
+    name=${file%.*}
+    if [ $# -gt 0 ]; then
+        case " $* " in *" $name "*) ;; *) continue ;; esac
+    fi
+    needs=$(sed -n '1s#^// Needs: \(.*\)\.$#\1#p' "$src")
+    build=$(sed -n 's#^// clang#clang#p' "$src" | head -1)
+    if [ -z "$needs" ] || [ -z "$build" ]; then
+        echo "FAIL     $name: $src has no Needs line first, or no clang line"
+        failed=$((failed + 1))
+        continue
+    fi
+    [ -z "$live" ] && [ $# = 0 ] && [ "$needs" != nothing ] && continue
+    if ! out=$(eval "$build" 2>&1); then
+        printf 'FAIL     %s: does not build\n%s\n' "$name" "$out"
+        failed=$((failed + 1))
+        continue
+    fi
+    if [ "$needs" = nothing ]; then out=$("build/$name" 2>&1); else out=$(scripts/live-test "build/$name" 2>&1); fi
+    code=$?
+    case $code in
+        0) echo "PASS     $name"; passed=$((passed + 1)) ;;
+        77) echo "NOT RUN  $name: ${out##*NOT RUN: }"; missing=$((missing + 1)) ;;
+        *) printf 'FAIL     %s: exit %s\n%s\n' "$name" "$code" "$out"; failed=$((failed + 1)) ;;
+    esac
+done
+echo "$passed passed, $failed failed, $missing not run"
+[ "$failed" = 0 ] && [ $((passed + missing)) -gt 0 ]

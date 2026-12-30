@@ -24,6 +24,9 @@ runs:
     - name: Build
       shell: bash
       run: mkdir -p build && blood build -o build/landfall
+    - name: Shim tests that need no display
+      shell: bash
+      run: scripts/shim-tests
     - name: Package
       shell: bash
       run: scripts/release package

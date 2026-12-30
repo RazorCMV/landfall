@@ -1,3 +1,4 @@
+// Needs: nothing.
 // clang -O2 -Wall -Wextra -Werror -Ishim shim/tests/event_burst.c shim/hm_{core,stubs}.c -framework Cocoa -framework ApplicationServices -framework CoreVideo -o build/event_burst
 // Only synthetic queue entries and a local run loop source. No event taps.
 #include "hm_internal.h"

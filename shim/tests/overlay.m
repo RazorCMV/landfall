@@ -1,5 +1,7 @@
+// Needs: a display session.
 // clang -O2 -Wall -Wextra -Werror -DHM_BORDER_TEST shim/tests/overlay.m shim/hm_border.m shim/hm_stubs.c -framework Cocoa -framework QuartzCore -o build/overlay
 #include "../hm_internal.h"
+#include "needs.h"
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <assert.h>
@@ -48,6 +50,7 @@ static void pixels(CALayer *layer) {
 }
 
 int main(void) {
+    needs_display();
     @autoreleasepool {
         assert(!hm_border_start());
         hm_border_set(100, 100, 200, 100, 4, 12, 0xff0000ff, 0x0000ffff, 0);

@@ -70,7 +70,9 @@ void hm_exec(const uint8_t *cmd, size_t len) {
     dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), copy, launch);
 }
 
-enum { CLIENTS = 64, REQUEST_LIMIT = 65536, TIMEOUT_MS = 2000 };
+// The listener waits longer than hm_ipc_request. If it gave up first, the closed socket would
+// look like a complete reply to a client that is still waiting for one.
+enum { CLIENTS = 64, REQUEST_LIMIT = 65536, TIMEOUT_MS = 2000, CLIENT_LIMIT_MS = TIMEOUT_MS + 1000 };
 
 static bool address(struct sockaddr_un *addr, const uint8_t *path, size_t len) {
     if (!len || len >= sizeof(addr->sun_path) || memchr(path, 0, len)) return false;
@@ -274,7 +276,7 @@ static void on_accept(CFFileDescriptorRef source, CFOptionFlags types, void *inf
         }
         if (++next_id == 0) next_id++;
         c->id = next_id;
-        c->deadline = now_ms() + TIMEOUT_MS;
+        c->deadline = now_ms() + CLIENT_LIMIT_MS;
         if (!sweep) {
             sweep = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1, 1, 0, 0, expire, NULL);
             if (sweep) CFRunLoopAddTimer(CFRunLoopGetMain(), sweep, kCFRunLoopCommonModes);

@@ -1,7 +1,9 @@
+// Needs: a display session.
 // clang -O2 -Wall -Wextra -Werror -DHM_RING_TEST -Ishim shim/tests/ring_raise.m shim/hm_border.m -framework Cocoa -framework QuartzCore -o build/ring_raise
 // The ring stays on top of a window that is raised, and follows one that is dragged.
 // The window belongs to a child process that raises it on SIGUSR1 and moves it on SIGUSR2, as an app does.
 #include "hm_internal.h"
+#include "needs.h"
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
 #include <signal.h>
@@ -134,6 +136,7 @@ static bool ring_around_window(double seconds) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2) { fixture(); return 0; }
+        needs_display();
         extern char **environ;
         char *args[] = {argv[0], "fixture", NULL};
         require(!posix_spawn(&child, argv[0], NULL, NULL, args, environ), "spawn");

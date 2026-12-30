@@ -1,7 +1,8 @@
-// Run from the repo root. Use the real input tap to verify global hotkeys.
-// clang -O2 -DHM_WINDOW_TEST -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,input,stubs}.c -o build/hm-window-test
-// scripts/live-test build/hm-window-test
+// Needs: a display session and Accessibility permission.
+// Uses the real input tap to verify global hotkeys.
+// clang -O2 -DHM_WINDOW_TEST -Ishim -framework Cocoa -framework ApplicationServices -framework CoreVideo -framework Carbon -lobjc shim/tests/window.c shim/hm_{core,window,input,stubs}.c -o build/window
 #include "hm_internal.h"
+#include "needs.h"
 #include <ApplicationServices/ApplicationServices.h>
 #include <Carbon/Carbon.h>
 #include <objc/message.h>
@@ -27,6 +28,8 @@ static uint32_t stalled_id, focused_id, extra_id;
 static AXUIElementRef app, windows[4];
 static pthread_mutex_t border_lock = PTHREAD_MUTEX_INITIALIZER;
 static hm_frame border;
+// The last frame came from outside: an app or the user moved the window.
+static bool border_observed;
 #ifdef HM_WINDOW_TEST
 static CGEventSourceRef mouse_source;
 static CGPoint original, cursor;
@@ -50,10 +53,23 @@ static void release_mouse(void) {
 }
 #endif
 
-void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) {
+// Stands in for hm_border.m. The two calls differ there: a frame that landfall wrote leads the
+// reports of the window server, and one from outside must not.
+static void set_border(uint32_t wid, double x, double y, double w, double h, bool observed) {
     pthread_mutex_lock(&border_lock);
-    if (wid == border.wid) border = (hm_frame){.wid = wid, .x = x, .y = y, .w = w, .h = h};
+    if (wid == border.wid) {
+        border = (hm_frame){.wid = wid, .x = x, .y = y, .w = w, .h = h};
+        border_observed = observed;
+    }
     pthread_mutex_unlock(&border_lock);
+}
+
+void hm_border_frame_applied(uint32_t wid, double x, double y, double w, double h) {
+    set_border(wid, x, y, w, h, false);
+}
+
+void hm_border_frame_observed(uint32_t wid, double x, double y, double w, double h) {
+    set_border(wid, x, y, w, h, true);
 }
 
 static hm_frame border_frame(void) {
@@ -61,6 +77,13 @@ static hm_frame border_frame(void) {
     hm_frame frame = border;
     pthread_mutex_unlock(&border_lock);
     return frame;
+}
+
+static bool border_from_outside(void) {
+    pthread_mutex_lock(&border_lock);
+    bool observed = border_observed;
+    pthread_mutex_unlock(&border_lock);
+    return observed;
 }
 
 static void cleanup(void) {
@@ -636,7 +659,8 @@ static void tab_test(void) {
 int main(int argc, char **argv) {
     if (argc > 1) { fixture(!strcmp(argv[1], "ordered")); return 0; }
     setbuf(stdout, NULL);
-    require(AXIsProcessTrusted(), "Accessibility permission");
+    needs_display();
+    needs_permission();
     queue_test();
     atexit(cleanup);
     launch(argv[0], false);
@@ -669,6 +693,7 @@ int main(int argc, char **argv) {
     hm_set_frames(&f, 1);
     pump(100);
     require(matches(0, f), "move and resize");
+    require(!border_from_outside(), "a write is not taken for an external move");
     latency_test(f);
     // Emulate an app finishing one point behind its acknowledged move.
     f.x = 250;
@@ -696,12 +721,14 @@ int main(int argc, char **argv) {
     pump(150);
     require(events[HM_EV_WINDOW_MOVED] == 1, "external move event");
     require(matches(0, border_frame()), "border follows external move");
+    require(border_from_outside(), "external move is not taken for a write");
     CGSize size = {260, 170};
     v = AXValueCreate(kAXValueCGSizeType, &size);
     require(!AXUIElementSetAttributeValue(windows[0], kAXSizeAttribute, v), "external resize");
     CFRelease(v);
     await_count(HM_EV_WINDOW_RESIZED, 1, "external resize event");
     require(matches(0, border_frame()), "border follows external resize");
+    require(border_from_outside(), "external resize is not taken for a write");
     kill(child, SIGUSR1);
     await_count(HM_EV_TITLE_CHANGED, 1, "title changed");
     focus_test();
