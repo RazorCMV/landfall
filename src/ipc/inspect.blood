@@ -70,7 +70,7 @@ pub fn format_option(cfg: hm.config.Config, name: str, json: bool) -> str {
     let .Some(value) = hm.config.get_option(cfg, name) else { return "no such option" }
     let kind: str = match name {
         "general:col.active_border" | "general:col.inactive_border" => "custom"
-        "general:layout" | "master:new_status" | "master:orientation" => "str"
+        "general:layout" | "master:new_status" | "master:orientation" | "scrolling:direction" | "scrolling:explicit_column_widths" => "str"
         "decoration:rounding" if value == "auto" => "str"
         _ => if value.contains(".") { "float" } else { "int" }
     }

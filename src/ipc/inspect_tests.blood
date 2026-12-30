@@ -36,6 +36,14 @@ test "getoption replies" {
     assert format_option(c, "nope", true) == "no such option"
 }
 
+test "getoption formats scrolling string options as str" {
+    let c = hm.config.Config {}
+    assert format_option(c, "scrolling:direction", true) == r#"{"option":"scrolling:direction","str":"right"}"#
+    assert format_option(c, "scrolling:direction", false) == "str: right"
+    assert format_option(c, "scrolling:explicit_column_widths", true) == r#"{"option":"scrolling:explicit_column_widths","str":"0.333, 0.5, 0.667, 1"}"#
+    assert format_option(c, "scrolling:explicit_column_widths", false) == "str: 0.333, 0.5, 0.667, 1"
+}
+
 test "new requests parse" {
     let k = parse("keyword general:gaps_in 10")
     assert k.request == Request.Keyword { name: "general:gaps_in", value: "10" }
