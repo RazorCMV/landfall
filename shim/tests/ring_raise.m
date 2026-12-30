@@ -3,6 +3,7 @@
 // The window belongs to a child process that raises it on SIGUSR1 and moves it on SIGUSR2, as an app does.
 #include "hm_internal.h"
 #import <Cocoa/Cocoa.h>
+#include <dlfcn.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -104,6 +105,32 @@ static bool wait_for_x(double x) {
     return true;
 }
 
+// A display change makes the window server move windows without telling AppKit.
+static void displace_ring(void) {
+    int (*connection)(void) = dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
+    CGError (*move)(int, uint32_t, CGPoint *) = dlsym(RTLD_DEFAULT, "SLSMoveWindow");
+    CGPoint corner = {400, 300};
+    require(connection && move && !move(connection(), (uint32_t)hm_test_panel(window).windowNumber, &corner), "displace");
+}
+
+static bool ring_around_window(double seconds) {
+    uint64_t end = hm_now_ns() + (uint64_t)(seconds * NSEC_PER_SEC);
+    for (;;) {
+        CGRect ring = {0}, target = {0};
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+        for (NSDictionary *d in (NSArray *)list) {
+            uint32_t wid = [d[(id)kCGWindowNumber] unsignedIntValue];
+            CFDictionaryRef bounds = (CFDictionaryRef)d[(id)kCGWindowBounds];
+            if (wid == window) CGRectMakeWithDictionaryRepresentation(bounds, &target);
+            if (wid == hm_test_panel(window).windowNumber) CGRectMakeWithDictionaryRepresentation(bounds, &ring);
+        }
+        CFRelease(list);
+        if (CGRectEqualToRect(ring, CGRectInset(target, -2, -2))) return true;
+        if (hm_now_ns() > end) return false;
+        pump(.005);
+    }
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2) { fixture(); return 0; }
@@ -163,6 +190,17 @@ int main(int argc, char **argv) {
         hm_border_raised(window);
         require(wait_for_ring(true, 1), "ring returns after a raise by hyprmac");
         require(!hm_test_stack, "no stack scan during the animation");
+        hm_test_ignore_reports = false;
+        hm_border_animating(false);
+        pump(.3);
+        require(ring_around_window(1), "ring settles");
+        displace_ring();
+        require(!ring_around_window(0), "the ring is displaced");
+        hm_border_displays_changed();
+        require(ring_around_window(1), "a display change puts the ring back");
+        displace_ring();
+        hm_border_stack_dirty();
+        require(ring_around_window(1), "the idle check puts the ring back");
         hm_border_stop();
         puts("OK");
     }

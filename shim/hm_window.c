@@ -1164,22 +1164,12 @@ static void displays_changed(void) {
                               DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
 }
 
-// NSScreen learns about displays from AppKit events, and nothing else here reads those.
-static void update_screens(void) {
-    id app = get(id, objc_getClass("NSApplication"), "sharedApplication");
-    id event;
-    while ((event = ((id (*)(id, SEL, unsigned long long, id, CFStringRef, BOOL))objc_msgSend)(
-                app, sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:"),
-                ~0ull, nil, kCFRunLoopDefaultMode, YES)))
-        call(void, app, "sendEvent:", id, event);
-}
-
 static void check_displays(void *unused) {
     (void)unused;
     void *pool = objc_autoreleasePoolPush();
     bool first = display_check == 0;
     size_t next = ++display_check;
-    update_screens();
+    hm_drain_appkit();
     if (first) hm_clock_displays_changed();
     hm_border_displays_changed();
     os_unfair_lock_lock(&lock);

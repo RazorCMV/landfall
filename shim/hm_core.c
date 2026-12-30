@@ -2,6 +2,8 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include <CoreVideo/CoreVideo.h>
 #include <dispatch/dispatch.h>
+#include <math.h>
+#include <objc/message.h>
 #include <os/lock.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -70,13 +72,38 @@ void hm_post_coalesced(const hm_event *event) {
     os_unfair_lock_unlock(&lock);
 }
 
+// macOS announces display changes on a connection that AppKit owns. The notice wakes this run
+// loop, but takes effect only when AppKit is asked for events. Until then even CoreGraphics
+// reports the old displays, and no callback runs.
+void hm_drain_appkit(void) {
+    static id app;
+    if (!app) app = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+    if (!app) return;
+    static SEL next, type, send;
+    if (!next) {
+        next = sel_registerName("nextEventMatchingMask:untilDate:inMode:dequeue:");
+        type = sel_registerName("type");
+        send = sel_registerName("sendEvent:");
+    }
+    id event;
+    while ((event = ((id (*)(id, SEL, unsigned long long, id, CFStringRef, BOOL))objc_msgSend)(
+                app, next, ~0ull, nil, kCFRunLoopDefaultMode, YES))) {
+        // Only AppKit's own events (13) matter. A key press would make an app without a window beep.
+        if (((unsigned long (*)(id, SEL))objc_msgSend)(event, type) == 13)
+            ((void (*)(id, SEL, id))objc_msgSend)(app, send, event);
+    }
+}
+
+#define DRAIN_NS (20 * NSEC_PER_MSEC)
+
 // A signalled source survives a post between the empty check and entering the loop.
 static void perform(void *unused) { (void)unused; }
 
 int32_t hm_next_event(hm_event *out, int32_t timeout_ms) {
     // Border updates and AX notifications share the main run loop. A sustained
     // backlog must still let them run between input events.
-    static uint64_t service_at;
+    static uint64_t service_at, drain_at;
+    static bool drain_due;
     uint64_t deadline = timeout_ms < 0 ? UINT64_MAX : hm_now_ns() + timeout_ms * 1000000ull;
     bool ran = false;
     for (;;) {
@@ -102,8 +129,16 @@ int32_t hm_next_event(hm_event *out, int32_t timeout_ms) {
         waiting = !count;
         double wait = waiting && now < deadline ? (deadline - now) * 1e-9 : 0;
         os_unfair_lock_unlock(&lock);
+        // The drain is too dear for every event. One that was skipped follows a little later.
+        if (drain_due) wait = fmin(wait, now < drain_at ? (drain_at - now) * 1e-9 : 0);
         void *pool = objc_autoreleasePoolPush();
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait, true);
+        uint64_t woke = hm_now_ns();
+        drain_due = woke < drain_at;
+        if (!drain_due) {
+            hm_drain_appkit();
+            drain_at = woke + DRAIN_NS;
+        }
         objc_autoreleasePoolPop(pool);
         service_at = hm_now_ns() + 2 * NSEC_PER_MSEC;
         ran = true;

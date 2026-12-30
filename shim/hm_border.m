@@ -37,6 +37,7 @@ typedef struct ring {
     double native_radius;
     bool dirty, hidden, reorder, follow_later;
     uint64_t written_until;
+    unsigned repairs;
     border_style style;
     HMBorderPanel *panel;
 } ring;
@@ -187,7 +188,12 @@ static void draw(HMBorderPanel *panel, CGRect frame, border_style style, double 
         panel->shown = false;
         return;
     }
-    if (!NSEqualSizes(panel->canvas.size, rect.size)) {
+    if (NSIsEmptyRect(panel->canvas)) {
+        // The window server may have moved the panel without AppKit knowing. AppKit then
+        // skips a frame that it takes for the current one, so go through another first.
+        [panel setFrame:NSOffsetRect(rect, 1, 0) display:NO];
+        [panel setFrame:rect display:NO];
+    } else if (!NSEqualSizes(panel->canvas.size, rect.size)) {
         [panel setFrame:rect display:NO];
     } else if (!NSEqualPoints(panel->canvas.origin, rect.origin)) {
         [panel setFrameOrigin:rect.origin];
@@ -423,6 +429,24 @@ void hm_border_frame_observed(uint32_t wid, double x, double y, double w, double
     os_unfair_lock_unlock(&lock);
 }
 
+// A display change can move a ring at any time, even after the last window has settled.
+static void repair_place(ring *r) {
+    CGRect real;
+    if (!reports || !r->panel->shown || window_bounds(reports, (uint32_t)r->panel.windowNumber, &real)) return;
+    CGRect want = CGRectInset(r->frame, -r->style.width, -r->style.width);
+    if (fabs(real.origin.x - want.origin.x) <= 1 && fabs(real.origin.y - want.origin.y) <= 1) {
+        r->repairs = 0;
+        return;
+    }
+    // A place that the window server refuses must not be asked for forever.
+    if (r->repairs >= 3) return;
+    r->repairs++;
+    r->panel->canvas = NSZeroRect;
+    os_unfair_lock_lock(&lock);
+    if (!r->dirty) schedule(r, r->frame);
+    os_unfair_lock_unlock(&lock);
+}
+
 // A raise can change stacking without changing focus. Query only window IDs
 // off the main loop, with at most one WindowServer request outstanding.
 static void stack_ready(void *context) {
@@ -459,6 +483,7 @@ static void stack_ready(void *context) {
             } else if (r->panel->shown && above != r->panel.windowNumber) {
                 [r->panel orderWindow:NSWindowAbove relativeTo:r->wid];
             }
+            if (!hidden) repair_place(r);
             r->hidden = hidden;
         }
         CFRelease(list);
