@@ -83,7 +83,7 @@ priv fn snapshot() -> hm.Snapshot {
                 monitor: 1
                 focused: true
             }
-            hm.WindowView { wid: 2, app_id: "a", title: "two", workspace: 3, monitor: 7, floating: true, fullscreen: true }
+            hm.WindowView { wid: 2, app_id: "a", title: "two", workspace: 3, monitor: 7, floating: true, fullscreen: 2 }
         ]
         workspaces: [
             hm.WorkspaceView { id: 1, monitor: 1, windows: 1, active: true }

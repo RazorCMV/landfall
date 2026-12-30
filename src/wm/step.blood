@@ -55,6 +55,7 @@ pub fn snapshot(st: State) -> hm.Snapshot {
     for m in st.mons { snap.monitors.push(m.info) }
     for w in st.wins {
         let s = space_index(st, w.ws)
+        let fullscreen: u32 = if st.spaces[s].fs != w.wid { 0 } else if st.spaces[s].fs_mode == 0 { 2 } else { 1 }
         snap.windows.push(hm.WindowView {
             wid: w.wid
             pid: w.pid
@@ -66,7 +67,7 @@ pub fn snapshot(st: State) -> hm.Snapshot {
             special: st.spaces[s].name.clone()
             monitor: st.spaces[s].monitor
             floating: w.floating
-            fullscreen: st.spaces[s].fs == w.wid
+            fullscreen
             focused: st.focused == w.wid
         })
     }
