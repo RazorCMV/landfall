@@ -71,8 +71,7 @@ if [ -n "$LANDFALL_TEST_PAUSE" ]; then
         exit 1
     fi
 else
-    # hyprmac is the old name of landfall.
-    for name in AeroSpace yabai Amethyst landfall hyprmac; do
+    for name in AeroSpace yabai Amethyst landfall; do
         if pgrep -xq "$name"; then
             echo "live-test: $name is running and would move the test windows. Stop it, or see the top of scripts/live-test." >&2
             exit 1

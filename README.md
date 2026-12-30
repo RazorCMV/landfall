@@ -50,26 +50,6 @@ Only one landfall can run. A second one exits with an error.
 
 Stop it with `landfall kill`, the `exit` dispatcher (Option+Shift+E), Ctrl+C, or by closing its terminal. Windows parked on hidden workspaces come back first.
 
-## Upgrade from hyprmac 0.3.0
-
-landfall is the new name of hyprmac.
-
-1. Stop the old one with `hyprmac kill`. The two do not notice each other, and both would move your windows.
-2. If something starts hyprmac at login, such as a launchd job, remove that.
-3. Install landfall as above and allow it in Accessibility if macOS asks.
-4. Delete the old `~/.local/bin/hyprmac` when you no longer need it.
-
-The first start copies two files and says so. The old ones stay where they are.
-
-| Old | New |
-|---|---|
-| `~/.config/hyprmac/hyprmac.conf` | `~/.config/landfall/landfall.conf` |
-| `~/.local/state/hyprmac/session.json` | `~/.local/state/landfall/session.json` |
-
-- Environment variables that start with `HYPRMAC_` are not read any more. Use `LANDFALL_` instead, for example `LANDFALL_CONFIG`.
-- Scripts and binds that call `hyprmac` need the new name.
-- If you used `HYPRMAC_CONFIG` or `HYPRMAC_SESSION`, nothing is copied. Point the new variable at your file.
-
 ## Try it safely
 
 `LANDFALL_DRY=1` watches and decides but never touches a window, a key or the mouse. Run `landfall clients` in another terminal to see what it would manage.

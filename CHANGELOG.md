@@ -1,11 +1,7 @@
 # Changelog
 
-Releases up to 0.3.0 were published under the old name, hyprmac.
-
 ## Unreleased
 
-- hyprmac is now landfall. The command, the paths and the environment variables have the new name. The README has [upgrade steps](README.md#upgrade-from-hyprmac-030).
-- The first start copies the config and the saved layout of hyprmac to the new place.
 - The project has a license: MIT.
 
 ## 0.3.0 (2026-12-30)

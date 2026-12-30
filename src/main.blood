@@ -1,8 +1,7 @@
 /// The landfall event loop: the imperative shell around the pure core.
 /// It reads platform events, asks `hm.wm` what to do, lets `hm.anim` pace the motion,
 /// and hands frames to the shim. No window-management decisions live here.
-/// `hm` in Blood and `hm_` in C are the project's internal prefix. It is older than the name
-/// landfall and stays.
+/// `hm` in Blood and `hm_` in C are the project's internal prefix.
 namespace hm
 
 /// Changes are collected for this long before the layout is written.
@@ -80,24 +79,23 @@ priv fn sock_path() -> str needs { std.sys.Env } {
     if dir.ends_with("/") { "${dir}landfall.sock" } else { "$dir/landfall.sock" }
 }
 
-/// Copies the file that hyprmac left behind when landfall has none yet. The old one stays.
-/// False when the copy failed.
-priv fn bring_over(file: hm.config.FilePath) -> bool needs { std.sys.Fs, std.sys.Stdio } {
-    if file.old.is_empty() { return true }
-    try {
-        if !hm.config.copies_old(file, hm.config.Found { path: std.sys.Fs.exists(file.path)?, old: std.sys.Fs.exists(file.old)? }) { return true }
-        std.sys.Fs.make_dir_all(std.path.parent(file.path) ?? ".")?
-        // `write` replaces the file in one step, because half a file would count as the user's
-        // own on the next start. It also keeps a new file private to the user.
-        std.sys.Fs.write(file.path, std.sys.Fs.read(file.old)?)?
-        std.sys.Stdio.eprintln("landfall: copied ${file.old} to ${file.path}")
-        true
-    } catch {
-        std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("landfall: cannot copy ${file.old} to ${file.path}.")
-            false
-        }
-    }
+priv fn home() -> str needs { std.sys.Env } {
+    std.os.env("HOME") ?? ""
+}
+
+priv fn config_path() -> str needs { std.sys.Env } {
+    let custom = std.os.env("LANDFALL_CONFIG") ?? ""
+    if custom.is_empty() { "${home()}/.config/landfall/landfall.conf" } else { custom }
+}
+
+/// The file that remembers the layout. A test daemon must not touch the user's, so with
+/// `LANDFALL_ONLY` or a dry run there is none unless `LANDFALL_SESSION` names it.
+priv fn session_path(only: str, dry: bool) -> str needs { std.sys.Env } {
+    let custom = std.os.env("LANDFALL_SESSION") ?? ""
+    if !custom.is_empty() { return custom }
+    if !only.is_empty() || dry { return "" }
+    let state = std.os.env("XDG_STATE_HOME") ?? ""
+    if state.is_empty() { "${home()}/.local/state/landfall/session.json" } else { "$state/landfall/session.json" }
 }
 
 /// Puts the remembered layout into the fresh state. The first run has none.
@@ -439,21 +437,9 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         std.sys.Stdio.eprintln("landfall cannot start its window, input or border service.")
         return 1
     }
-    let only = std.os.env("LANDFALL_ONLY") ?? ""
-    let dry = (std.os.env("LANDFALL_DRY") ?? "") == "1"
-    let env = hm.config.Env {
-        home: std.os.env("HOME") ?? ""
-        state_home: std.os.env("XDG_STATE_HOME") ?? ""
-        config: std.os.env("LANDFALL_CONFIG") ?? ""
-        session: std.os.env("LANDFALL_SESSION") ?? ""
-        trial: !only.is_empty() || dry
-    }
-    let conf_file = hm.config.config_file(env)
-    let conf_path = conf_file.path.clone()
-    // After a failed copy no default is written, or the next start would not try again.
-    let found: Option<str> = if bring_over(conf_file) { read_config(conf_path) } else { .None }
-    let text = if found is .Some(t) {
-        t.clone()
+    let conf_path = config_path()
+    let text = if read_config(conf_path) is .Some(t) {
+        t
     } else {
         std.sys.Stdio.eprintln("landfall: cannot read $conf_path. Using the default config.")
         hm.config.default_text()
@@ -466,13 +452,11 @@ priv fn daemon() -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sy
         eng: hm.anim.Engine.new(cfg.animations)
         cfg: cfg.clone()
         conf_path
-        only
+        only: std.os.env("LANDFALL_ONLY") ?? ""
         stats: hm.perf.Stats.new()
-        dry
+        dry: (std.os.env("LANDFALL_DRY") ?? "") == "1"
     }
-    let session = hm.config.session_file(env)
-    let _copied = bring_over(session)
-    sh.session_path = session.path
+    sh.session_path = session_path(sh.only, sh.dry)
     load_session(mut sh, hm.platform.Shim.now_ns())
     if sh.dry {
         std.sys.Stdio.eprintln("landfall: dry run. Windows, keys and the mouse are left alone.")
