@@ -59,7 +59,8 @@ int main(void) {
             pump(.005);
             require(!ring_on_top(wid), "a raise covers the ring");
             hm_border_raised(wid);
-            pump(.01);
+            // Usually one or two display frames. Leave room for a busy machine.
+            for (int n = 0; n < 100 && !ring_on_top(wid); n++) pump(.002);
             require(ring_on_top(wid), "ring returns during the animation");
         }
         require(!hm_test_stack, "no stack scan during the animation");
