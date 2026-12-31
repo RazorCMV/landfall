@@ -5,6 +5,7 @@ priv fn mouse_moved(mut st: State, x: f64, y: f64, mut out: Vec<hm.Effect>) {
     let before = mon_at(st, st.mouse_x, st.mouse_y)
     st.mouse_x = x
     st.mouse_y = y
+    st.mouse_seen = true
     if st.drag.wid != 0 || st.cfg.input.follow_mouse != 1 { return }
     let wid = window_at(st, x, y)
     // Not on every move: a workspace that was opened on another monitor with the keyboard
@@ -26,6 +27,7 @@ priv fn mouse_moved(mut st: State, x: f64, y: f64, mut out: Vec<hm.Effect>) {
 priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u32, mut out: Vec<hm.Effect>) {
     st.mouse_x = x
     st.mouse_y = y
+    st.mouse_seen = true
     let bind: Option<bool> = .None
     for b in st.cfg.mouse_binds {
         if b.button == button && b.mods == mods { bind = .Some(b.resize) }
@@ -64,6 +66,7 @@ priv fn in_front(st: State, wid: u32) -> bool {
 priv fn mouse_drag(mut st: State, x: f64, y: f64, button: u32, mut out: Vec<hm.Effect>) {
     st.mouse_x = x
     st.mouse_y = y
+    st.mouse_seen = true
     let d = st.drag
     if d.wid == 0 || d.button != button { return }
     let .Some(w) = win_index(st, d.wid) else { return }

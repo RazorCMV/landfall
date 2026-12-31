@@ -22,13 +22,13 @@ priv struct Slot {
     share: f64 = 1.0
 }
 
-/// `layoutmsg` arrives without the config, so changes are kept relative to it.
 @derive(std.Json)
 priv struct MasterState {
     slots: Vec<Slot> = []
     masters: u64 = 1
     /// `.None` follows the config.
     mfact: Option<f64> = .None
+    /// Kept for saved sessions.
     mfact_delta: f64 = 0.0
     /// `.None` follows the config.
     side: Option<Side> = .None
@@ -270,20 +270,17 @@ priv fn remove_master(mut m: MasterState, wid: u32) {
 }
 
 /// `0.6` and `exact 0.6` set the master share. `+0.05` and `-0.05` change it.
-priv fn set_mfact(mut m: MasterState, arg: str) {
+priv fn set_mfact(mut m: MasterState, arg: str, cfg: hm.config.Master) {
     let relative = arg.starts_with("+") || arg.starts_with("-")
     let digits = if arg.starts_with("exact ") { arg[6..].trim() } else if arg.starts_with("+") { arg[1..].trim() } else { arg.clone() }
     let v = std.num.parse_f64(digits) ?? std.f64.NAN
     if !v.is_finite() { return }
-    if relative {
-        m.mfact_delta = std.f64.clamp(m.mfact_delta + v, -MFACT_MAX, MFACT_MAX)
-    } else {
-        m.mfact = .Some(std.f64.clamp(v, MFACT_MIN, MFACT_MAX))
-        m.mfact_delta = 0.0
-    }
+    let next = if relative { mfact_of(m, cfg) + v } else { v }
+    m.mfact = .Some(std.f64.clamp(next, MFACT_MIN, MFACT_MAX))
+    m.mfact_delta = 0.0
 }
 
-priv fn master_message(mut m: MasterState, wid: u32, msg: str) {
+priv fn master_message(mut m: MasterState, wid: u32, msg: str, cfg: hm.config.Master) {
     if msg == "swapwithmaster" {
         swap_with_master(mut m, wid)
     } else if msg == "addmaster" {
@@ -301,6 +298,6 @@ priv fn master_message(mut m: MasterState, wid: u32, msg: str) {
             m.turns = 0
         }
     } else if msg.starts_with("mfact ") {
-        set_mfact(mut m, msg[6..].trim())
+        set_mfact(mut m, msg[6..].trim(), cfg)
     }
 }

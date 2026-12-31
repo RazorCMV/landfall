@@ -7,6 +7,9 @@
 - Fixed: `bindmd`, a mouse bind with a description, works.
 - Fixed: `getoption -j` answers valid JSON for `scrolling:direction` and `scrolling:explicit_column_widths`.
 - Fixed: a maximized window has `"fullscreen": 1` in the JSON replies. Before, it had 2, like a fullscreen window.
+- Fixed: `move` rules take `100%-20`, `100%-w-20` and `cursor x y`. A position landfall cannot read leaves the window where it opened.
+- Fixed: a `workspace` rule with a very large number no longer picks another workspace.
+- Fixed: in the master layout, `mfact -0.05` works at once after `mfact +0.05` has reached the limit.
 
 ## 0.4.1 (2026-12-31)
 

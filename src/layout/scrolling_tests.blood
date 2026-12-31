@@ -278,7 +278,7 @@ test "scrolling: other layouts and their messages" {
     t.set_kind("scrolling")
     assert t.windows() == [1u32, 2, 3, 4]
     t.toggle_split(2)
-    t.message(2, "swapwithmaster")
+    t.message(2, "swapwithmaster", cfg)
     assert tell(mut t, 2, "addmaster", cfg) == 2 && t.windows() == [1u32, 2, 3, 4]
     t.set_kind("master")
     assert t.windows() == [1u32, 2, 3, 4] && t.command(1, "move +col", AREA, cfg) == 1

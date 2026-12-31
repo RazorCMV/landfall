@@ -109,7 +109,7 @@ priv fn dispatch_active(mut st: State, w: u64, d: hm.config.Dispatch, mut out: V
                 strip_message(mut st, w, msg, mut out)
                 return
             }
-            st.spaces[s].tree.message(wid, msg)
+            st.spaces[s].tree.message(wid, msg, st.cfg)
             relayout(mut st, ws, .Move, mut out)
         }
         .ResizeActive { dx, dy } => {

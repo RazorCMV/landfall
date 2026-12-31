@@ -115,7 +115,7 @@ test "dwindle: toggle_split flips the parent split" {
     let t = chain("dwindle", 3, cfg)
     t.toggle_split(3)
     assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 300.0, 800.0)
-    t.message(3, "togglesplit")
+    t.message(3, "togglesplit", cfg)
     assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 600.0, 400.0)
     t.toggle_split(99)
     let one = chain("dwindle", 1, cfg)
@@ -185,53 +185,53 @@ test "master: new_status master takes the master place" {
 test "master: orientation messages" {
     let cfg = flat()
     let t = chain("master", 2, cfg)
-    t.message(1, "orientationnext")
+    t.message(1, "orientationnext", cfg)
     assert rect_of(t, 1, cfg) == rect(0.0, 0.0, 1200.0, 440.0)
-    t.message(1, "orientationnext")
+    t.message(1, "orientationnext", cfg)
     assert rect_of(t, 1, cfg) == rect(540.0, 0.0, 660.0, 800.0)
-    t.message(1, "orientationprev")
+    t.message(1, "orientationprev", cfg)
     assert rect_of(t, 1, cfg).w == 1200.0
-    t.message(1, "orientationbottom")
+    t.message(1, "orientationbottom", cfg)
     assert rect_of(t, 1, cfg) == rect(0.0, 360.0, 1200.0, 440.0)
-    t.message(1, "orientationsideways")
+    t.message(1, "orientationsideways", cfg)
     assert rect_of(t, 1, cfg) == rect(0.0, 360.0, 1200.0, 440.0)
 }
 
 test "master: mfact messages" {
     let cfg = flat()
     let t = chain("master", 2, cfg)
-    t.message(1, "mfact +0.05")
+    t.message(1, "mfact +0.05", cfg)
     assert rect_of(t, 1, cfg).w == 720.0
-    t.message(1, "mfact 0.7")
+    t.message(1, "mfact 0.7", cfg)
     assert rect_of(t, 1, cfg).w == 840.0
-    t.message(1, "mfact -0.2")
+    t.message(1, "mfact -0.2", cfg)
     assert rect_of(t, 1, cfg).w == 600.0
-    t.message(1, "mfact exact 0.25")
+    t.message(1, "mfact exact 0.25", cfg)
     assert rect_of(t, 1, cfg).w == 300.0
-    t.message(1, "mfact wide")
-    t.message(1, "mfact")
+    t.message(1, "mfact wide", cfg)
+    t.message(1, "mfact", cfg)
     assert rect_of(t, 1, cfg).w == 300.0
-    t.message(1, "mfact 5")
+    t.message(1, "mfact 5", cfg)
     assert rect_of(t, 1, cfg).w == 1140.0
 }
 
 test "master: addmaster, removemaster and swapwithmaster" {
     let cfg = flat()
     let t = chain("master", 4, cfg)
-    t.message(4, "swapwithmaster")
+    t.message(4, "swapwithmaster", cfg)
     assert t.windows() == [4, 2, 3, 1]
-    t.message(4, "swapwithmaster")
+    t.message(4, "swapwithmaster", cfg)
     assert t.windows() == [2, 4, 3, 1]
-    t.message(1, "addmaster")
+    t.message(1, "addmaster", cfg)
     assert t.windows() == [2, 1, 4, 3]
     assert rect_of(t, 1, cfg) == rect(0.0, 400.0, 660.0, 400.0)
-    t.message(2, "addmaster")
-    t.message(2, "addmaster")
+    t.message(2, "addmaster", cfg)
+    t.message(2, "addmaster", cfg)
     assert rect_of(t, 3, cfg) == rect(660.0, 0.0, 540.0, 800.0)
-    t.message(2, "removemaster")
+    t.message(2, "removemaster", cfg)
     assert t.windows() == [1, 4, 2, 3]
-    t.message(3, "removemaster")
-    t.message(3, "removemaster")
+    t.message(3, "removemaster", cfg)
+    t.message(3, "removemaster", cfg)
     assert rect_of(t, 1, cfg) == rect(0.0, 0.0, 660.0, 800.0)
 }
 
@@ -241,7 +241,7 @@ test "master: removing masters promotes the stack and never leaves a hole" {
     t.remove(1)
     assert t.windows() == [2, 3, 4]
     assert rect_of(t, 2, cfg) == rect(0.0, 0.0, 660.0, 800.0)
-    t.message(2, "addmaster")
+    t.message(2, "addmaster", cfg)
     t.remove(4)
     assert rect_of(t, 3, cfg) == rect(660.0, 0.0, 540.0, 800.0)
     check_tiling(t, AREA, cfg, true)
@@ -339,7 +339,7 @@ test "set_kind keeps the windows and their order" {
     t.set_kind("master")
     assert t.kind() == "master" && t.windows() == [1, 3, 2]
     check_tiling(t, AREA, cfg, true)
-    t.message(2, "addmaster")
+    t.message(2, "addmaster", cfg)
     t.set_kind("dwindle")
     assert t.kind() == "dwindle" && t.windows() == [1, 2, 3]
     assert rect_of(t, 2, cfg) == rect(600.0, 0.0, 600.0, 400.0)
@@ -357,9 +357,9 @@ test "unknown, duplicate and zero windows are ignored" {
         t.remove(1)
         t.resize(1, 5.0, 5.0, AREA, cfg)
         t.toggle_split(1)
-        t.message(1, "swapwithmaster")
-        t.message(0, "addmaster")
-        t.message(0, "removemaster")
+        t.message(1, "swapwithmaster", cfg)
+        t.message(0, "addmaster", cfg)
+        t.message(0, "removemaster", cfg)
         t.move_window(1, .Left, AREA, cfg)
         t.insert(0, 0, AREA, cfg)
         assert t.len() == 0 && t.arrange(AREA, cfg).is_empty() && !t.contains(0)
@@ -429,7 +429,7 @@ priv fn check_random_calls(mut tape: std.Tape, steps: u64) {
             7 => t.move_window(wid, if dx < 0.0 { .Left } else { .Down }, area, cfg)
             8 => t.resize(wid, dx, dy, area, cfg)
             9 => t.toggle_split(wid)
-            10 => t.message(wid, if dx < -60.0 { "addmaster" } else if dx < 60.0 { "removemaster" } else { "orientationnext" })
+            10 => t.message(wid, if dx < -60.0 { "addmaster" } else if dx < 60.0 { "removemaster" } else { "orientationnext" }, cfg)
             _ => t.set_kind(if dx < 0.0 { "master" } else { "dwindle" })
         }
         assert t.len() == model.len()

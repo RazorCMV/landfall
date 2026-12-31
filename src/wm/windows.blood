@@ -46,7 +46,7 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
         minimized: info.flags & hm.WIN_MINIMIZED != 0
         hidden: info.flags & hm.WIN_HIDDEN != 0
         native_fs: info.flags & hm.WIN_FULLSCREEN != 0
-        float_rect: opening_rect(wish, info.rect, mon, on_screen)
+        float_rect: opening_rect(wish, info.rect, mon, on_screen, if st.mouse_seen { .Some((st.mouse_x, st.mouse_y)) } else { .None })
         target: info.rect
         silent_until: if wish.silent { st.now + SILENT_NS } else { 0 }
     })

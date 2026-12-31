@@ -170,6 +170,7 @@ priv fn warp_to(mut st: State, r: hm.Rect, mut out: Vec<hm.Effect>) {
     if r.contains(st.mouse_x, st.mouse_y) { return }
     st.mouse_x = r.center_x()
     st.mouse_y = r.center_y()
+    st.mouse_seen = true
     out.push(hm.Effect.WarpCursor { x: st.mouse_x, y: st.mouse_y })
     st.hover = window_at(st, st.mouse_x, st.mouse_y)
 }
