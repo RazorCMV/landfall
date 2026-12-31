@@ -84,10 +84,12 @@ priv fn some_event(mut seed: u64) -> hm.Event {
         16 => .MouseDrag { x, y, button }
         17 => .MouseUp { x, y, button }
         18 => .WindowAdjusted { wid, rect: hm.Rect { x, y, w: 300.0, h: 200.0 } }
-        19 => .MonitorsChanged(match roll(mut seed, 4) {
+        19 => .MonitorsChanged(match roll(mut seed, 6) {
             0 => [screen(1, 0.0, true)]
             1 => [screen(1, 0.0, true), screen(2, 1000.0, false)]
             2 => [screen(3, 0.0, true), screen(2, 1000.0, false)]
+            3 => [screen(2, 0.0, true)]
+            4 => [screen(1, 1000.0, false), screen(2, 0.0, true)]
             _ => []
         })
         _ => .Dispatch(some_dispatch(mut seed))

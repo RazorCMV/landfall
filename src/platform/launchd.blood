@@ -81,7 +81,7 @@ priv fn install(home: str) -> u8 needs { Shim, std.sys.Clock, std.sys.Env, std.s
     try {
         std.sys.Fs.make_dir_all(std.path.parent(file) ?? ".")?
         std.sys.Fs.make_dir_all(std.path.parent(log) ?? ".")?
-        std.sys.write_text(file, hm.service.plist(exe, log, env))?
+        std.sys.write_text(file, hm.service.plist(exe, home, env))?
     } catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("landfall: cannot write $file.")

@@ -795,6 +795,21 @@ def floating():
             order = [w["wid"] for w in s.raw()]
             need(order[0] == me, f"front to back is {order}, expected {me} first")
             c.note = f"floats at {fmt(after[me])}"
+        for what, options in (("its own app", {}), ("another app", {"minimum": "120x90"})):
+            tiles = [s.open(**options)] if options else [w for w in s.wids() if w != me]
+            with case(f"floating: stays above the tiles of {what} when they take the focus"):
+                for wid in tiles:
+                    s.focus(me)
+                    s.focus(wid)
+                    time.sleep(0.4)
+                    now = s.real()
+                    need(shared(now[me], now[wid], 0) > 0 and shared(now[me], now[wid], 1) > 0, "the windows do not overlap, so nothing was tested")
+                    order = [w["wid"] for w in s.raw()]
+                    need(order.index(me) < order.index(wid), f"front to back is {order}, tile {wid} covers floating {me}")
+                    need(s.key() == wid, f"window {s.key()} has the keyboard, expected {wid}")
+        s.focus(me)
+        stop(s.apps.pop().proc)
+        s.settle()
         with case("floating: togglefloating again tiles everything"):
             need_tiled(s.do("togglefloating"))
         with case("fullscreen: 1 fills the usable area with gaps"):
@@ -1341,7 +1356,8 @@ def zoom(s, wid, r, wait=1.2):
 
 RARE = "CTRL ALT SHIFT SUPER"
 RARE_BITS = 15
-F13, F16, F17, F18, F19 = 105, 106, 64, 79, 80
+LESS, LESS_BITS = "CTRL ALT SUPER", 14
+F13, F16, F17, F18, F19, F20 = 105, 106, 64, 79, 80, 90
 
 
 def press(s, code, repeat=0, mods=RARE_BITS):
@@ -1356,7 +1372,7 @@ def typed(s, code):
 
 def hotkeys():
     """Binds through the real keyboard path."""
-    binds = f"bind = {RARE}, f19, swapwindow, l\nbind = {RARE}, f18, swapwindow, r\nbinde = {RARE}, f17, resizeactive, 10 0\nbind = {RARE}, f16, workspace, 1\n"
+    binds = f"bind = {RARE}, f19, swapwindow, l\nbind = {RARE}, f18, swapwindow, r\nbinde = {RARE}, f17, resizeactive, 10 0\nbind = {RARE}, f16, workspace, 1\nbind = {RARE}, f20, togglefloating\nbind = {RARE}, f20, moveactive, 60 40\n"
     for anim in (False, True):
         mode = "animations on" if anim else "animations off"
         with Session(2, anim=anim, extra=binds, anim_ms=100) as s:
@@ -1390,6 +1406,16 @@ def hotkeys():
                     need(far(once[me], before[me]) > TOL, "the windows did not swap")
                     press(s, F19 if left else F18)
                     need_same(s.settle(), before, "after swapping back")
+                with case("hotkey: every bind of a key runs, in order") as c:
+                    s.do("togglefloating")
+                    plain = s.real()[me]
+                    s.do("togglefloating")
+                    before = s.real()
+                    press(s, F20)
+                    after = s.settle()[me]
+                    c.note = f"floats at {fmt(after)}, without the second bind at {fmt(plain)}"
+                    need(far(after, (plain[0] + 60, plain[1] + 40, plain[2], plain[3])) <= TOL, c.note)
+                    need_same(s.do("togglefloating"), before, "tiled again")
             if not anim:
                 with case("hotkey: how long macOS itself takes to deliver a key"):
                     lags = []
@@ -1469,6 +1495,25 @@ def mousebinds():
             _, at = drag(s, me, title, (title[0] - 100, title[1]), "move")
             need(abs(at[0] - rest[0] + 100) <= 30, f"a plain title bar drag moved it by {at[0] - rest[0]:g}, expected -100")
             need(clicked_through(s) == seen + 1, "a plain click no longer reaches the window")
+    # Two combinations on the left button and none on the right one.
+    with Session(2, extra=f"bindm = {RARE}, mouse:272, movewindow\nbindm = {LESS}, mouse:272, resizewindow\n") as s:
+        home = s.real()
+        left, right = sorted(home, key=lambda w: home[w][0])
+        s.focus(left)
+        with case("bindm: each bind keeps its own modifiers") as c:
+            r = home[left]
+            start = (r[0] + r[2] / 4, r[1] + r[3] / 2)
+            drag(s, left, start, (start[0] - 120, start[1]), "resize", "--mods", LESS_BITS)
+            after = s.settle()
+            c.note = f"width {r[2]:g} -> {after[left][2]:g}"
+            need(abs(after[left][2] - r[2] - 120) <= 12, c.note)
+            drag(s, left, middle(after[left]), middle(after[right]), None, *held)
+            need_same(s.settle(), {left: after[right], right: after[left]}, "after the drop")
+            need(clicked_through(s) == 0, "the window received a click too")
+        with case("bindm: a button without a bind still reaches the window"):
+            at = middle(s.real()[left])
+            drag(s, left, at, (at[0] + 1, at[1]), None, "--right", 1, *held)
+            need(clicked_through(s) == 1, f"{clicked_through(s)} right clicks arrived, expected 1")
     with Session(2, follow=1) as s:
         home = s.real()
         left, right = sorted(home, key=lambda w: home[w][0])
@@ -1506,6 +1551,16 @@ def races():
                 time.sleep(wait)
                 s.send("workspace", "1")
                 need_same(s.settle(), home, "after coming back")
+    with Session(4, anim=True, live=False, anim_ms=180) as s:
+        with case("race: focus orders faster than macOS reports them all arrive") as c:
+            for i in range(150):
+                want = random.choice([w for w in s.wids() if w != s.key()])
+                s.send("focuswindow", f"address:0x{want:x}")
+                end = time.time() + 1
+                while s.key() != want:
+                    need(time.time() < end, f"order {i + 1}: window {s.key()} has the keyboard, landfall says {s.active()}, expected {want}")
+                    time.sleep(0.002)
+            c.note = f"{i + 1} orders"
     with Session(2) as s:
         with case("race: a window dragged by its title during a workspace switch ends parked, without a ring"):
             global own_clicks

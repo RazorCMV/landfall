@@ -390,3 +390,40 @@ test "workspace rules name a workspace or a range and a display" {
     assert apply_keyword(Config {}, "workspace", "r[1-3], monitor:primary").config.workspace_rules.len() == 1
     assert !apply_keyword(Config {}, "workspace", "1, monitor:DP-1").error.is_empty()
 }
+
+test "unbind takes back the binds above it" {
+    let p = parse("bind = ALT, T, killactive\nbind = ALT, T, exec, x\nbind = ALT SHIFT, T, exec, y\nbindm = ALT, mouse:272, movewindow\nbindm = SUPER, mouse:272, movewindow\nunbind = ALT, t\nunbind = ALT, mouse:272\nunbind = ALT, Z\nunbind = , XF86AudioPlay\nbind = ALT, T, exec, z")
+    assert p.errors.len() == 0
+    assert p.config.binds.len() == 2 && p.config.binds[0].mods == hm.MOD_ALT | hm.MOD_SHIFT
+    assert dispatch_text(p.config.binds[1].dispatch).args == "z"
+    assert p.config.mouse_binds.len() == 1 && p.config.mouse_binds[0].mods == hm.MOD_SUPER
+    let all = parse("bind = ALT, T, killactive\nbindm = ALT, mouse:272, movewindow\nunbind = all")
+    assert all.errors.len() == 0 && all.config.binds.len() == 0 && all.config.mouse_binds.len() == 0
+    assert parse("unbind = ALT, nokey").errors.len() == 1
+}
+
+test "a mouse bind needs a modifier" {
+    let p = parse("bindm = , mouse:272, movewindow")
+    assert p.errors.len() == 1 && p.config.mouse_binds.len() == 0
+    // A button that is skipped stays without an error.
+    assert parse("bindm = , mouse:274, movewindow").errors.len() == 0
+}
+
+test "mouse binds keep a combination for each button" {
+    let c = parse("bindm = ALT, mouse:272, movewindow\nbindm = ALT SHIFT, mouse:272, resizewindow\nbindm = SUPER, mouse:273, resizewindow").config
+    assert mouse_combos(c.mouse_binds, 0) == 48 // 1 << ALT, 1 << (ALT | SHIFT)
+    assert mouse_combos(c.mouse_binds, 1) == 256
+    assert mouse_combos([], 0) == 0
+}
+
+test "a bad regex in the older rule form is reported too" {
+    let p = parse("windowrule = float, class:^(unclosed\nwindowrulev2 = float, title:[")
+    assert p.errors.len() == 2 && p.config.rules.len() == 0
+}
+
+test "the newer match syntax takes the initial class and title" {
+    let p = parse("windowrule = match:initial_class ^a$$, match:initial_title ^b$$, float on")
+    assert p.errors.len() == 0 && p.config.rules.len() == 1
+    assert p.config.rules[0].class == "^a$$" && p.config.rules[0].title == "^b$$"
+    assert parse("windowrule = match:xwayland true, float on").config.rules.len() == 0
+}

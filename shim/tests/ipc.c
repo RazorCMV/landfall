@@ -80,9 +80,10 @@ static void *requests(void *context) {
     }
     assert(total == sizeof(large));
     close(slow);
-    assert(hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"ping", 4, (uint8_t *)buf, 2) == -1);
+    assert(hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"ping", 4, (uint8_t *)buf, 2) == -2);
+    assert(hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"empty", 5, (uint8_t *)buf, 4) == 1 && *buf == '\n');
     start = ns();
-    assert(hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"wait", 4, (uint8_t *)buf, 4) == -1);
+    assert(hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"wait", 4, (uint8_t *)buf, 4) == -2);
     double seconds = (ns() - start) / 1e9;
     printf("IPC timeout %.3f s, slow reader received %zu bytes\n", seconds, total);
     // Less than the three seconds after which the listener drops a client.
@@ -96,6 +97,32 @@ static void *requests(void *context) {
     assert(seconds >= 3 && seconds < 6);
     atomic_store(&done, true);
     return NULL;
+}
+
+static void *unanswered(void *context) {
+    uint8_t buf[4];
+    *(int64_t *)context = hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"ping", 4, buf, 4);
+    atomic_store(&done, true);
+    return NULL;
+}
+
+// A daemon that ends with a request on its hands closes the connection. That is no reply.
+static void test_dropped(void) {
+    int64_t result = 0;
+    pthread_t thread;
+    atomic_store(&done, false);
+    assert(!hm_ipc_listen((uint8_t *)path, strlen(path)));
+    assert(!pthread_create(&thread, NULL, unanswered, &result));
+    uint64_t deadline = ns() + 2000000000;
+    while (!queued) {
+        assert(ns() < deadline);
+        pump(.01);
+    }
+    queued = 0;
+    hm_ipc_stop();
+    pthread_join(thread, NULL);
+    assert(result == -2);
+    assert(hm_ipc_request((uint8_t *)path, strlen(path), (uint8_t *)"ping", 4, (uint8_t[4]){0}, 4) == -1);
 }
 
 static void test_lock(const char *program) {
@@ -131,6 +158,8 @@ static void test_ipc(const char *program) {
         assert(n);
         if (n == 5 && !memcmp(buf, "large", 5)) {
             hm_ipc_reply(queued, large, sizeof(large));
+        } else if (n == 5 && !memcmp(buf, "empty", 5)) {
+            hm_ipc_reply(queued, NULL, 0);
         } else if (n != 4 || memcmp(buf, "wait", 4)) {
             hm_ipc_reply(queued, buf, n);
         }
@@ -186,6 +215,7 @@ int main(int argc, char **argv) {
     assert(mkdtemp(dir));
     snprintf(path, sizeof(path), "%s/socket", dir);
     test_ipc(argv[0]);
+    test_dropped();
     char lock[112];
     snprintf(lock, sizeof(lock), "%s.lock", path);
     assert(!unlink(lock));

@@ -2,7 +2,15 @@
 #ifndef HM_INTERNAL_H
 #define HM_INTERNAL_H
 #include "hm.h"
+#include <dispatch/dispatch.h>
 #include <stdbool.h>
+
+// Runs work on the main thread: later, or before returning. On the main thread both run it at once.
+// The event loop may wait for the main thread only while it starts and stops.
+void hm_to_main(dispatch_function_t work, void *ctx);
+void hm_on_main(dispatch_function_t work, void *ctx);
+// Main thread. Serves its run loop once, for at most this long. hm_main_run repeats it.
+void hm_main_pump(double seconds);
 
 // Thread-safe. Appends an event and wakes hm_next_event. Implemented in hm_core.c.
 void hm_post(const hm_event *ev);

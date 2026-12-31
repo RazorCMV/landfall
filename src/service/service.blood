@@ -37,8 +37,8 @@ pub struct EnvVar {
     value: str
 }
 
-/// Why this environment cannot go into the service. launchd starts a job in `/`, so a path
-/// that is relative to the current folder would point elsewhere.
+/// Why this environment cannot go into the service. The job does not start in the current
+/// folder, so a path that is relative to it would point elsewhere.
 pub fn refusal(env: Vec<EnvVar>) -> Option<str> {
     for v in env {
         let is_path = v.name == "LANDFALL_CONFIG" || v.name == "LANDFALL_SOCKET" || v.name == "LANDFALL_SESSION"
@@ -56,12 +56,13 @@ priv fn escape(s: str) -> str {
 
 /// The launchd job. It starts at login and comes back after a crash. An exit with status 0 is
 /// a wish of the user, and launchd then leaves it down until the next login.
-pub fn plist(exe: str, log: str, env: Vec<EnvVar>) -> str {
+/// Commands from binds start in `home`, as they do in a login session of Hyprland.
+pub fn plist(exe: str, home: str, env: Vec<EnvVar>) -> str {
     let vars = ""
     for v in env {
         vars.push("        <key>${escape(v.name)}</key>\n        <string>${escape(v.value)}</string>\n")
     }
-    let to = escape(log)
+    let to = escape(log_file(home))
     """
     <?xml version="1.0" encoding="UTF-8"?>
     <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -78,6 +79,8 @@ pub fn plist(exe: str, log: str, env: Vec<EnvVar>) -> str {
         <key>EnvironmentVariables</key>
         <dict>
     $vars    </dict>
+        <key>WorkingDirectory</key>
+        <string>${escape(home)}</string>
         <key>RunAtLoad</key>
         <true/>
         <key>KeepAlive</key>
@@ -128,6 +131,8 @@ pub fn read_job(text: str) -> Job {
 @derive(Copy, Eq, Show)
 pub enum Daemon {
     Down
+    /// Something holds the socket but does not answer.
+    Silent
     /// It has no Accessibility permission yet.
     Waiting
     Up
@@ -152,8 +157,10 @@ pub fn status(seen: Seen, log: str) -> str {
         "The service is installed but not running. Start it with: landfall service restart"
     } else if seen.daemon == .Waiting {
         "The service runs with pid ${job.pid} and waits for permission.\n${permission(true)}"
-    } else {
+    } else if seen.daemon == .Up {
         "The service runs with pid ${job.pid}."
+    } else {
+        "The service runs with pid ${job.pid} but does not answer. If that does not change, run: landfall service restart"
     }
     if !job.last_exit.is_empty() { out.push("\nLast exit: ${job.last_exit}") }
     out.push("\nLog: $log")

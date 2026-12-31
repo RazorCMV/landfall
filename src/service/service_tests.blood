@@ -15,12 +15,14 @@ test "refusal: only relative paths are a problem" {
 }
 
 test "plist: runs the binary, keeps the environment and escapes both" {
-    let text = plist("/a&b/landfall", "/h/landfall.log", [EnvVar { name: "PATH", value: "/x<y>:/bin" }])
+    let text = plist("/a&b/landfall", "/h&m", [EnvVar { name: "PATH", value: "/x<y>:/bin" }])
     assert text.starts_with("<?xml ")
     assert text.contains("        <string>/a&amp;b/landfall</string>\n        <string>service</string>\n        <string>run</string>\n")
     assert text.contains("        <key>PATH</key>\n        <string>/x&lt;y&gt;:/bin</string>\n    </dict>\n")
     assert text.contains("<key>SuccessfulExit</key>\n        <false/>")
     assert text.contains("<string>$LABEL</string>")
+    assert text.contains("<key>WorkingDirectory</key>\n    <string>/h&amp;m</string>\n")
+    assert text.contains("<key>StandardErrorPath</key>\n    <string>/h&amp;m/Library/Logs/landfall.log</string>\n")
 }
 
 test "read_job: reads the job's own lines only" {
@@ -36,6 +38,9 @@ test "status: names the state and the next step" {
     assert status(Seen { installed: true, job: .Some(Job { last_exit: "0" }) }, "/l") == "The service is installed but not running. Start it with: landfall service restart\nLast exit: 0\nLog: /l"
     assert status(Seen { installed: true, job: .Some(Job { pid: 7 }), daemon: .Up }, "/l") == "The service runs with pid 7.\nLog: /l"
     assert status(Seen { installed: true, job: .Some(Job { pid: 7 }), daemon: .Waiting }, "/l").contains("Accessibility")
+    for quiet in [Daemon.Down, .Silent] {
+        assert status(Seen { installed: true, job: .Some(Job { pid: 7 }), daemon: quiet }, "/l").contains("does not answer")
+    }
 }
 
 test "permission: the service has its own entry in the list" {

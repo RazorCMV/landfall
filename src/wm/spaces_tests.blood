@@ -405,3 +405,16 @@ test "a display without a rule of its own gets a workspace that no rule claims" 
     assert shown_on(st, 2) == 1 && shown_on(st, 1) == 11
     assert_sound(st)
 }
+
+test "a display that returns beside a new one keeps its workspace to itself" {
+    let st = two_screens()
+    let _ = open(mut st, 5)
+    let _ = run(mut st, .MoveToWorkspace(.Id(2)))
+    // The user goes on in the workspace of the unplugged display.
+    let _ = step(mut st, .MonitorsChanged([screen(1, 0.0, true)]), 0)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    assert at(st, 5).x < 1000.0
+    let _ = step(mut st, .MonitorsChanged([screen(3, 0.0, true), screen(2, 1000.0, false)]), 0)
+    assert_sound(st)
+    assert view(st, 5).monitor == 2 && at(st, 5).x > 1000.0
+}

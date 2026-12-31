@@ -5,7 +5,7 @@ namespace hm.wm
 priv fn resolve(st: State, t: hm.config.WsTarget) -> u32 {
     let here = active_space(st)
     match t {
-        .Id(n) => if n > MAX_SPACES { 0 } else { n }
+        .Id(n) => if n > hm.config.MAX_WORKSPACE { 0 } else { n }
         .Next => if here < st.numbered { here + 1 } else { 0 }
         .Prev => here - 1
         .Previous => st.mons[st.active_mon].prev
@@ -221,8 +221,10 @@ priv fn assign_spaces(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Effec
         for o in old {
             if shows[i] == 0 && display_index(now, display_key(o.info)).is_some() && belongs(st, o.ws, now[i]) { shows[i] = o.ws }
         }
-        if shows[i] != 0 { continue }
-        if old_index(old, now[i]) is .Some(o) && belongs(st, old[o].prev, now[i]) { shows[i] = old[o].prev }
+        if shows[i] == 0 && old_index(old, now[i]) is .Some(o) && belongs(st, old[o].prev, now[i]) { shows[i] = old[o].prev }
+    }
+    // Only now is it known which workspaces are left over. An orphan can have found its own display.
+    for i in 0..now.len() {
         if shows[i] == 0 { shows[i] = spare_space(st, now[i].id, shows, orphans) }
     }
     for i in 0..now.len() {

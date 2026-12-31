@@ -1,12 +1,33 @@
 /// Dispatcher names and arguments, shared by binds and IPC.
 namespace hm.config
 
-/// `.None` for an unknown dispatcher or a bad argument.
-pub fn parse_dispatch(name: str, args: str) -> Option<Dispatch> {
+/// The error names what is wrong: the dispatcher or its argument.
+pub fn parse_dispatch(name: str, args: str) -> Result<Dispatch, str> {
     try {
-        .Some(dispatcher(name, args)?)
+        .Ok(dispatcher(name, args)?)
     } catch {
-        Bad { why } => .None
+        Bad { why } => .Err(why.clone())
+    }
+}
+
+/// Hyprland takes window rules in front of a command, as in `[workspace 2 silent] kitty`. landfall
+/// cannot tell which window a command opens, so the command runs without them. In `[ -f x ]` and
+/// `[[ -f x ]]` the bracket belongs to the shell.
+priv fn command(text: str) -> str fails { Bad } {
+    let raw = text.trim()
+    let run: str = raw.clone()
+    if raw.starts_with("[") && !raw.starts_with("[ ") && !raw.starts_with("[[") {
+        if (try raw.find("]")).ok() is .Some(end) { run = raw[end + 1..].trim() }
+    }
+    if run.is_empty() { fail Bad { why: "exec needs a command" } }
+    run
+}
+
+/// An empty pattern matches anything.
+priv fn check_regex(pattern: str) fails { Bad } {
+    if pattern.is_empty() { return }
+    let _ok = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch {
+        regex.Refused { .. } => { fail Bad { why: "bad regex '$pattern'" } }
     }
 }
 
@@ -15,10 +36,7 @@ priv fn dispatcher(name: str, args: str) -> Dispatch fails { Bad } {
     let arg = std.text.ascii_lower_str(raw)
     let lower = std.text.ascii_lower_str(name.trim())
     match lower {
-        "exec" => {
-            if raw.is_empty() { fail Bad { why: "exec needs a command" } }
-            .Exec(raw.clone())
-        }
+        "exec" => .Exec(command(raw)?)
         "killactive" => .KillActive
         "movefocus" => .MoveFocus(direction(arg)?)
         "movewindow" => {
@@ -103,9 +121,7 @@ priv fn window_match(raw: str) -> WindowMatch fails { Bad } {
     let from = if prefixed { (raw.find(":") ?? 0) + 1 } else { 0 }
     let pattern = raw[from..].trim()
     if pattern.is_empty() { fail Bad { why: "focuswindow needs class:, title: or address:" } }
-    let _ok = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch {
-        regex.Refused { .. } => { fail Bad { why: "bad regex '$pattern'" } }
-    }
+    check_regex(pattern)?
     if title { .Title(pattern) } else { .Class(pattern) }
 }
 
@@ -130,7 +146,7 @@ priv fn target(s: str) -> WsTarget fails { Bad } {
         "-1" | "e-1" => .Prev
         "previous" => .Previous
         _ => {
-            let n = whole(s, 1000) ?? 0
+            let n = whole(s, MAX_WORKSPACE) ?? 0
             if n == 0 { fail Bad { why: "bad workspace '$s'" } }
             .Id(n)
         }

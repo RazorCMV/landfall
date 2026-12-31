@@ -79,7 +79,7 @@ priv fn wish_for(rules: Vec<Rule>, info: hm.WindowInfo) -> Wish {
                     let to = r.args[1].clone()
                     wish.special = if to == "special" { "special" } else if to.starts_with("special:") { to[8..].clone() } else { "" }
                     let n = std.num.parse_u64(to) ?? 0
-                    wish.ws = if n <= MAX_SPACES.to_u64() { n.to_u32() } else { 0 }
+                    wish.ws = if n <= hm.config.MAX_WORKSPACE.to_u64() { n.to_u32() } else { 0 }
                 }
                 wish.silent = r.args.len() > 2 && r.args[2] == "silent"
             }
@@ -166,27 +166,31 @@ priv fn pos_expr(text: str, whole: f64, own: f64) -> Option<f64> {
 }
 
 /// Floating rect of a new window: its own rect, changed by the `size`, `move` and
-/// `center` rules. Centered if it would open where no monitor shows it.
+/// `center` rules. Centered if it would open where no monitor shows it. `move onscreen`
+/// keeps all of it in view.
 priv fn opening_rect(wish: Wish, r: hm.Rect, mon: hm.Monitor, on_screen: bool, cursor: Option<(f64, f64)>) -> hm.Rect {
     let out = r
     if wish.size.len() > 2 {
         out.w = rule_side(wish.size[1], mon.frame.w, mon.usable.w, r.w)
         out.h = rule_side(wish.size[2], mon.frame.h, mon.usable.h, r.h)
     }
-    let moved: Option<(f64, f64)> = if wish.pos.len() == 4 && wish.pos[1] == "cursor" {
+    let onscreen = wish.pos.len() > 1 && wish.pos[1] == "onscreen"
+    let at: u64 = if onscreen { 2 } else { 1 }
+    let moved: Option<(f64, f64)> = if wish.pos.len() == at + 3 && wish.pos[at] == "cursor" {
         if cursor is .Some((cx, cy)) {
-            if pos_expr(wish.pos[2], out.w, out.w) is .Some(dx) && pos_expr(wish.pos[3], out.h, out.h) is .Some(dy) {
+            if pos_expr(wish.pos[at + 1], out.w, out.w) is .Some(dx) && pos_expr(wish.pos[at + 2], out.h, out.h) is .Some(dy) {
                 .Some((cx + dx, cy + dy))
             } else { .None }
         } else { .None }
-    } else if wish.pos.len() == 3 {
-        if pos_expr(wish.pos[1], mon.frame.w, out.w) is .Some(dx) && pos_expr(wish.pos[2], mon.frame.h, out.h) is .Some(dy) {
+    } else if wish.pos.len() == at + 2 {
+        if pos_expr(wish.pos[at], mon.frame.w, out.w) is .Some(dx) && pos_expr(wish.pos[at + 1], mon.frame.h, out.h) is .Some(dy) {
             .Some((mon.frame.x + dx, mon.frame.y + dy))
         } else { .None }
     } else { .None }
     if moved is .Some((x, y)) {
         out.x = x
         out.y = y
+        if onscreen { return fit(out, mon.usable) }
         // A spot outside the monitor would hide the window.
         return if out.intersects(mon.frame) { out } else { out.centered_in(mon.usable) }
     }

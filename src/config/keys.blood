@@ -109,3 +109,20 @@ priv fn modifiers(s: str) -> u32 fails { Bad } {
     }
     bits
 }
+
+/// The button of a mouse bind: 0 left, 1 right.
+priv fn mouse_button(key: str) -> Option<u32> {
+    match key {
+        "mouse:272" => .Some(0)
+        "mouse:273" => .Some(1)
+        _ => .None
+    }
+}
+
+/// The modifier combinations that start a gesture with this button. Bit N stands for the
+/// combination with the `hm.MOD_*` value N.
+pub fn mouse_combos(binds: Vec<MouseBind>, button: u32) -> u32 {
+    let bits: u32 = 0
+    for b in binds { if b.button == button { bits |= 1 << b.mods } }
+    bits
+}

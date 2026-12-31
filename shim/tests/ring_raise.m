@@ -1,5 +1,5 @@
 // Needs: a display session.
-// clang -O2 -Wall -Wextra -Werror -DHM_RING_TEST -Ishim shim/tests/ring_raise.m shim/hm_border.m -framework Cocoa -framework QuartzCore -o build/ring_raise
+// clang -O2 -Wall -Wextra -Werror -DHM_RING_TEST -Ishim shim/tests/ring_raise.m shim/hm_{border.m,stubs.c} -framework Cocoa -framework QuartzCore -o build/ring_raise
 // The ring stays on top of a window that is raised, and follows one that is dragged.
 // The window belongs to a child process that raises it on SIGUSR1 and moves it on SIGUSR2, as an app does.
 #include "hm_internal.h"

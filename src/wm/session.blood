@@ -38,9 +38,13 @@ priv struct SavedSpace {
     id: u32
     /// Name of a special workspace.
     name: str
-    /// Key of its display, and whether it was on show there.
+    /// Key of the display it belongs to, and whether it was on show there.
     display: u64
     shown: bool
+    /// The same for the display that holds it now. Another one while its own is unplugged.
+    /// Older files do not have these two.
+    here: u64 = 0
+    here_shown: bool = false
     order: Vec<u32>
     fs: u32
     fs_mode: u32
@@ -84,6 +88,8 @@ pub fn save(st: State) -> str {
             name: s.name.clone()
             display: if s.home != 0 { s.home } else { display_key(m.info) }
             shown: if s.home != 0 { s.home_shown } else { m.ws == s.id }
+            here: display_key(m.info)
+            here_shown: m.ws == s.id
             order: s.order.clone()
             fs: s.fs
             fs_mode: s.fs_mode
@@ -128,7 +134,7 @@ pub fn State.restore(mut st: State, text: str, now_ns: u64) -> bool {
     for s in saved.spaces {
         let id: u32 = 0
         if s.name.is_empty() {
-            if s.id == 0 || s.id > MAX_SPACES { continue }
+            if s.id == 0 || s.id > hm.config.MAX_WORKSPACE { continue }
             ensure_spaces(mut st, s.id)
             id = s.id
         } else {
@@ -138,10 +144,13 @@ pub fn State.restore(mut st: State, text: str, now_ns: u64) -> bool {
         ids.push(hm.layout.Renamed { old: s.id, new: id })
         let i = space_index(st, id)
         let bound = bound_among(st.cfg, id, mons)
-        if display_index(mons, s.display) is .Some(m) {
+        let own = display_index(mons, s.display)
+        if (if own.is_some() { own } else { display_index(mons, s.here) }) is .Some(m) {
             if bound.is_none() { st.spaces[i].monitor = mons[m].id }
-            if s.shown && !is_special(id) && st.spaces[i].monitor == mons[m].id { st.mons[m].ws = id }
-        } else if !is_special(id) {
+            let shown = if own.is_some() { s.shown } else { s.here_shown }
+            if shown && !is_special(id) && st.spaces[i].monitor == mons[m].id { st.mons[m].ws = id }
+        }
+        if own.is_none() && !is_special(id) {
             st.spaces[i].home = s.display
             st.spaces[i].home_shown = s.shown
         }

@@ -20,6 +20,7 @@ test "destroying a window gives its space and focus back" {
     let alone = at(st, 1)
     let _ = open(mut st, 2)
     let _ = open(mut st, 3)
+    let _ = step(mut st, .WindowFocused(3), 0)
     let _ = step(mut st, .WindowFocused(1), 0)
     let _ = step(mut st, .WindowFocused(3), 0)
     let out = step(mut st, .WindowDestroyed(3), 0)

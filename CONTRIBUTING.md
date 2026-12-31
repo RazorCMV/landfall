@@ -51,7 +51,7 @@ The core decides and the shell acts.
 
 Input latency and frame pacing are product requirements.
 
-- Nothing on the main thread may wait on another app. Accessibility calls to other apps run on queues that the shim owns, with short timeouts.
+- Nothing on the event loop may wait on another app, on AppKit or on the window server. Accessibility calls to other apps run on queues that the shim owns, with short timeouts.
 - Animation ticks, frame writes and mouse drags do not allocate in steady state. Reuse buffers.
 - Never send an Accessibility write that would not change anything.
 

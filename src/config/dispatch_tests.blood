@@ -2,7 +2,7 @@ namespace hm.config
 
 priv fn run(name: str, args: str) -> Dispatch {
     let d = parse_dispatch(name, args)
-    assert d.is_some()
+    assert d.is_ok()
     d.unwrap_or(.Exit)
 }
 
@@ -84,25 +84,25 @@ test "cyclenext, layoutmsg and setlayout" {
 }
 
 test "unknown names and bad arguments give none" {
-    assert parse_dispatch("swapactiveworkspaces", "1 2").is_none()
-    assert parse_dispatch("exec", "").is_none()
-    assert parse_dispatch("movefocus", "").is_none()
-    assert parse_dispatch("movewindow", "mon:DP-1").is_none()
-    assert parse_dispatch("workspace", "0").is_none()
-    assert parse_dispatch("workspace", "+2").is_none()
-    assert parse_dispatch("movetoworkspace", "special:").is_none()
-    assert parse_dispatch("movetoworkspace", "specialist").is_none()
-    assert parse_dispatch("focuswindow", "").is_none()
-    assert parse_dispatch("focuswindow", "class:").is_none()
-    assert parse_dispatch("focuswindow", "title:(").is_none()
-    assert parse_dispatch("focuswindow", "address:12").is_none()
-    assert parse_dispatch("focuswindow", "address:0xzz").is_none()
-    assert parse_dispatch("focuswindow", "address:0x123456789").is_none()
-    assert parse_dispatch("fullscreen", "2").is_none()
-    assert parse_dispatch("resizeactive", "40").is_none()
-    assert parse_dispatch("resizeactive", "exact 40 40").is_none()
-    assert parse_dispatch("layoutmsg", "").is_none()
-    assert parse_dispatch("setlayout", "spiral").is_none()
+    assert parse_dispatch("swapactiveworkspaces", "1 2").is_err()
+    assert parse_dispatch("exec", "").is_err()
+    assert parse_dispatch("movefocus", "").is_err()
+    assert parse_dispatch("movewindow", "mon:DP-1").is_err()
+    assert parse_dispatch("workspace", "0").is_err()
+    assert parse_dispatch("workspace", "+2").is_err()
+    assert parse_dispatch("movetoworkspace", "special:").is_err()
+    assert parse_dispatch("movetoworkspace", "specialist").is_err()
+    assert parse_dispatch("focuswindow", "").is_err()
+    assert parse_dispatch("focuswindow", "class:").is_err()
+    assert parse_dispatch("focuswindow", "title:(").is_err()
+    assert parse_dispatch("focuswindow", "address:12").is_err()
+    assert parse_dispatch("focuswindow", "address:0xzz").is_err()
+    assert parse_dispatch("focuswindow", "address:0x123456789").is_err()
+    assert parse_dispatch("fullscreen", "2").is_err()
+    assert parse_dispatch("resizeactive", "40").is_err()
+    assert parse_dispatch("resizeactive", "exact 40 40").is_err()
+    assert parse_dispatch("layoutmsg", "").is_err()
+    assert parse_dispatch("setlayout", "spiral").is_err()
 }
 
 priv fn special(name: str, args: str) -> str {
@@ -145,4 +145,32 @@ test "special workspace scale" {
     let p = parse("dwindle:special_scale_factor = 0.9\nmaster:special_scale_factor = 2")
     assert p.config.dwindle.special_scale_factor == 0.9
     assert p.config.master.special_scale_factor == 0.8 && p.errors.len() == 1
+}
+
+priv fn refusal(name: str, args: str) -> str { parse_dispatch(name, args).err() ?? "" }
+
+test "a refused dispatcher says what is wrong with it" {
+    assert refusal("dance", "") == "unknown dispatcher 'dance'"
+    assert refusal("movefocus", "up left") == "expected l, r, u or d, got 'up left'"
+    assert refusal("workspace", "101") == "bad workspace '101'"
+    assert run("workspace", "100") is .Workspace(.Id(100))
+}
+
+test "exec drops window rules in front of the command, but not the test of the shell" {
+    for pair in [
+        ("[workspace 2 silent] kitty", "kitty")
+        ("[float;size 400 300] open -a Terminal", "open -a Terminal")
+        ("[ -f /x ] && say hi", "[ -f /x ] && say hi")
+        ("[[ -f /x ]] && say hi", "[[ -f /x ]] && say hi")
+        ("[broken", "[broken")
+    ] {
+        match pair {
+            (written, runs) => {
+                if run("exec", written) is .Exec(c) { assert c == runs } else { assert false }
+            }
+        }
+    }
+    assert refusal("exec", "[float]") == "exec needs a command"
+    let p = parse("exec-once = [workspace 1 silent] kitty")
+    assert p.errors.len() == 0 && p.config.exec_once == ["kitty"]
 }

@@ -101,9 +101,9 @@ priv fn keyword(mut p: Parser, key: str, value: str) -> bool fails { Bad } {
     }
     match key {
         "exec" | "exec-once" => {
-            if value.is_empty() { fail Bad { why: "exec needs a command" } }
-            p.config.exec_once.push(value.clone())
+            p.config.exec_once.push(command(value)?)
         }
+        "unbind" => { if !p.submap { unbind(mut p.config, value)? } }
         "submap" => { p.submap = value != "reset" }
         "bezier" => bezier(mut p.config, value)?
         "animation" => animation(mut p.config, value)?

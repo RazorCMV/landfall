@@ -94,8 +94,10 @@ static void warp_and_move(CGPoint point) {
     CFRelease(old);
     pump(.04);
     unsigned after_late = moves;
-    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     hm_warp_cursor(point.x, point.y);
+    // The warp itself runs on a queue of its own.
+    pump(.02);
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     CGEventRef e = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, next, kCGMouseButtonLeft);
     CGEventSetFlags(e, 0);
     CGEventPost(kCGHIDEventTap, e);
@@ -155,7 +157,7 @@ int main(void) {
         CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, tap, 0);
         CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         warp_and_move(point);
-        hm_mouse_mod(15);
+        hm_mouse_binds(1u << 15, 1u << 15);
         for (int i = 0; i < 8; i++) mouse(kCGEventMouseMoved, point, kCGMouseButtonLeft);
         mouse(kCGEventLeftMouseDown, point, kCGMouseButtonLeft);
         mouse(kCGEventLeftMouseDragged, point, kCGMouseButtonLeft);

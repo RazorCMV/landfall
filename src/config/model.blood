@@ -2,6 +2,9 @@
 /// `hm.config.parse` (config owner) fills it. Everyone else only reads it.
 namespace hm.config
 
+/// Highest number a workspace can have.
+pub const MAX_WORKSPACE: u32 = 100
+
 /// Where a workspace dispatcher points.
 @derive(Copy, Eq, Show)
 pub enum WsTarget {

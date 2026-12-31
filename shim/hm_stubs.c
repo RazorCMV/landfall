@@ -10,6 +10,11 @@ WEAK int32_t hm_init(void) { return 0; }
 WEAK int32_t hm_next_event(hm_event *out, int32_t timeout_ms) { (void)out; (void)timeout_ms; return 0; }
 WEAK uint64_t hm_now_ns(void) { return 0; }
 WEAK void hm_shutdown(void) {}
+WEAK void hm_main_run(void) {}
+WEAK void hm_main_stop(void) {}
+WEAK void hm_main_pump(double seconds) { (void)seconds; }
+WEAK void hm_to_main(dispatch_function_t work, void *ctx) { work(ctx); }
+WEAK void hm_on_main(dispatch_function_t work, void *ctx) { work(ctx); }
 WEAK void hm_post(const hm_event *ev) { (void)ev; }
 WEAK void hm_post_coalesced(const hm_event *ev) { (void)ev; }
 WEAK double hm_window_radius(uint32_t wid) { (void)wid; return -1; }
@@ -38,7 +43,7 @@ WEAK uint64_t hm_window_title(uint32_t wid, uint8_t *buf, size_t cap) { (void)wi
 WEAK uint64_t hm_window_app_id(uint32_t wid, uint8_t *buf, size_t cap) { (void)wid; (void)buf; (void)cap; return 0; }
 WEAK uint64_t hm_window_app_name(uint32_t wid, uint8_t *buf, size_t cap) { (void)wid; (void)buf; (void)cap; return 0; }
 WEAK void hm_set_frames(const hm_frame *frames, size_t n) { (void)frames; (void)n; }
-WEAK void hm_focus_window(uint32_t wid) { (void)wid; }
+WEAK void hm_focus_window(uint32_t wid, int32_t raise) { (void)wid; (void)raise; }
 WEAK void hm_raise_window(uint32_t wid) { (void)wid; }
 WEAK void hm_close_window(uint32_t wid) { (void)wid; }
 WEAK void hm_minimize_window(uint32_t wid, int32_t on) { (void)wid; (void)on; }
@@ -46,7 +51,7 @@ WEAK uint64_t hm_monitors(hm_monitor *out, size_t cap) { (void)out; (void)cap; r
 WEAK void hm_frame_clock(int32_t on) { (void)on; }
 WEAK int32_t hm_hotkey_register(uint32_t id, uint32_t mods, uint32_t keycode) { (void)id; (void)mods; (void)keycode; return 0; }
 WEAK void hm_hotkey_clear(void) {}
-WEAK void hm_mouse_mod(uint32_t mods) { (void)mods; }
+WEAK void hm_mouse_binds(uint32_t left, uint32_t right) { (void)left; (void)right; }
 WEAK void hm_mouse_follow(int32_t on) { (void)on; }
 WEAK void hm_warp_cursor(double x, double y) { (void)x; (void)y; }
 WEAK uint32_t hm_window_at(double x, double y) { (void)x; (void)y; return 0; }

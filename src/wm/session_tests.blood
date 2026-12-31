@@ -202,3 +202,32 @@ test "titles are not in the saved text" {
     let _ = step(mut st, .WindowCreated(info), 0)
     assert !save(st).contains("private")
 }
+
+test "the workspace on show returns while its own display is still unplugged" {
+    let st = two_screens()
+    let _ = open(mut st, 5)
+    let _ = run(mut st, .MoveToWorkspace(.Id(2)))
+    let _ = step(mut st, .MonitorsChanged([screen(1, 0.0, true)]), 0)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    let next = reborn(st, hm.config.Config {}, [screen(1, 0.0, true)])
+    let _ = back(mut next, 5)
+    assert at(next, 5) == at(st, 5) && at(next, 5).w > 0.0
+    // It still knows where it belongs.
+    let _ = step(mut next, .MonitorsChanged([screen(1, 0.0, true), screen(2, 1000.0, false)]), 0)
+    assert view(next, 5).monitor == 2 && at(next, 5).x > 1000.0
+    assert_sound(next)
+}
+
+test "a file without the current display still loads" {
+    let st = two_screens()
+    let _ = open(mut st, 5)
+    let _ = run(mut st, .MoveToWorkspace(.Id(4)))
+    let text = save(st)
+    for flag in ["true", "false"] { text = text.replace(",\"here_shown\":$flag", "") }
+    for key in ["1", "2"] { text = text.replace(",\"here\":$key", "") }
+    assert !text.contains("here")
+    let next = two_screens()
+    assert next.restore(text, 0)
+    let _ = back(mut next, 5)
+    assert at(next, 5) == at(st, 5) && at(next, 5).w > 0.0
+}

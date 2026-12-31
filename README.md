@@ -127,7 +127,10 @@ exec-once = open -a TextEdit
 - `live_resize = false` is the default. A window takes its new size at once and only its position is animated. `true` resizes on every frame, as Hyprland looks.
 - The `dwindle`, `master` and `decoration` sections are read too. `rounding = auto` follows each window’s corners when macOS reports them. Set a radius in points to override it, or use `0` for square borders.
 - Settings that landfall does not support are ignored without an error. This includes `monitor`, `env`, `source` and `resize_on_border`.
+- A key can have several binds. They all run, in the order of the file. `unbind = MODS, key` takes back the ones above it.
+- `bindm` needs at least one modifier.
 - Binds for media keys, the scroll wheel and switches are skipped. So are binds inside a `submap`.
+- Rules in front of a command, as in `exec, [workspace 2 silent] kitty`, are ignored. The command runs.
 - Lines that cannot be parsed are reported with their line number and skipped.
 
 Apply changes with `landfall reload`.
@@ -172,6 +175,7 @@ System Settings and Calculator float by default.
 - Dragging a tiled window by its title bar onto another tile swaps the two on release.
 - Dragging the edge of a tiled window resizes the split on release.
 - A tiled window that resizes itself, for example with the zoom button, is put back on its tile. If the app insists on its size, landfall leaves it.
+- A floating window stays above the tiles when the focus moves by key or by mouse movement. A click on a tile brings that tile to the front.
 - A special workspace is a scratchpad that opens on top of the current workspace.
 - On an empty workspace no window has the keyboard.
 
@@ -259,8 +263,7 @@ Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapp
 
 - A Chromium browser sometimes takes only about 30 position updates per second during a workspace switch. The delay is inside the browser, which waits for the window server after each move. Other apps in the same switch keep 60.
 - An app with a minimum size larger than its tile overlaps its neighbour. Brave refuses less than 500 by 375 points, which shows with four windows on a small screen.
-- In the scrolling layout with several real apps, a slide stopped for about half a second in 3 of 100 scrolls. The cause is not known yet.
-- Beside an app that needs 80 ms for every resize, a swap or a workspace switch on a 75 Hz display sometimes drops to 65 to 67 positions per second, with one gap of up to 57 ms. It shows when the Mac is busy with other work, and the live suite then reports a failure. The cause is not known yet.
+- Beside an app that needs 80 ms for every resize, single swaps on a 75 Hz display drop to 66 to 69 positions per second.
 - Tested with one 60 Hz display, and with two: a 75 Hz main display above the built-in 60 Hz one. Displays side by side, more than two displays and 120 Hz are not tested. Smoothness was measured on the main display only.
 
 ## Security

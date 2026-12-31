@@ -91,3 +91,14 @@ test "batch splitting" {
     expect_batch("dispatch exec a ; b", ["dispatch exec a ; b"])
     expect_batch("", [""])
 }
+
+test "stats takes the json flag on either side, and reset" {
+    for line in ["stats -j", "-j stats", "stats --json", "j/stats"] {
+        let got = parse(line)
+        assert got.request == Request.Stats { reset: false } && got.json
+    }
+    assert parse("stats").request == Request.Stats { reset: false } && !parse("stats").json
+    assert parse("stats reset").request == Request.Stats { reset: true }
+    assert parse("-j stats reset").json
+    assert parse("stats now").request == Request.Unknown("stats now")
+}

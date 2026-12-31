@@ -13,7 +13,7 @@ test "hotkeys run their bind, and repeat only when asked to" {
     let cfg = hm.config.Config {
         binds: [
             hm.config.Bind { dispatch: .Exec("a") }
-            hm.config.Bind { dispatch: .Exec("b"), repeat: true }
+            hm.config.Bind { keycode: 1, dispatch: .Exec("b"), repeat: true }
         ]
     }
     let st = State.new(cfg, [screen(1, 0.0, true)])

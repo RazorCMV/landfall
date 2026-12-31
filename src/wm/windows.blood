@@ -25,7 +25,7 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
     if special != 0 {
         ws = special
         claim(mut st, ws)
-    } else if wish.ws != 0 && wish.ws <= MAX_SPACES {
+    } else if wish.ws != 0 && wish.ws <= hm.config.MAX_WORKSPACE {
         ws = wish.ws
         claim(mut st, ws)
     } else {

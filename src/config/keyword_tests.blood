@@ -86,6 +86,9 @@ test "bad names and values leave the config alone" {
     expect_error("bind", "SUPER,T,dance", "bind: unknown dispatcher 'dance'.")
     expect_error("bind", "SUPER,XF86AudioPlay,killactive", "bind: landfall does not support this key.")
     expect_error("bindm", "SUPER,mouse:274,movewindow", "bindm: landfall does not support this key.")
+    expect_error("unbind", "SUPER,Q", "unbind: there is no such bind.")
+    expect_error("unbind", "SUPER", "unbind: unbind needs modifiers and a key, or all.")
+    expect_error("windowrule", "float, class:(", "windowrule: bad regex '('.")
     expect_error("windowrule", "float, xwayland:1", "windowrule: landfall cannot check this window match.")
     expect_error("bezier", "b,1", "bezier: bezier needs a name and four numbers.")
 }
@@ -105,6 +108,8 @@ test "bind, mouse bind, animation, bezier and window rule keywords" {
     let g = changed(f, "windowrule", "float, class:^(com.apple.finder)$")
     assert g.rules.len() == 1 && g.rules[0].action == "float"
     assert g.binds.len() == 2
+    let h = changed(changed(g, "unbind", "super, t"), "unbind", "ALT, mouse:273")
+    assert h.binds.len() == 1 && h.binds[0].key == "l" && h.mouse_binds.len() == 0
 }
 
 test "dispatch text round trips every variant" {
@@ -148,7 +153,7 @@ test "dispatch text round trips every variant" {
                 let text = dispatch_text(d)
                 assert text == DispatchText { name: name.clone(), args: args.clone() }
                 let back = parse_dispatch(text.name, text.args)
-                assert back.is_some()
+                assert back.is_ok()
                 assert dispatch_text(back.unwrap_or(.Exit)) == text
             }
         }

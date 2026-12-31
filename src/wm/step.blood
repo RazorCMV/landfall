@@ -26,9 +26,16 @@ pub fn step(mut st: State, ev: hm.Event, now_ns: u64) -> Vec<hm.Effect> {
         }
         .Hotkey { id, repeat } => {
             if id.to_u64() >= st.cfg.binds.len() { return out }
-            if repeat && !st.cfg.binds[id.to_u64()].repeat { return out }
-            let d = st.cfg.binds[id.to_u64()].dispatch.clone()
-            dispatch(mut st, d, mut out)
+            let mods = st.cfg.binds[id.to_u64()].mods
+            let code = st.cfg.binds[id.to_u64()].keycode
+            // The platform knows one bind per key. As in Hyprland, all binds of that key run.
+            for i in 0..st.cfg.binds.len() {
+                let b = st.cfg.binds[i].clone()
+                if b.mods != mods || b.keycode != code || (repeat && !b.repeat) { continue }
+                dispatch(mut st, b.dispatch, mut out)
+                // Nothing may move windows after an exit has put them back.
+                if b.dispatch is .Exit { break }
+            }
         }
         .MonitorsChanged(mons) => monitors_changed(mut st, mons, mut out)
         .Dispatch(d) => dispatch(mut st, d, mut out)

@@ -7,6 +7,7 @@
 #include <math.h>
 #include <objc/message.h>
 #include <os/lock.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,11 +17,25 @@
 extern void *objc_autoreleasePoolPush(void);
 extern void objc_autoreleasePoolPop(void *);
 
+// The event loop has a thread of its own. The main thread belongs to AppKit and the window
+// server, which can hold it for hundreds of milliseconds. A key press must not wait for that.
+void hm_to_main(dispatch_function_t work, void *ctx) {
+    if (pthread_main_np()) work(ctx);
+    else dispatch_async_f(dispatch_get_main_queue(), ctx, work);
+}
+
+void hm_on_main(dispatch_function_t work, void *ctx) {
+    if (pthread_main_np()) work(ctx);
+    else dispatch_sync_f(dispatch_get_main_queue(), ctx, work);
+}
+
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static hm_event initial[256], *events = initial;
 static size_t head, count, capacity = sizeof initial / sizeof *initial;
-static CFRunLoopSourceRef wake;
+static dispatch_semaphore_t arrived;
 static bool waiting, ticking;
+// Guards the display link. Never held while one is made, which can take several refresh periods.
+static os_unfair_lock clock_lock = OS_UNFAIR_LOCK_INIT;
 static CVDisplayLinkRef display;
 static const int numbers[] = {SIGINT, SIGTERM, SIGHUP};
 enum { SIGNAL_COUNT = sizeof numbers / sizeof *numbers };
@@ -59,8 +74,7 @@ static void enqueue(const hm_event *event, bool coalesce) {
     *at(count++) = *event;
     if (waiting) {
         waiting = false;
-        CFRunLoopSourceSignal(wake);
-        CFRunLoopWakeUp(CFRunLoopGetMain());
+        dispatch_semaphore_signal(arrived);
     }
 }
 
@@ -100,54 +114,69 @@ void hm_drain_appkit(void) {
 
 #define DRAIN_NS (20 * NSEC_PER_MSEC)
 
-// A signalled source survives a post between the empty check and entering the loop.
-static void perform(void *unused) { (void)unused; }
-
 int32_t hm_next_event(hm_event *out, int32_t timeout_ms) {
-    // Border updates and AX notifications share the main run loop. A sustained
-    // backlog must still let them run between input events.
-    static uint64_t service_at, drain_at;
-    static bool drain_due;
-    uint64_t deadline = timeout_ms < 0 ? UINT64_MAX : hm_now_ns() + timeout_ms * 1000000ull;
-    bool ran = false;
+    if (!arrived) {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        arrived = dispatch_semaphore_create(0);
+    }
+    dispatch_time_t deadline = timeout_ms < 0 ? DISPATCH_TIME_FOREVER
+        : dispatch_time(DISPATCH_TIME_NOW, timeout_ms * (int64_t)NSEC_PER_MSEC);
     for (;;) {
         os_unfair_lock_lock(&lock);
-        waiting = false;
-        uint64_t now = hm_now_ns();
-        if (count && (ran || now < service_at)) {
+        if (count) {
             *out = events[head];
             head = (head + 1) % capacity;
             count--;
             os_unfair_lock_unlock(&lock);
             return 1;
         }
-        if (ran && now >= deadline) {
-            os_unfair_lock_unlock(&lock);
-            return 0;
-        }
-        if (!wake) {
-            CFRunLoopSourceContext ctx = {.perform = perform};
-            wake = CFRunLoopSourceCreate(NULL, 0, &ctx);
-            CFRunLoopAddSource(CFRunLoopGetMain(), wake, kCFRunLoopDefaultMode);
-        }
-        waiting = !count;
-        double wait = waiting && now < deadline ? (deadline - now) * 1e-9 : 0;
+        waiting = true;
         os_unfair_lock_unlock(&lock);
-        // The drain is too dear for every event. One that was skipped follows a little later.
-        if (drain_due) wait = fmin(wait, now < drain_at ? (drain_at - now) * 1e-9 : 0);
-        void *pool = objc_autoreleasePoolPush();
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait, true);
-        uint64_t woke = hm_now_ns();
-        drain_due = woke < drain_at;
-        if (!drain_due) {
-            hm_drain_appkit();
-            drain_at = woke + DRAIN_NS;
-        }
-        objc_autoreleasePoolPop(pool);
-        service_at = hm_now_ns() + 2 * NSEC_PER_MSEC;
-        ran = true;
+        if (!dispatch_semaphore_wait(arrived, deadline)) continue;
+        os_unfair_lock_lock(&lock);
+        bool late = !waiting;
+        waiting = false;
+        os_unfair_lock_unlock(&lock);
+        if (!late) return 0;
+        // An event came at the last moment. Its signal must not wake a later wait.
+        dispatch_semaphore_wait(arrived, DISPATCH_TIME_FOREVER);
     }
 }
+
+static bool started, finished;
+
+static void pump(double wait, bool drain) {
+    static uint64_t drain_at;
+    static bool drain_due;
+    uint64_t now = hm_now_ns();
+    // The drain is too dear for every source. One that was skipped follows a little later.
+    if (drain && drain_due) wait = fmin(wait, now < drain_at ? (drain_at - now) * 1e-9 : 0);
+    void *pool = objc_autoreleasePoolPush();
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait, true);
+    uint64_t woke = hm_now_ns();
+    drain_due = woke < drain_at;
+    if (drain && !drain_due) {
+        hm_drain_appkit();
+        drain_at = woke + DRAIN_NS;
+    }
+    objc_autoreleasePoolPop(pool);
+}
+
+void hm_main_pump(double seconds) { pump(seconds, true); }
+
+void hm_main_run(void) {
+    // AppKit stays asleep until hm_init: a landfall that only says it already runs needs none.
+    while (!finished) pump(3600, started);
+    finished = false;
+}
+
+static void finish(void *unused) {
+    (void)unused;
+    finished = true;
+    CFRunLoopStop(CFRunLoopGetMain());
+}
+
+void hm_main_stop(void) { hm_to_main(finish, NULL); }
 
 static CVReturn tick(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output,
                      CVOptionFlags in, CVOptionFlags *out, void *ctx) {
@@ -161,22 +190,24 @@ static CVReturn tick(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTime
 // CVDisplayLink provides a refresh callback without an NSView or a visible window.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-// Creating the display link can take several refresh periods. Prepare it
-// before accepting input, but keep it stopped until the first animation.
-static bool prepare_clock(void) {
-    if (display) return true;
-    if (CVDisplayLinkCreateWithActiveCGDisplays(&display) != kCVReturnSuccess) return false;
-    if (CVDisplayLinkSetOutputCallback(display, tick, NULL) == kCVReturnSuccess) return true;
-    CVDisplayLinkRelease(display);
-    display = NULL;
-    return false;
+static CVDisplayLinkRef make_clock(void) {
+    CVDisplayLinkRef link = NULL;
+    if (CVDisplayLinkCreateWithActiveCGDisplays(&link) != kCVReturnSuccess) return NULL;
+    if (CVDisplayLinkSetOutputCallback(link, tick, NULL) == kCVReturnSuccess) return link;
+    CVDisplayLinkRelease(link);
+    return NULL;
 }
 
-void hm_frame_clock(int32_t on) {
-    if (!!on == ticking) return;
-    if (on && !prepare_clock()) return;
+static void discard_clock(CVDisplayLinkRef link) {
+    if (!link) return;
+    CVDisplayLinkStop(link);
+    CVDisplayLinkRelease(link);
+}
+
+// Caller holds clock_lock.
+static void set_ticking(bool on) {
     os_unfair_lock_lock(&lock);
-    ticking = !!on;
+    ticking = on;
     if (!on) {
         size_t keep = 0;
         for (size_t i = 0; i < count; ++i)
@@ -184,21 +215,35 @@ void hm_frame_clock(int32_t on) {
         count = keep;
     }
     os_unfair_lock_unlock(&lock);
-    hm_border_animating(on != 0);
-    if (!on) {
-        if (display) CVDisplayLinkStop(display);
+}
+
+static void animating(void *on) { hm_border_animating(on != NULL); }
+
+void hm_frame_clock(int32_t on) {
+    os_unfair_lock_lock(&clock_lock);
+    if (!!on == ticking || (on && !display)) {
+        os_unfair_lock_unlock(&clock_lock);
+        return;
     }
-    else if (CVDisplayLinkStart(display) != kCVReturnSuccess) hm_frame_clock(0);
+    set_ticking(on);
+    if (!on) CVDisplayLinkStop(display);
+    else if (CVDisplayLinkStart(display) != kCVReturnSuccess) set_ticking(on = false);
+    os_unfair_lock_unlock(&clock_lock);
+    hm_to_main(animating, on ? &ticking : NULL);
 }
 
 // The link is tied to the displays it was made for. It can go silent when one is unplugged,
 // and an animation would then stop half way.
 void hm_clock_displays_changed(void) {
-    if (!display) return;
-    CVDisplayLinkStop(display);
-    CVDisplayLinkRelease(display);
-    display = NULL;
-    if (!prepare_clock() || (ticking && CVDisplayLinkStart(display) != kCVReturnSuccess)) hm_frame_clock(0);
+    CVDisplayLinkRef next = make_clock();
+    os_unfair_lock_lock(&clock_lock);
+    CVDisplayLinkRef old = display;
+    display = next;
+    bool stopped = ticking && (!next || CVDisplayLinkStart(next) != kCVReturnSuccess);
+    if (stopped) set_ticking(false);
+    os_unfair_lock_unlock(&clock_lock);
+    discard_clock(old);
+    if (stopped) hm_border_animating(false);
 }
 
 static void quit(void *unused) {
@@ -230,8 +275,7 @@ uint64_t hm_exe_path(uint8_t *buf, size_t cap) {
 
 uint32_t hm_uid(void) { return getuid(); }
 
-int32_t hm_init(void) {
-    if (!hm_trusted(0)) return -1;
+static void start_modules(void *result) {
     for (int i = 0; i < SIGNAL_COUNT; i++) {
         struct sigaction ignore = {.sa_handler = SIG_IGN};
         sigaction(numbers[i], &ignore, &previous[i]);
@@ -243,15 +287,28 @@ int32_t hm_init(void) {
     void *pool = objc_autoreleasePoolPush();
     int failed = hm_window_start() || hm_input_start() || hm_border_start();
     objc_autoreleasePoolPop(pool);
-    if (!failed) prepare_clock();
+    // Made before the first animation, but not running yet.
+    if (!failed) hm_clock_displays_changed();
+    started = true;
+    *(int *)result = failed;
+}
+
+int32_t hm_init(void) {
+    if (!hm_trusted(0)) return -1;
+    int failed;
+    hm_on_main(start_modules, &failed);
     if (failed) hm_shutdown();
     return failed ? -2 : 0;
 }
 
-void hm_shutdown(void) {
+static void stop_modules(void *unused) {
+    (void)unused;
     hm_frame_clock(0);
-    if (display) CVDisplayLinkRelease(display);
+    os_unfair_lock_lock(&clock_lock);
+    CVDisplayLinkRef old = display;
     display = NULL;
+    os_unfair_lock_unlock(&clock_lock);
+    discard_clock(old);
     hm_ipc_stop();
     hm_input_stop();
     hm_window_stop();
@@ -263,11 +320,7 @@ void hm_shutdown(void) {
         signals[i] = NULL;
         sigaction(numbers[i], &previous[i], NULL);
     }
-    if (wake) {
-        CFRunLoopSourceInvalidate(wake);
-        CFRelease(wake);
-        wake = NULL;
-    }
+    started = false;
     os_unfair_lock_lock(&lock);
     if (events != initial) free(events);
     events = initial;
@@ -275,4 +328,6 @@ void hm_shutdown(void) {
     head = count = 0;
     os_unfair_lock_unlock(&lock);
 }
+
+void hm_shutdown(void) { hm_on_main(stop_modules, NULL); }
 #pragma clang diagnostic pop

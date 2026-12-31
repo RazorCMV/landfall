@@ -1,8 +1,11 @@
 // hm.h: landfall platform shim. The only boundary between Blood and macOS.
 //
 // Rules for every function here:
-// - Called only from the Blood main thread. None of them may block on another app
-//   (AX calls to other apps run on shim-owned queues, never on the caller).
+// - Called only from the thread of the event loop, except hm_main_run. That thread is not the main
+//   one. AppKit and the window server can hold the main thread for hundreds of milliseconds.
+// - None of them may block on another app (AX calls to other apps run on shim-owned queues,
+//   never on the caller) or on the main thread. Only hm_init, hm_ipc_listen and hm_shutdown
+//   wait for the main thread.
 // - Strings cross as (ptr, len) UTF-8, never NUL-terminated.
 // - Coordinates are global display points, origin at the top-left of the main display
 //   (the CoreGraphics / Accessibility space), y grows downward.
@@ -27,7 +30,7 @@ enum {
     HM_EV_HOTKEY = 11,            // a = hotkey id, b = 1 if key repeat
     HM_EV_MONITORS_CHANGED = 12,  // re-read with hm_monitors
     HM_EV_MOUSE_MOVED = 13,       // x, y. Only while hm_mouse_follow(1). Throttled to display refresh.
-    HM_EV_MOUSE_DOWN = 14,        // x, y, a = button (0 left, 1 right), b = mods, wid = window under cursor. Only while the mouse modifier is held.
+    HM_EV_MOUSE_DOWN = 14,        // x, y, a = button (0 left, 1 right), b = mods, wid = window under cursor. Only for a combination of hm_mouse_binds.
     HM_EV_MOUSE_DRAG = 15,        // x, y, a = button, b = mods. Coalesced: at most one pending.
     HM_EV_MOUSE_UP = 16,          // x, y, a = button. b = 1 when it ends a swallowed mouse-bind gesture. b = 0 for an ordinary left release: passed through, reported so a native window drag can be finished.
     HM_EV_FRAME = 17,             // t_ns. One per display refresh while hm_frame_clock(1). Coalesced.
@@ -89,13 +92,16 @@ typedef struct {
 } hm_frame;
 
 // ---- lifecycle (hm_core.c) ----
+// Main thread. Serves AppKit, the window server and the socket until hm_main_stop.
+void hm_main_run(void);
+void hm_main_stop(void);
 // 1 when macOS lets this process use Accessibility. ask != 0: when it does not, macOS shows its
 // dialog and lists the app that is responsible for this process. Works before hm_init.
 int32_t hm_trusted(int32_t ask);
 // 0 ok. -1 the process is not trusted for Accessibility. Starts observers and queues
 // HM_EV_WINDOW_CREATED for every existing window.
 int32_t hm_init(void);
-// Runs the main run loop until an event is available or timeout_ms passes (<0 waits forever).
+// Sleeps until an event is available or timeout_ms passes (<0 waits forever).
 // Returns 1 and fills *out, or 0 on timeout.
 int32_t hm_next_event(hm_event *out, int32_t timeout_ms);
 uint64_t hm_now_ns(void); // monotonic
@@ -111,9 +117,10 @@ uint64_t hm_window_app_name(uint32_t wid, uint8_t *buf, size_t cap); // e.g. Ter
 // Async. Latest frame wins per window: a newer call replaces one that has not been sent yet.
 // Must stay smooth when called for many windows at display refresh rate.
 void hm_set_frames(const hm_frame *frames, size_t n);
-// raise + activate app + make key. wid 0: take the keyboard away from every managed window
-// (the active workspace is empty), without raising or showing any of them.
-void hm_focus_window(uint32_t wid);
+// Activate app + make key, and raise unless it has to stay below another window.
+// wid 0: take the keyboard away from every managed window (the active workspace is empty),
+// without raising or showing any of them.
+void hm_focus_window(uint32_t wid, int32_t raise);
 void hm_raise_window(uint32_t wid); // bring to front only: no activation, OS focus stays where it is
 void hm_close_window(uint32_t wid);
 void hm_minimize_window(uint32_t wid, int32_t on);
@@ -126,7 +133,10 @@ void hm_frame_clock(int32_t on);
 // keycode is a macOS virtual keycode (kVK_*). A registered combination is swallowed.
 int32_t hm_hotkey_register(uint32_t id, uint32_t mods, uint32_t keycode); // 0 ok
 void hm_hotkey_clear(void);
-void hm_mouse_mod(uint32_t mods);  // 0 disables. While held, mouse down/drag/up are swallowed and reported.
+// The modifier combinations that start a gesture with each button: bit N stands for the
+// combination with the HM_MOD_* value N. A press with one of them is swallowed and reported,
+// with its drags and its release. Every other press reaches the app.
+void hm_mouse_binds(uint32_t left, uint32_t right);
 void hm_mouse_follow(int32_t on);
 void hm_warp_cursor(double x, double y);
 uint32_t hm_window_at(double x, double y); // topmost managed window under a point, 0 if none
@@ -146,8 +156,11 @@ void hm_border_set(double x, double y, double w, double h, double width, double 
 void hm_exec(const uint8_t *cmd, size_t len); // /bin/sh -c, detached, never blocks
 int32_t hm_ipc_listen(const uint8_t *path, size_t len); // unix stream socket. 0 ok
 uint64_t hm_ipc_read(uint32_t client, uint8_t *buf, size_t cap);
-void hm_ipc_reply(uint32_t client, const uint8_t *buf, size_t len); // write, then close the client
+// Write, then close the client. An empty reply goes out as one newline: without a byte it would
+// look like a connection that broke.
+void hm_ipc_reply(uint32_t client, const uint8_t *buf, size_t len);
 // Client side for `landfall dispatch ...`: connect, send, read reply. Returns bytes read, or -1.
+// -2 when something listens there but gives no whole reply.
 int64_t hm_ipc_request(const uint8_t *path, size_t path_len, const uint8_t *req, size_t req_len, uint8_t *out, size_t cap);
 
 #endif

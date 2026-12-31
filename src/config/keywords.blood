@@ -2,6 +2,7 @@
 namespace hm.config
 
 /// `MODS, key, dispatcher[, args]`. Flag `m` is a mouse bind, `e` repeats, `d` adds a description.
+/// A key may have several binds. They all run, in this order.
 priv fn bind(mut c: Config, flags: str, value: str) fails { Bad } {
     let f = fields(value)
     let mouse = flags.contains("m")
@@ -27,12 +28,8 @@ priv fn bind(mut c: Config, flags: str, value: str) fails { Bad } {
 
 priv fn mouse_bind(mut c: Config, mods: str, key: str, action: str) fails { Bad } {
     if !key.starts_with("mouse:") { fail Bad { why: "bindm needs mouse:272 or mouse:273" } }
-    let button: u32 = match key {
-        "mouse:272" => 0
-        "mouse:273" => 1
-        // Other buttons are not supported.
-        _ => { return }
-    }
+    // Other buttons are not supported.
+    let .Some(button) = mouse_button(key) else { return }
     let w = words(std.text.ascii_lower_str(action))
     let name: str = if w.len() > 0 { w[0].clone() } else { "" }
     let resize: bool = match name {
@@ -40,7 +37,29 @@ priv fn mouse_bind(mut c: Config, mods: str, key: str, action: str) fails { Bad 
         "resizewindow" => true
         _ => { fail Bad { why: "bindm supports movewindow and resizewindow" } }
     }
-    c.mouse_binds.push(MouseBind { mods: modifiers(mods)?, button, resize })
+    let held = modifiers(mods)?
+    if held == 0 { fail Bad { why: "bindm needs a modifier, or no click would reach an app" } }
+    c.mouse_binds.push(MouseBind { mods: held, button, resize })
+}
+
+/// `MODS, key` or `all`. Takes back the binds above this line. A key without a bind is fine.
+priv fn unbind(mut c: Config, value: str) fails { Bad } {
+    if std.text.ascii_lower_str(value) == "all" {
+        c.binds.clear()
+        c.mouse_binds.clear()
+        return
+    }
+    let f = fields(value)
+    if f.len() != 2 { fail Bad { why: "unbind needs modifiers and a key, or all" } }
+    let mods = modifiers(f[0])?
+    let key = std.text.ascii_lower_str(f[1])
+    if mouse_button(key) is .Some(button) {
+        c.mouse_binds.retain { b => b.mods != mods || b.button != button }
+        return
+    }
+    if is_foreign_key(key) { return }
+    let .Some(code) = keycode(key) else { fail Bad { why: "unknown key '${f[1]}'" } }
+    c.binds.retain { b => b.mods != mods || b.keycode != code }
 }
 
 /// `name, x1, y1, x2, y2`. A later definition replaces an earlier one.
@@ -148,6 +167,7 @@ priv fn window_rule(mut c: Config, value: str) fails { Bad } {
             }
         }
         if regex.is_empty() { fail Bad { why: "windowrule match is empty" } }
+        check_regex(regex)?
         match name {
             "class" | "initialclass" => { rule.class = regex.clone() }
             "title" | "initialtitle" => { rule.title = regex.clone() }
@@ -175,12 +195,13 @@ priv fn match_rule(mut c: Config, value: str) fails { Bad } {
     let class: str = ""
     let title: str = ""
     for part in fields(value) {
-        if part.starts_with("match:class ") {
-            class = part[12..].trim()
-        } else if part.starts_with("match:title ") {
-            title = part[12..].trim()
-        } else if part.starts_with("match:") {
-            return
+        if part.starts_with("match:") {
+            let cut = part.find(" ") ?? part.len()
+            match part[6..cut] {
+                "class" | "initial_class" => { class = part[cut..].trim() }
+                "title" | "initial_title" => { title = part[cut..].trim() }
+                _ => { return }
+            }
         } else if !part.is_empty() {
             if !names_action(part) { fail Bad { why: "unknown windowrule action '${part}'" } }
             if part.ends_with(" on") {
@@ -193,13 +214,8 @@ priv fn match_rule(mut c: Config, value: str) fails { Bad } {
     if actions.len() == 0 || (class.is_empty() && title.is_empty()) {
         fail Bad { why: "windowrule needs an action and a match" }
     }
-    for pattern in [class.clone(), title.clone()] {
-        if !pattern.is_empty() {
-            let _ok = regex.Matcher.compile(pattern, regex.CompileOptions {}) catch {
-                regex.Refused { .. } => { fail Bad { why: "bad regex '$pattern'" } }
-            }
-        }
-    }
+    check_regex(class)?
+    check_regex(title)?
     for action in actions {
         c.rules.push(WindowRule { action: action.clone(), class: class.clone(), title: title.clone() })
     }
@@ -234,11 +250,11 @@ priv fn workspace_rule(mut c: Config, value: str) fails { Bad } {
 }
 
 priv fn workspace_id(s: str) -> u32 fails { Bad } {
-    let why = "a workspace number goes from 1 to 100"
+    let why = "a workspace number goes from 1 to $MAX_WORKSPACE"
     let n = std.num.parse_u64(s.trim()) catch {
         std.Malformed { .. } => { fail Bad { why } }
         std.Overflow { .. } => { fail Bad { why } }
     }
-    if n == 0 || n > 100 { fail Bad { why } }
+    if n == 0 || n > MAX_WORKSPACE { fail Bad { why } }
     n.to_u32()
 }

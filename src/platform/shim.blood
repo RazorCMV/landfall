@@ -77,7 +77,10 @@ pub struct RawFrame {
     h: f64 = 0.0
 }
 
-pub extern service Shim {
+/// Shareable: the event loop calls it from its own thread while the main thread is in `main_run`.
+pub shareable extern service Shim {
+    fn main_run() = "hm_main_run"
+    fn main_stop() = "hm_main_stop"
     fn trusted(ask: i32) -> i32 = "hm_trusted"
     fn exe_path(mut buf: [u8]) -> u64 = "hm_exe_path"
     fn uid() -> u32 = "hm_uid"
@@ -91,7 +94,7 @@ pub extern service Shim {
     fn window_app_id(wid: u32, mut buf: [u8]) -> u64 = "hm_window_app_id"
     fn window_app_name(wid: u32, mut buf: [u8]) -> u64 = "hm_window_app_name"
     fn set_frames(frames: [RawFrame]) = "hm_set_frames"
-    fn focus_window(wid: u32) = "hm_focus_window"
+    fn focus_window(wid: u32, raise: i32) = "hm_focus_window"
     fn raise_window(wid: u32) = "hm_raise_window"
     fn close_window(wid: u32) = "hm_close_window"
     fn minimize_window(wid: u32, on: i32) = "hm_minimize_window"
@@ -101,7 +104,7 @@ pub extern service Shim {
 
     fn hotkey_register(id: u32, mods: u32, keycode: u32) -> i32 = "hm_hotkey_register"
     fn hotkey_clear() = "hm_hotkey_clear"
-    fn mouse_mod(mods: u32) = "hm_mouse_mod"
+    fn mouse_binds(left: u32, right: u32) = "hm_mouse_binds"
     fn mouse_follow(on: i32) = "hm_mouse_follow"
     fn warp_cursor(x: f64, y: f64) = "hm_warp_cursor"
     fn window_at(x: f64, y: f64) -> u32 = "hm_window_at"

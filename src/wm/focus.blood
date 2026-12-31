@@ -47,7 +47,43 @@ priv fn focus_scroll(mut st: State, w: u64, from_os: bool, scroll: bool, mut out
     st.wins[w].silent_until = 0
     drop_value(mut st.history, wid)
     st.history.push(wid)
-    if !from_os { out.push(hm.Effect.Focus(wid)) }
+    if !from_os { ask(mut st, wid, mut out) }
+}
+
+/// macOS brings a window that gets the keyboard to the front. Floating windows belong above the
+/// tiles, as in Hyprland, so a tile below one stays where it is.
+priv fn is_below(st: State, wid: u32) -> bool {
+    let .Some(w) = win_index(st, wid) else { return false }
+    let s = space_index(st, st.wins[w].ws)
+    if st.wins[w].floating || st.spaces[s].fs == wid { return false }
+    for f in st.spaces[s].order {
+        let .Some(i) = win_index(st, f) else { continue }
+        if st.wins[i].floating && st.wins[i].shown && st.wins[i].target.intersects(st.wins[w].target) { return true }
+    }
+    false
+}
+
+/// Asks the OS to give a window the keyboard.
+priv fn ask(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
+    st.asked.retain { a => a.wid != wid }
+    st.asked.push(Asked { wid, ns: st.now })
+    out.push(if is_below(st, wid) { hm.Effect.FocusBelow(wid) } else { hm.Effect.Focus(wid) })
+}
+
+/// How long the OS may take to report a request that it carried out.
+const REPORT_NS: u64 = 1_000_000_000
+
+/// With two quick key presses, the report of the first focus comes after the second request.
+/// Taken for a choice of the user, it would move the focus and the view back. Every report also
+/// settles the requests before it, so the next one for the same window counts again.
+priv fn is_overtaken(mut st: State, wid: u32) -> bool {
+    let now = st.now
+    st.asked.retain { a => now - a.ns < REPORT_NS }
+    let .Some(at) = st.asked.find_index({ a => a.wid == wid }) else { return false }
+    let kept: Vec<Asked> = []
+    for i in at + 1..st.asked.len() { kept.push(st.asked[i]) }
+    st.asked = kept
+    st.asked.len() > 0
 }
 
 /// Nothing is left to focus. Without `Focus(0)` the OS would keep typing into a parked window.
@@ -55,7 +91,7 @@ priv fn release_focus(mut st: State, mut out: Vec<hm.Effect>) {
     if st.focused == 0 { return }
     st.focused = 0
     st.clearing = true
-    out.push(hm.Effect.Focus(0))
+    ask(mut st, 0, mut out)
 }
 
 /// Focuses the most recent window on the active monitor, if there is one.
@@ -91,6 +127,7 @@ priv fn refocus_after(mut st: State, wid: u32, ws: u32, mut out: Vec<hm.Effect>)
 priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
     st.os_focus = wid
     if wid == 0 { st.clearing = false }
+    let overtaken = is_overtaken(mut st, wid) && wid != st.focused
     let .Some(w) = win_index(st, wid) else {
         // Keybinds must not act on the old window while an unmanaged one has the keyboard.
         if wid == 0 || st.unmanaged.contains(wid) { st.focused = 0 }
@@ -106,7 +143,8 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
         if st.focused != 0 || !is_visible(st, ws) {
             // The OS has given it the keyboard, so it has to be taken back.
             if st.focused == 0 { st.clearing = true }
-            out.push(hm.Effect.Focus(st.focused))
+            let mine = st.focused
+            ask(mut st, mine, mut out)
             return
         }
     }
@@ -118,18 +156,21 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
             // The report is an echo, or the OS really went there. Asking once more settles it.
             if st.focused != 0 && !st.insisted {
                 st.insisted = true
-                out.push(hm.Effect.Focus(st.focused))
+                let mine = st.focused
+                ask(mut st, mine, mut out)
             }
             // The OS picked a parked window by itself while there is nothing to focus.
             if st.focused == 0 && !st.clearing && !on_screen(st, w) {
                 st.clearing = true
-                out.push(hm.Effect.Focus(0))
+                ask(mut st, 0, mut out)
             }
             return
         }
+        if overtaken { return }
         touch(mut st, w)
         show_space(mut st, ws, mut out)
     }
+    if overtaken { return }
     // A confirmation of our own focus request has already updated os_focus.
     if wid == st.focused && ws == front_space(st, st.active_mon) && on_screen(st, w) && top_window(st, ws) == wid { return }
     focus_window(mut st, w, true, mut out)

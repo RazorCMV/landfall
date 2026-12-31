@@ -1,6 +1,5 @@
 #include "hm_internal.h"
 #include <CoreGraphics/CoreGraphics.h>
-#include <dispatch/dispatch.h>
 #include <os/lock.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -20,15 +19,18 @@ static os_unfair_lock keys_lock = OS_UNFAIR_LOCK_INIT;
 static binding keys[MOD_COUNT][KEY_COUNT];
 static bool captured[KEY_COUNT];
 static CFMachPortRef input_tap, follow_tap;
-static _Atomic uint32_t mouse_mods;
+static _Atomic uint32_t mouse_combos[2];
 static pthread_t input_thread;
 static CFRunLoopRef input_loop;
 static CFRunLoopSourceRef stop_source;
 static bool dragging[2], following;
 static CGPoint drag_point[2];
+// The input thread follows the mouse, and the event loop warps it.
+static os_unfair_lock move_lock = OS_UNFAIR_LOCK_INIT;
 static CFRunLoopTimerRef follow_timer;
 static hm_event last_move;
 static uint64_t move_interval, next_move, last_warp;
+static unsigned warping;
 
 typedef struct {
     uint32_t id;
@@ -48,14 +50,31 @@ static uint64_t now(void) {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 
-void hm_warp_cursor(double x, double y) {
-    if (CGWarpMouseCursorPosition(CGPointMake(x, y)) != kCGErrorSuccess) return;
-    // Neither the throttle timer nor queued tap events may undo keyboard focus.
+static void warp(void *ctx) {
+    CGPoint *to = ctx;
+    if (CGWarpMouseCursorPosition(*to) == kCGErrorSuccess) CGAssociateMouseAndMouseCursorPosition(true);
+    free(to);
+    os_unfair_lock_lock(&move_lock);
     last_warp = now();
+    warping--;
+    os_unfair_lock_unlock(&move_lock);
+}
+
+// The window server can take its time, so the event loop does not wait for it.
+void hm_warp_cursor(double x, double y) {
+    static dispatch_queue_t queue;
+    if (!queue) queue = dispatch_queue_create("landfall.warp", DISPATCH_QUEUE_SERIAL);
+    CGPoint *to = malloc(sizeof *to);
+    if (!to) return;
+    *to = CGPointMake(x, y);
+    // Neither the throttle timer nor queued tap events may undo keyboard focus.
+    os_unfair_lock_lock(&move_lock);
+    warping++;
     last_move.kind = 0;
     pointer_window = 0;
     next_move = 0;
-    CGAssociateMouseAndMouseCursorPosition(true);
+    os_unfair_lock_unlock(&move_lock);
+    dispatch_async_f(queue, to, warp);
 }
 
 static void refresh_windows(snapshot *map) {
@@ -144,10 +163,11 @@ uint32_t hm_window_at(double x, double y) {
         }
     }
     // The annotation accounts for raises and moves since the last snapshot.
-    if (pointer_window && t < next_move && x == last_move.x && y == last_move.y) {
-        for (size_t i = 0; i < front->count; i++)
-            if (front->windows[i].id == pointer_window) return pointer_window;
-    }
+    os_unfair_lock_lock(&move_lock);
+    uint32_t pointed = t < next_move && x == last_move.x && y == last_move.y ? pointer_window : 0;
+    os_unfair_lock_unlock(&move_lock);
+    for (size_t i = 0; pointed && i < front->count; i++)
+        if (front->windows[i].id == pointed) return pointed;
     for (size_t i = 0; i < front->count; i++) {
         hit_window w = front->windows[i];
         if (CGRectContainsPoint(w.rect, CGPointMake(x, y))) return w.id;
@@ -155,8 +175,9 @@ uint32_t hm_window_at(double x, double y) {
     return 0;
 }
 
-void hm_mouse_mod(uint32_t mods) {
-    mouse_mods = mods;
+void hm_mouse_binds(uint32_t left, uint32_t right) {
+    mouse_combos[0] = left;
+    mouse_combos[1] = right;
 }
 
 int32_t hm_hotkey_register(uint32_t id, uint32_t mods, uint32_t keycode) {
@@ -188,10 +209,7 @@ static CGEventRef button_event(CGEventType type, CGEventRef event) {
     bool up = type == kCGEventLeftMouseUp || type == kCGEventRightMouseUp;
     uint32_t mods = modifiers(CGEventGetFlags(event));
     // Own the whole gesture, including its up if a modifier was released first.
-    if (down) {
-        uint32_t bound = mouse_mods;
-        dragging[right] = bound && mods == bound;
-    }
+    if (down) dragging[right] = mouse_combos[right] >> mods & 1;
     bool swallowed = dragging[right];
     // Keep the target from mouse-down even when the cursor crosses another tile.
     uint32_t wid = 0;
@@ -220,13 +238,40 @@ static CGEventRef button_event(CGEventType type, CGEventRef event) {
     return swallowed ? NULL : event;
 }
 
+// Caller holds move_lock.
+static hm_event take_move(void) {
+    hm_event move = last_move;
+    if (move.kind) next_move = now() + move_interval;
+    last_move.kind = 0;
+    return move;
+}
+
 static void post_move(CFRunLoopTimerRef timer, void *info) {
     (void)timer;
     (void)info;
-    if (!last_move.kind) return;
-    next_move = now() + move_interval;
-    hm_post_coalesced(&last_move);
-    last_move.kind = 0;
+    os_unfair_lock_lock(&move_lock);
+    hm_event move = take_move();
+    os_unfair_lock_unlock(&move_lock);
+    if (move.kind) hm_post_coalesced(&move);
+}
+
+static void moved(CGEventRef event) {
+    uint64_t timestamp = CGEventGetTimestamp(event);
+    CGPoint p = CGEventGetLocation(event);
+    uint32_t under = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
+    hm_event due = {0};
+    os_unfair_lock_lock(&move_lock);
+    if (follow_timer && !warping && timestamp >= last_warp) {
+        pointer_window = under;
+        bool scheduled = last_move.kind != 0;
+        last_move = (hm_event){.kind = HM_EV_MOUSE_MOVED, .x = p.x, .y = p.y, .t_ns = timestamp};
+        uint64_t t = now();
+        if (t >= next_move) due = take_move();
+        else if (!scheduled)
+            CFRunLoopTimerSetNextFireDate(follow_timer, CFAbsoluteTimeGetCurrent() + (next_move - t) * 1e-9);
+    }
+    os_unfair_lock_unlock(&move_lock);
+    if (due.kind) hm_post_coalesced(&due);
 }
 
 static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
@@ -251,16 +296,7 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     }
 
     if (type == kCGEventMouseMoved) {
-        uint64_t timestamp = CGEventGetTimestamp(event);
-        if (timestamp < last_warp) return event;
-        CGPoint p = CGEventGetLocation(event);
-        pointer_window = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent);
-        bool scheduled = last_move.kind != 0;
-        last_move = (hm_event){.kind = HM_EV_MOUSE_MOVED, .x = p.x, .y = p.y, .t_ns = timestamp};
-        uint64_t t = now();
-        if (t >= next_move) post_move(NULL, NULL);
-        else if (!scheduled)
-            CFRunLoopTimerSetNextFireDate(follow_timer, CFAbsoluteTimeGetCurrent() + (next_move - t) * 1e-9);
+        moved(event);
         return event;
     }
     if (type != kCGEventKeyDown && type != kCGEventKeyUp) return button_event(type, event);
@@ -312,7 +348,7 @@ static bool attach(CFMachPortRef *tap, CGEventMask mask, CGEventTapOptions optio
         *tap = NULL;
         return false;
     }
-    CFRunLoopAddSource(tap == &input_tap ? input_loop : CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+    CFRunLoopAddSource(input_loop, source, kCFRunLoopCommonModes);
     CFRelease(source);
     return true;
 }
@@ -324,34 +360,43 @@ static void detach(CFMachPortRef *tap) {
     *tap = NULL;
 }
 
-void hm_mouse_follow(int32_t on) {
-    following = on != 0;
-    if (!following) {
-        detach(&follow_tap);
-        if (follow_timer) {
-            CFRunLoopTimerInvalidate(follow_timer);
-            CFRelease(follow_timer);
-            follow_timer = NULL;
-        }
-        last_move.kind = 0;
-        next_move = 0;
-        pointer_window = 0;
-        return;
-    }
+static void stop_following(void) {
+    detach(&follow_tap);
+    os_unfair_lock_lock(&move_lock);
+    CFRunLoopTimerRef timer = follow_timer;
+    follow_timer = NULL;
+    last_move.kind = 0;
+    next_move = 0;
+    pointer_window = 0;
+    os_unfair_lock_unlock(&move_lock);
+    if (!timer) return;
+    CFRunLoopTimerInvalidate(timer);
+    CFRelease(timer);
+}
+
+static void start_following(void) {
     if (!input_tap || follow_tap) return;
-    warm_cache();
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
     double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0;
     if (mode) CGDisplayModeRelease(mode);
     move_interval = 1e9 / (hz > 0 ? hz : 60);
     // A reusable timer delivers the final point even when the mouse stops mid-frame.
-    follow_timer = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, post_move, NULL);
-    if (!follow_timer || !attach(&follow_tap, CGEventMaskBit(kCGEventMouseMoved), kCGEventTapOptionListenOnly)) {
-        hm_mouse_follow(0);
-        return;
-    }
-    CFRunLoopAddTimer(CFRunLoopGetMain(), follow_timer, kCFRunLoopCommonModes);
+    CFRunLoopTimerRef timer = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent() + 1e9, 1e9, 0, 0, post_move, NULL);
+    if (!timer) return;
+    CFRunLoopAddTimer(input_loop, timer, kCFRunLoopCommonModes);
+    os_unfair_lock_lock(&move_lock);
+    follow_timer = timer;
+    os_unfair_lock_unlock(&move_lock);
+    if (!attach(&follow_tap, CGEventMaskBit(kCGEventMouseMoved), kCGEventTapOptionListenOnly)) stop_following();
 }
+
+static void follow(void *on) {
+    following = on != NULL;
+    if (following) start_following();
+    else stop_following();
+}
+
+void hm_mouse_follow(int32_t on) { hm_to_main(follow, on ? &following : NULL); }
 
 // A filtering tap must return before WindowServer can deliver the event.
 // AppKit commits on the main run loop can themselves be waiting for WindowServer.
@@ -420,7 +465,7 @@ void hm_input_stop(void) {
     hm_window_press(0);
     hm_hotkey_clear();
     memset(captured, 0, sizeof(captured));
-    mouse_mods = 0;
+    hm_mouse_binds(0, 0);
     memset(dragging, 0, sizeof(dragging));
     destroy_snapshot(front);
     destroy_snapshot(spare);

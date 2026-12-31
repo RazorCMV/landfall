@@ -24,6 +24,7 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 - The shell is thin: it reads events from the shim, calls the core, carries out effects. No window-management decisions in the shell or in C.
 - The loop: `hm_next_event` -> `hm.Event` -> `hm.wm.step` -> `hm.Effect`s -> `hm.anim.Engine` -> `hm_set_frames`.
 - Blood never receives callbacks from C. The shim queues events and Blood polls them.
+- The event loop runs on a thread of its own. The main thread belongs to AppKit and the window server, which can hold it for hundreds of milliseconds. A shim function that needs the main thread passes its work on with `hm_to_main` and does not wait.
 
 ## Layout of the repo
 
@@ -47,7 +48,8 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 
 ## Performance rules
 
-- Nothing on the main thread may wait on another app. Accessibility calls to other apps run on shim-owned queues with short messaging timeouts.
+- Nothing on the event loop may wait on another app, on AppKit or on the window server. Accessibility calls to other apps run on shim-owned queues with short messaging timeouts.
+- The queue of an app carries its frames. Anything slow on it stops its windows in the middle of a slide, so window server queries run on another queue and use a connection of their own.
 - Per-frame paths (animation tick, frame application, mouse drag) do not allocate in steady state. Reuse buffers.
 - Never send an Accessibility write that would not change anything.
 
@@ -55,6 +57,7 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 
 A live test moves real windows on a Mac that someone is using.
 
+- Ask the user for a turn before every live test, and say when you are done. They work on the same Mac.
 - Only move, resize, focus or close windows that you opened yourself for the test. Close them when done.
 - Wrap every live test in `scripts/live-test <command>`. It gives live tests turns: a second caller waits until the first has finished. Keep each wrapped command under about two minutes.
 - The wrapper refuses to start while another tiling manager runs, and an everyday landfall counts as one. Do not stop, pause, quit or restart it yourself. Ask the user to stop it, or to set `LANDFALL_TEST_PAUSE` and `LANDFALL_TEST_RESUME`. The top of the script explains them.

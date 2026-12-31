@@ -512,14 +512,14 @@ static void refresh_stack(void *unused) {
     dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), NULL, query_stack);
 }
 
-void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uint32_t b, double angle) {
+static void attach(uint32_t wid, border_style style) {
+    double width = style.width;
     if (!updates || !wid) return;
     if (width <= 0) {
         hm_border_detach(wid);
         return;
     }
     @autoreleasepool {
-        border_style style = {width, radius, angle, a, b};
         ring *r = find_ring(wid);
         if (r) {
             if (same_style(r->style, style)) return;
@@ -567,7 +567,27 @@ void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uin
     }
 }
 
-void hm_border_detach(uint32_t wid) {
+typedef struct {
+    uint32_t wid;
+    border_style style;
+} order;
+
+static void run_order(void *ctx) {
+    order *o = ctx;
+    attach(o->wid, o->style);
+    free(o);
+}
+
+void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uint32_t b, double angle) {
+    order *o = malloc(sizeof *o);
+    if (!o) return;
+    *o = (order){wid, {width, radius, angle, a, b}};
+    hm_to_main(run_order, o);
+}
+
+static void detach(void *ctx) {
+    uint32_t wid = (uint32_t)(uintptr_t)ctx;
+    if (!updates) return;
     os_unfair_lock_lock(&lock);
     ring **link = &rings;
     while (*link && (*link)->wid != wid) link = &(*link)->next;
@@ -597,9 +617,14 @@ void hm_border_detach(uint32_t wid) {
     }
 }
 
-void hm_border_clear(void) {
+void hm_border_detach(uint32_t wid) { hm_to_main(detach, (void *)(uintptr_t)wid); }
+
+static void clear(void *unused) {
+    (void)unused;
     while (rings) hm_border_detach(rings->wid);
 }
+
+void hm_border_clear(void) { hm_to_main(clear, NULL); }
 
 void hm_border_displays_changed(void) {
     NSArray<NSScreen *> *current = NSScreen.screens;

@@ -16,6 +16,8 @@ priv const EXIT_SETTLE_NS: u64 = 60_000_000_000
 priv const ADJUST_REPEAT_NS: u64 = 100_000_000
 /// How often a landfall without Accessibility permission looks again.
 priv const PERMISSION_CHECK_MS: i32 = 1000
+/// `Shim.ipc_request` gives this when nothing listens. Another negative number means no answer.
+priv const IPC_NOBODY: i64 = -1
 /// Same limit as the shim keeps per request.
 priv const IPC_REQUEST_CAP: u64 = 65_536
 
@@ -167,14 +169,7 @@ priv fn apply_input(cfg: hm.config.Config) needs { hm.platform.Shim, std.sys.Std
         }
         id += 1
     }
-    let mouse_mods: u32 = if cfg.mouse_binds.len() > 0 { cfg.mouse_binds[0].mods } else { 0 }
-    for m in cfg.mouse_binds {
-        if m.mods != mouse_mods {
-            std.sys.Stdio.eprintln("landfall: every bindm must use the same modifiers. Only the first one is used.")
-            break
-        }
-    }
-    hm.platform.Shim.mouse_mod(mouse_mods)
+    hm.platform.Shim.mouse_binds(hm.config.mouse_combos(cfg.mouse_binds, 0), hm.config.mouse_combos(cfg.mouse_binds, 1))
     hm.platform.Shim.mouse_follow(if cfg.input.follow_mouse == 1 { 1 } else { 0 })
 }
 
@@ -271,10 +266,11 @@ priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { 
             .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, start)
             .Park { wid, via, rect, anim } => sh.eng.park(wid, via, rect, anim, start)
             .Focus(wid) => {
-                hm.platform.Shim.focus_window(wid)
+                hm.platform.Shim.focus_window(wid, 1)
                 // Nothing managed has the keyboard now. The core waits for this confirmation.
                 if wid == 0 { dispatch(mut sh, .WindowFocused(0), now) }
             }
+            .FocusBelow(wid) => hm.platform.Shim.focus_window(wid, 0)
             .Raise(wid) => hm.platform.Shim.raise_window(wid)
             .Close(wid) => hm.platform.Shim.close_window(wid)
             .Minimize { wid, on } => hm.platform.Shim.minimize_window(wid, if on { 1 } else { 0 })
@@ -290,45 +286,25 @@ priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { 
     }
 }
 
-/// The layout name a dispatcher switches to, or empty. `setlayout` changes the core at run
-/// time, and the shell's copy of the config must follow or the next `keyword` would undo it.
-priv fn layout_switch(d: hm.config.Dispatch) -> str {
-    if d is .SetLayout(name) { name.clone() } else { "" }
-}
-
-priv fn bind_layout_switch(cfg: hm.config.Config, id: u32) -> str {
-    if id.to_u64() < cfg.binds.len() { layout_switch(cfg.binds[id.to_u64()].dispatch) } else { "" }
-}
-
 /// One core step: event in, effects out and applied.
 priv fn dispatch(mut sh: Shell, ev: Event, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
-    let layout: str = if ev is .Dispatch(d) {
-        layout_switch(d)
-    } else if ev is .Hotkey { id, .. } {
-        bind_layout_switch(sh.cfg, id)
-    } else {
-        ""
-    }
-    if !layout.is_empty() { sh.cfg.general.layout = layout }
     let effects = hm.wm.step(mut sh.st, ev, now)
+    // `setlayout` changes the core. Without this the next `keyword` would undo it.
+    if ev is .Dispatch(_) | .Hotkey { .. } { sh.cfg.general.layout = hm.wm.layout(sh.st) }
     run_effects(mut sh, effects, now)
 }
 
 /// Answers one request line. Dispatchers and config changes take effect before the reply.
 priv fn answer(mut sh: Shell, line: str, now: u64) -> str needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
-    let word = line.trim()
-    if word == "stats" || word == "-j stats" || word == "stats reset" {
-        if word == "stats reset" { sh.stats.reset() }
-        return sh.stats.report(word == "-j stats")
-    }
     let p = hm.ipc.parse(line)
     match p.request {
         .Dispatch { name, args } => {
-            if hm.config.parse_dispatch(name, args) is .Some(d) {
-                dispatch(mut sh, .Dispatch(d), now)
-                "ok"
-            } else {
-                "Unknown dispatcher: $name"
+            match hm.config.parse_dispatch(name, args) {
+                .Ok(d) => {
+                    dispatch(mut sh, .Dispatch(d), now)
+                    "ok"
+                }
+                .Err(why) => "Cannot dispatch: $why."
             }
         }
         .Keyword { name, value } => {
@@ -342,6 +318,10 @@ priv fn answer(mut sh: Shell, line: str, now: u64) -> str needs { hm.platform.Sh
         }
         .GetOption(name) => hm.ipc.format_option(sh.cfg, name, p.json)
         .Binds => hm.ipc.format_binds(sh.cfg, p.json)
+        .Stats { reset } => {
+            if reset { sh.stats.reset() }
+            sh.stats.report(p.json)
+        }
         .Reload => {
             if reload(mut sh, now) { "ok" } else { "Cannot read the config file. The current config stays." }
         }
@@ -433,11 +413,44 @@ priv fn wait_for_permission(own: bool, dry: bool) -> bool needs { hm.platform.Sh
     true
 }
 
-/// `own`: launchd started it, so it holds the Accessibility permission itself.
-priv fn daemon(own: bool) -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let sock = sock_path()
+/// What the environment asks for. Only the main thread may read that.
+priv struct Setup {
+    /// launchd started it, so it holds the Accessibility permission itself.
+    own: bool
+    sock: str
+    conf_path: str
+    session_path: str
+    only: str
+    dry: bool
+}
+
+priv fn setup(own: bool) -> Setup needs { std.sys.Env } {
+    let only = std.os.env("LANDFALL_ONLY") ?? ""
+    let dry = (std.os.env("LANDFALL_DRY") ?? "") == "1"
+    Setup { own, sock: sock_path(), conf_path: config_path(), session_path: session_path(only, dry), only, dry }
+}
+
+/// The event loop runs on a thread of its own. The main thread is for AppKit, which macOS can
+/// hold up for hundreds of milliseconds.
+priv fn daemon(own: bool) -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let s = setup(own)
+    let code: u8 = 1
+    scope {
+        let events = fork {
+            let c = event_loop(s)
+            hm.platform.Shim.main_stop()
+            c
+        }
+        hm.platform.Shim.main_run()
+        code = std.tasks.Task.join_ok(move events)
+    }
+    code
+}
+
+priv fn event_loop(s: Setup) -> u8 needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
+    let sock = s.sock.clone()
     let probe: Vec<u8> = Vec.filled(64, 0)
-    if hm.platform.Shim.ipc_request(sock, "version", mut probe) >= 0 {
+    if hm.platform.Shim.ipc_request(sock, "version", mut probe) != IPC_NOBODY {
         std.sys.Stdio.eprintln("landfall is already running.")
         return 1
     }
@@ -449,8 +462,7 @@ priv fn daemon(own: bool) -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.F
         std.sys.Stdio.eprintln("landfall is already running, or it cannot create $sock.")
         return 1
     }
-    let dry = (std.os.env("LANDFALL_DRY") ?? "") == "1"
-    if !wait_for_permission(own, dry) {
+    if !wait_for_permission(s.own, s.dry) {
         hm.platform.Shim.shutdown()
         return 0
     }
@@ -458,7 +470,7 @@ priv fn daemon(own: bool) -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.F
         std.sys.Stdio.eprintln("landfall cannot start its window, input or border service.")
         return 1
     }
-    let conf_path = config_path()
+    let conf_path = s.conf_path.clone()
     let text = if read_config(conf_path) is .Some(t) {
         t
     } else {
@@ -473,11 +485,11 @@ priv fn daemon(own: bool) -> u8 needs { hm.platform.Shim, std.sys.Env, std.sys.F
         eng: hm.anim.Engine.new(cfg.animations)
         cfg: cfg.clone()
         conf_path
-        only: std.os.env("LANDFALL_ONLY") ?? ""
+        only: s.only.clone()
         stats: hm.perf.Stats.new()
-        dry
+        dry: s.dry
+        session_path: s.session_path.clone()
     }
-    sh.session_path = session_path(sh.only, sh.dry)
     load_session(mut sh, hm.platform.Shim.now_ns())
     if sh.dry {
         std.sys.Stdio.eprintln("landfall: dry run. Windows, keys and the mouse are left alone.")
@@ -572,7 +584,7 @@ priv fn client(args: Vec<str>) -> u8 needs { hm.platform.Shim, std.sys.Env, std.
     let out: Vec<u8> = Vec.filled(IPC_CAP, 0)
     let n = hm.platform.Shim.ipc_request(sock_path(), req, mut out)
     if n < 0 {
-        std.sys.Stdio.eprintln("landfall is not running. Start it with: landfall")
+        std.sys.Stdio.eprintln(if n == IPC_NOBODY { "landfall is not running. Start it with: landfall" } else { "landfall does not answer." })
         return 1
     }
     let reply = std.text.from_utf8_slice(out[0..n.to_u64()]) ?? ""
@@ -581,11 +593,12 @@ priv fn client(args: Vec<str>) -> u8 needs { hm.platform.Shim, std.sys.Env, std.
         std.sys.Stdio.eprintln(reply)
         return 1
     }
-    print(reply)
+    // An empty answer comes as a newline, and `print` adds one.
+    print(if reply == "\n" { "" } else { reply })
 }
 
 /// `landfall service ...`
-priv fn service(args: Vec<str>) -> u8 needs { hm.platform.Shim, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn service(args: Vec<str>) -> u8 needs { hm.platform.Shim, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let .Some(verb) = hm.service.verb(args) else {
         std.sys.Stdio.eprintln("Use one of: landfall service install, status, restart, uninstall")
         return 1
@@ -593,8 +606,10 @@ priv fn service(args: Vec<str>) -> u8 needs { hm.platform.Shim, std.sys.Clock, s
     if verb == .Run { return daemon(true) }
     let probe: Vec<u8> = Vec.filled(IPC_REQUEST_CAP, 0)
     let n = hm.platform.Shim.ipc_request(sock_path(), "activeworkspace", mut probe)
-    let daemon: hm.service.Daemon = if n < 0 {
+    let daemon: hm.service.Daemon = if n == IPC_NOBODY {
         .Down
+    } else if n < 0 {
+        .Silent
     } else if (std.text.from_utf8_slice(probe[0..n.to_u64()]) ?? "") == hm.ipc.WAITING {
         .Waiting
     } else {
@@ -615,7 +630,7 @@ priv fn print(text: str) -> u8 needs { std.sys.Stdio } {
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
-    provide { hm.platform.Shim } {
+    provide { hm.platform.Shim, std.tasks.PoolTasks } {
         if args.len() == 0 {
             daemon(false)
         } else if args[0] == "-h" || args[0] == "--help" || args[0] == "help" {

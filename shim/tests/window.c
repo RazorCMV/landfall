@@ -286,7 +286,8 @@ static void pump(int ms) {
     uint64_t until = hm_now_ns() + ms * 1000000ull;
     hm_event e;
     do {
-        if (hm_next_event(&e, ms ? 1 : 0)) record(e);
+        hm_main_pump(ms ? .001 : 0);
+        while (hm_next_event(&e, 0)) record(e);
     } while (hm_now_ns() < until);
 }
 
@@ -552,7 +553,7 @@ static void check_focus(int index) {
 static void grab_test(bool drag) {
     hm_frame f = {.wid = ids[0], .x = 450, .y = 160, .w = 360, .h = 250};
     hm_set_frames(&f, 1);
-    hm_focus_window(f.wid);
+    hm_focus_window(f.wid, 1);
     check_focus(0);
     for (int i = 0; i < 12; i++) {
         f.x -= 5;
@@ -619,25 +620,25 @@ static void check_hotkey(void) {
 }
 
 static void focus_test(void) {
-    hm_focus_window(ids[1]);
+    hm_focus_window(ids[1], 1);
     check_focus(1);
     hm_raise_window(ids[2]);
     check_focus(1);
     require(top_window() == ids[2], "raise within active app");
-    hm_focus_window(0);
+    hm_focus_window(0, 1);
     check_focus(-1);
     require(top_window() == ids[2], "empty workspace preserves order");
     check_hotkey();
     hm_raise_window(ids[3]);
     check_focus(-1);
     require(top_window() == ids[3], "raise inactive app window");
-    hm_focus_window(ids[1]);
+    hm_focus_window(ids[1], 1);
     check_focus(1);
     check_hotkey();
 }
 
 static void tab_test(void) {
-    hm_focus_window(ids[3]);
+    hm_focus_window(ids[3], 1);
     check_focus(3);
     uint32_t hidden = 0;
     for (int i = 0; i < 2; i++) {

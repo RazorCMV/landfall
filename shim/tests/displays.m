@@ -48,16 +48,15 @@ static void notice(uint32_t event, void *data, size_t size, void *context) {
     notices++;
 }
 
-// Notices for the main connection must arrive while the event loop only waits.
+// Notices for the main connection must arrive while the main thread only waits.
 static void check_delivery(char *program) {
     extern char **environ;
     char *args[] = {program, "fixture", NULL};
     require(!posix_spawn(&child, program, NULL, NULL, args, environ), "spawn");
     atexit(cleanup);
     uint32_t wid = 0;
-    hm_event e;
     for (int i = 0; i < 100 && !wid; i++) {
-        hm_next_event(&e, 30);
+        hm_main_pump(.03);
         @autoreleasepool {
             NSArray *list = [(id)CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID) autorelease];
             for (NSDictionary *d in list)
@@ -72,7 +71,7 @@ static void check_delivery(char *program) {
     for (int i = 1; i <= 10; i++) {
         uint64_t start = hm_now_ns();
         kill(child, SIGUSR1);
-        while (notices < i && hm_now_ns() - start < 500000000) hm_next_event(&e, 500);
+        while (notices < i && hm_now_ns() - start < 500000000) hm_main_pump(.5);
         require(notices >= i, "a notice arrives while the loop waits");
     }
 }
@@ -95,6 +94,7 @@ int main(int argc, char **argv) {
     }
 
     // A burst counts as one change. Two more checks follow, and the frame clock keeps running.
+    hm_clock_displays_changed();
     hm_frame_clock(1);
     uint64_t start = hm_now_ns(), at[8] = {0};
     int checks = 0, frames = 0, late = 0;
@@ -103,7 +103,8 @@ int main(int argc, char **argv) {
             (CFStringRef)NSApplicationDidChangeScreenParametersNotification, NULL, NULL, true);
     hm_event e;
     while (hm_now_ns() - start < 3500000000ull) {
-        if (!hm_next_event(&e, 50)) continue;
+        hm_main_pump(.005);
+        if (!hm_next_event(&e, 0)) continue;
         if (e.kind == HM_EV_FRAME) {
             frames++;
             late += checks > 0;

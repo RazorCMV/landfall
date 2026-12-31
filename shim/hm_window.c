@@ -22,9 +22,14 @@ typedef struct window Window;
 
 enum { SCAN = 1, WORK = 2, SETTLE = 4 };
 enum { GEOMETRY = 1, TITLE = 2, FRAME = 8, MAKE_KEY = 16, CLOSE = 32,
-       MINIMIZE = 64, RESTORE = 128, RAISE = 256, MOTION = 512, RECHECK = 1024 };
+       MINIMIZE = 64, RESTORE = 128, RAISE = 256, MOTION = 512, RECHECK = 1024, BELOW = 2048 };
 
 #define SETTLE_NS (70 * NSEC_PER_MSEC)
+// Listing the windows of an app takes 5 to 130 ms, and its frames would wait behind that. macOS
+// asks for it at every change of focus, which is when windows slide. So it waits for the end of
+// the motion: no frame for MOVING_NS. SCAN_LIMIT_NS bounds that.
+#define MOVING_NS (40 * NSEC_PER_MSEC)
+#define SCAN_LIMIT_NS (1000 * NSEC_PER_MSEC)
 
 struct window {
     Window *next;
@@ -35,9 +40,9 @@ struct window {
     unsigned pending;
     hm_frame frame;
     hm_frame applied;
-    uint64_t suppress_until, settle_at, radius_at;
+    uint64_t suppress_until, settle_at, radius_at, confirm_at;
     double radius;
-    bool quick_look;
+    bool quick_look, below;
     unsigned retries;
     bool stuck;
 };
@@ -55,15 +60,23 @@ struct app {
     unsigned retries;
     bool stopped, hidden, subscribed;
     bool enhanced, settling;
-    uint64_t enhanced_until;
+    // The last frame written, and since when a scan waits for the motion to end. 0: none waits.
+    uint64_t enhanced_until, written_at, scan_since;
 };
 
-// The main thread owns the app list. Only an app's serial queue mutates its
-// window list. Protect shared snapshots and pending work, never IPC, with lock.
+// Only the main thread changes the app list, and only an app's serial queue its window list.
+// Both do it under lock, because the event loop reads them. Never hold it during IPC.
 static App *apps;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static pid_t active;
 static uint32_t focused, wanted_focus;
+// macOS now and then drops a request to give another window of the same app the keyboard. What
+// had it when the last request was made, what was asked for before, and how often it was repeated.
+static pid_t before_app;
+static uint32_t before_window, before_wanted;
+static unsigned focus_tries;
+#define CONFIRM_NS (100 * NSEC_PER_MSEC)
+#define FOCUS_TRIES 3
 static uint32_t pressed;
 static bool deferred, dragged;
 static id listener;
@@ -77,7 +90,9 @@ static Window *lookup(uint32_t wid) {
 
 // Resolve the optional SkyLight query once. The iterator returns a retained array
 // of corner radii in points. Zero is a valid result for a square window.
-static int (*connection_id)(void);
+// On the connection that AppKit uses, the query and a border that is being drawn can wait for
+// each other until macOS gives up after 500 ms. So it has a connection of its own.
+static int corners;
 static CFTypeRef (*window_query)(int, CFArrayRef, uint32_t);
 static CFTypeRef (*query_windows)(CFTypeRef);
 static int (*iterator_count)(CFTypeRef);
@@ -86,7 +101,8 @@ static CFArrayRef (*iterator_radii)(CFTypeRef, long);
 
 static void resolve_corners(void *unused) {
     (void)unused;
-    connection_id = dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
+    CGError (*connect)(int, int *) = dlsym(RTLD_DEFAULT, "SLSNewConnection");
+    if (!connect || connect(0, &corners)) corners = 0;
     window_query = dlsym(RTLD_DEFAULT, "SLSWindowQueryWindows");
     query_windows = dlsym(RTLD_DEFAULT, "SLSWindowQueryResultCopyWindows");
     iterator_count = dlsym(RTLD_DEFAULT, "SLSWindowIteratorGetCount");
@@ -97,10 +113,10 @@ static void resolve_corners(void *unused) {
 static double read_radius(uint32_t wid) {
     static dispatch_once_t once;
     dispatch_once_f(&once, NULL, resolve_corners);
-    if (!connection_id || !window_query || !query_windows || !iterator_count || !iterator_id || !iterator_radii) return -1;
+    if (!corners || !window_query || !query_windows || !iterator_count || !iterator_id || !iterator_radii) return -1;
     CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt32Type, &wid);
     CFArrayRef ids = CFArrayCreate(NULL, (const void **)&number, 1, &kCFTypeArrayCallBacks);
-    CFTypeRef query = window_query(connection_id(), ids, 0);
+    CFTypeRef query = window_query(corners, ids, 0);
     CFTypeRef it = query ? query_windows(query) : NULL;
     // A window may close between AX discovery and the query. Indexing an empty iterator aborts.
     bool found = it && iterator_count(it) == 1 && iterator_id(it, 0) == wid;
@@ -124,6 +140,10 @@ static double read_radius(uint32_t wid) {
 // reports square corners. This is the radius measured from the drawn panel.
 #define QUICK_LOOK_RADIUS 21
 
+static void make_corner_queue(void *queue) {
+    *(dispatch_queue_t *)queue = dispatch_queue_create("landfall.corners", DISPATCH_QUEUE_SERIAL);
+}
+
 static double drawn_radius(double reported, bool quick_look) {
     return quick_look && reported == 0 ? QUICK_LOOK_RADIUS : reported;
 }
@@ -134,6 +154,26 @@ double hm_window_radius(uint32_t wid) {
     double radius = w ? w->radius : -1;
     os_unfair_lock_unlock(&lock);
     return radius;
+}
+
+static void read_corners(void *ctx) {
+    uint32_t wid = (uint32_t)(uintptr_t)ctx;
+    double reported = read_radius(wid);
+    os_unfair_lock_lock(&lock);
+    Window *w = lookup(wid);
+    double radius = w ? drawn_radius(reported, w->quick_look) : -1;
+    bool changed = radius >= 0 && radius != w->radius;
+    if (changed) w->radius = radius;
+    os_unfair_lock_unlock(&lock);
+    if (changed) hm_border_radius_changed(wid, radius);
+}
+
+// Never on the queue of an app: its frames would wait for the window server.
+static void refresh_corners(uint32_t wid) {
+    static dispatch_once_t once;
+    static dispatch_queue_t queue;
+    dispatch_once_f(&once, &queue, make_corner_queue);
+    dispatch_async_f(queue, (void *)(uintptr_t)wid, read_corners);
 }
 
 int32_t hm_window_info_get(uint32_t wid, hm_window_info *out) {
@@ -216,7 +256,14 @@ void hm_set_frames(const hm_frame *frames, size_t n) {
 static void command(uint32_t wid, unsigned action) {
     os_unfair_lock_lock(&lock);
     Window *w = lookup(wid);
-    if (action == MAKE_KEY) wanted_focus = wid;
+    if (action & MAKE_KEY) {
+        if (w) w->pending &= ~BELOW;
+        before_wanted = wanted_focus;
+        wanted_focus = wid;
+        before_app = active;
+        before_window = focused;
+        focus_tries = 0;
+    }
     if (w) {
         if (action & (MINIMIZE | RESTORE)) w->pending &= ~(MINIMIZE | RESTORE);
         request(w, action);
@@ -224,9 +271,13 @@ static void command(uint32_t wid, unsigned action) {
     os_unfair_lock_unlock(&lock);
 }
 
-void hm_focus_window(uint32_t wid) {
-    command(wid, MAKE_KEY);
-    if (wid) return;
+static void release_keyboard(void *unused) {
+    (void)unused;
+    os_unfair_lock_lock(&lock);
+    bool wanted = !wanted_focus;
+    os_unfair_lock_unlock(&lock);
+    // The main thread can be late. By now another window may have been given the keyboard.
+    if (!wanted) return;
     // An accessory process can own the keyboard without a Dock icon or key window.
     void *pool = objc_autoreleasePoolPush();
     id app = get(id, objc_getClass("NSApplication"), "sharedApplication");
@@ -234,6 +285,11 @@ void hm_focus_window(uint32_t wid) {
         call(BOOL, app, "setActivationPolicy:", long, 1);
     call(void, app, "activateIgnoringOtherApps:", BOOL, YES);
     objc_autoreleasePoolPop(pool);
+}
+
+void hm_focus_window(uint32_t wid, int32_t raise) {
+    command(wid, raise ? MAKE_KEY : MAKE_KEY | BELOW);
+    if (!wid) hm_to_main(release_keyboard, NULL);
 }
 
 void hm_raise_window(uint32_t wid) { command(wid, RAISE); }
@@ -431,6 +487,32 @@ static void arm_settle(App *a, int64_t delay) {
                               DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
 }
 
+// Asks again when a request for the keyboard changed nothing at all. If anything else has it
+// by now, that was the choice of the user or of the app.
+static void confirm_focus(Window *w) {
+    App *a = w->app;
+    os_unfair_lock_lock(&lock);
+    bool wanted = !a->stopped && wanted_focus == w->info.wid && focus_tries < FOCUS_TRIES;
+    bool front = active == a->pid, unmoved = active == before_app;
+    uint32_t before = before_window, asked = before_wanted;
+    os_unfair_lock_unlock(&lock);
+    if (!wanted || (!unmoved && !front)) return;
+    if (front) {
+        uint32_t key = 0;
+        AXUIElementRef ax = copy_attr(a->ax, kAXFocusedWindowAttribute);
+        if (!ax) return;
+        _AXUIElementGetWindow(ax, &key);
+        CFRelease(ax);
+        if (key == w->info.wid || (key != before && key != asked)) return;
+    }
+    os_unfair_lock_lock(&lock);
+    if (!a->stopped && wanted_focus == w->info.wid) {
+        focus_tries++;
+        request(w, w->below ? MAKE_KEY | BELOW : MAKE_KEY);
+    }
+    os_unfair_lock_unlock(&lock);
+}
+
 // The app queue owns the deadlines. One timer covers all its windows, and
 // disappearing windows need no cancellation or retained callback context.
 static void settle_positions(App *a, bool flush) {
@@ -441,13 +523,15 @@ static void settle_positions(App *a, bool flush) {
                 if (w->radius_at < next) next = w->radius_at;
             } else {
                 w->radius_at = 0;
-                double radius = drawn_radius(read_radius(w->info.wid), w->quick_look);
-                if (radius >= 0 && radius != w->radius) {
-                    os_unfair_lock_lock(&lock);
-                    w->radius = radius;
-                    os_unfair_lock_unlock(&lock);
-                    hm_border_radius_changed(w->info.wid, radius);
-                }
+                refresh_corners(w->info.wid);
+            }
+        }
+        if (!flush && w->confirm_at) {
+            if (w->confirm_at > hm_now_ns()) {
+                if (w->confirm_at < next) next = w->confirm_at;
+            } else {
+                w->confirm_at = 0;
+                confirm_focus(w);
             }
         }
         if (!w->settle_at) continue;
@@ -797,7 +881,7 @@ static bool discover(App *a, AXUIElementRef ax, uint32_t *found) {
         release_window(w);
         return false;
     }
-    w->radius = drawn_radius(read_radius(wid), w->quick_look);
+    w->radius = -1;
     watch(a, ax, kAXTitleChangedNotification);
     os_unfair_lock_lock(&lock);
     if (a->hidden || a->stopped) {
@@ -809,6 +893,7 @@ static bool discover(App *a, AXUIElementRef ax, uint32_t *found) {
     a->windows = w;
     emit(w, HM_EV_WINDOW_CREATED, 0);
     os_unfair_lock_unlock(&lock);
+    refresh_corners(wid);
     if (found) *found = wid;
     return true;
 }
@@ -934,6 +1019,13 @@ static bool make_key(ProcessSerialNumber *psn, uint32_t wid) {
     return !post_record(psn, record) && !down;
 }
 
+// Tells an app that one of its windows is active now, or no longer.
+static bool set_active(ProcessSerialNumber *psn, uint32_t wid, bool on) {
+    uint8_t record[248] = {[4] = 248, [8] = 13, [138] = on ? 1 : 2};
+    memcpy(record + 60, &wid, sizeof wid);
+    return !post_record(psn, record);
+}
+
 static bool still_wanted(Window *w) {
     os_unfair_lock_lock(&lock);
     bool wanted = !w->app->stopped && wanted_focus == w->info.wid;
@@ -941,14 +1033,27 @@ static bool still_wanted(Window *w) {
     return wanted;
 }
 
-static void focus_window(Window *w) {
+static void focus_window(Window *w, bool below) {
     ProcessSerialNumber psn;
     uint32_t wid = w->info.wid;
     if (!still_wanted(w)) return;
-    bool single = front_process && post_record && process_number(w->info.pid, &psn)
-                  && !front_process(&psn, wid, 0x200) && make_key(&psn, wid);
+    bool known = front_process && post_record && process_number(w->info.pid, &psn);
+    if (known && below) {
+        // Inside one app only a raise moves the keyboard, unless its windows are told in turn.
+        os_unfair_lock_lock(&lock);
+        uint32_t key = active == w->info.pid && focused != wid ? focused : 0;
+        os_unfair_lock_unlock(&lock);
+        if (key && set_active(&psn, key, false)) {
+            // Some apps mix up the two when they come at once.
+            usleep(2000);
+            set_active(&psn, wid, true);
+        }
+    }
+    bool single = known && !front_process(&psn, wid, 0x200) && make_key(&psn, wid);
     if (!single && still_wanted(w))
         AXUIElementSetAttributeValue(w->app->ax, kAXFrontmostAttribute, kCFBooleanTrue);
+    // The two calls below bring the window to the front.
+    if (single && below) return;
     if (still_wanted(w)) AXUIElementSetAttributeValue(w->ax, kAXMainAttribute, kCFBooleanTrue);
     if (still_wanted(w)) AXUIElementPerformAction(w->ax, kAXRaiseAction);
 }
@@ -965,12 +1070,9 @@ static void raise_only(Window *w) {
     // In the active app AXRaise also transfers the keyboard. Bracket it with
     // window-local activation records, leaving the front process unchanged.
     if (!post_record || !process_number(w->info.pid, &psn)) return;
-    uint8_t record[248] = {[4] = 248, [8] = 13, [138] = 2};
-    memcpy(record + 60, &key, sizeof key);
-    if (post_record(&psn, record)) return;
+    if (!set_active(&psn, key, false)) return;
     AXUIElementPerformAction(w->ax, kAXRaiseAction);
-    record[138] = 1;
-    post_record(&psn, record);
+    set_active(&psn, key, true);
     make_key(&psn, key);
 }
 
@@ -989,8 +1091,14 @@ static void actions(Window *w, unsigned flags) {
             AXUIElementSetAttributeValue(w->ax, kAXMinimizedAttribute,
                                          minimize ? kCFBooleanTrue : kCFBooleanFalse);
     }
-    if (flags & MAKE_KEY) focus_window(w);
-    else if (flags & RAISE) raise_only(w);
+    if (flags & MAKE_KEY) {
+        w->below = flags & BELOW;
+        focus_window(w, w->below);
+        w->confirm_at = hm_now_ns() + CONFIRM_NS;
+        if (!w->app->settling) arm_settle(w->app, CONFIRM_NS);
+    } else if (flags & RAISE) {
+        raise_only(w);
+    }
     if (flags & (MAKE_KEY | RAISE)) {
         hm_border_raised(w->info.wid);
         hm_border_stack_dirty();
@@ -1046,6 +1154,7 @@ static void drain(void *ctx) {
             stop = a->stopped || defer_frame(w);
             os_unfair_lock_unlock(&lock);
             if (!stop && changed(w, f)) {
+                a->written_at = hm_now_ns();
                 apply(w, f);
 #ifdef HM_WINDOW_TEST
                 writes++;
@@ -1061,6 +1170,20 @@ static void drain(void *ctx) {
 #endif
 }
 
+// Which window has the keyboard is a quick question, and new windows announce themselves.
+static bool scan_waits(App *a) {
+    uint64_t now = hm_now_ns();
+    bool first = !a->scan_since;
+    if (!a->subscribed || now - a->written_at >= MOVING_NS || (!first && now - a->scan_since >= SCAN_LIMIT_NS)) {
+        a->scan_since = 0;
+        return false;
+    }
+    if (first) a->scan_since = now;
+    update_focus(a);
+    dispatch_source_set_timer(a->retry, dispatch_time(DISPATCH_TIME_NOW, MOVING_NS), DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
+    return true;
+}
+
 static void work(void *ctx) {
     App *a = ctx;
     unsigned tasks = dispatch_source_get_data(a->work);
@@ -1070,6 +1193,7 @@ static void work(void *ctx) {
         settle_positions(a, false);
     }
     if ((tasks & SCAN) && can_discover(a)) {
+        if (scan_waits(a)) return;
         bool complete = scan(a);
         if (!update_focus(a) || !complete) retry_later(a);
         else {
@@ -1172,8 +1296,10 @@ static App *track(id running) {
     dispatch_set_context(a->retry, a);
     dispatch_source_set_event_handler_f(a->work, work);
     dispatch_source_set_event_handler_f(a->retry, retry_scan);
+    os_unfair_lock_lock(&lock);
     a->next = apps;
     apps = a;
+    os_unfair_lock_unlock(&lock);
     dispatch_resume(a->work);
     dispatch_resume(a->retry);
     dispatch_source_merge_data(a->work, SCAN);
@@ -1210,6 +1336,8 @@ static void displays_changed(void) {
                               DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
 }
 
+static void read_displays(void);
+
 static void check_displays(void *unused) {
     (void)unused;
     void *pool = objc_autoreleasePoolPush();
@@ -1218,6 +1346,7 @@ static void check_displays(void *unused) {
     hm_drain_appkit();
     if (first) hm_clock_displays_changed();
     hm_border_displays_changed();
+    read_displays();
     os_unfair_lock_lock(&lock);
     for (App *a = apps; a; a = a->next)
         for (Window *w = a->windows; w; w = w->next) request(w, GEOMETRY | RECHECK);
@@ -1307,6 +1436,7 @@ int32_t hm_window_start(void) {
     dispatch_source_set_event_handler_f(display_timer, check_displays);
     dispatch_resume(display_timer);
     CGDisplayRegisterReconfigurationCallback(reconfigured, NULL);
+    read_displays();
     activate(get(id, ws, "frontmostApplication"));
     CFArrayRef running = get(CFArrayRef, ws, "runningApplications");
     for (CFIndex i = 0; i < CFArrayGetCount(running); ++i) {
@@ -1370,14 +1500,20 @@ static id screen_of(CFArrayRef screens, CGDirectDisplayID display, CGRect bounds
     return nil;
 }
 
-uint64_t hm_monitors(hm_monitor *out, size_t cap) {
+enum { DISPLAYS = 16 };
+static hm_monitor known[DISPLAYS];
+static size_t known_count;
+
+// Only the main thread may ask AppKit. The event loop gets what was found last.
+static void read_displays(void) {
+    hm_monitor out[DISPLAYS];
     void *pool = objc_autoreleasePoolPush();
     CFArrayRef screens = get(CFArrayRef, objc_getClass("NSScreen"), "screens");
-    CGDirectDisplayID displays[16], main = CGMainDisplayID();
+    CGDirectDisplayID displays[DISPLAYS], main = CGMainDisplayID();
     uint32_t found = 0;
-    if (CGGetActiveDisplayList(sizeof displays / sizeof *displays, displays, &found)) found = 0;
+    if (CGGetActiveDisplayList(DISPLAYS, displays, &found)) found = 0;
     size_t n = 0;
-    for (uint32_t i = 0; i < found && n < cap; ++i) {
+    for (uint32_t i = 0; i < found; ++i) {
         CGDirectDisplayID display = displays[i];
         if (CGDisplayMirrorsDisplay(display) != kCGNullDirectDisplay) continue;
         CGRect bounds = CGDisplayBounds(display);
@@ -1401,5 +1537,16 @@ uint64_t hm_monitors(hm_monitor *out, size_t cap) {
         };
     }
     objc_autoreleasePoolPop(pool);
+    os_unfair_lock_lock(&lock);
+    memcpy(known, out, n * sizeof *out);
+    known_count = n;
+    os_unfair_lock_unlock(&lock);
+}
+
+uint64_t hm_monitors(hm_monitor *out, size_t cap) {
+    os_unfair_lock_lock(&lock);
+    size_t n = known_count < cap ? known_count : cap;
+    memcpy(out, known, n * sizeof *out);
+    os_unfair_lock_unlock(&lock);
     return n;
 }

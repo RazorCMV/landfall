@@ -37,6 +37,11 @@ priv fn opt_apply(mut c: Config, name: str, value: str) fails { Bad } {
         return
     }
     match name {
+        "unbind" => {
+            let before = c.binds.len() + c.mouse_binds.len()
+            unbind(mut c, value)?
+            if c.binds.len() + c.mouse_binds.len() == before { fail Bad { why: "there is no such bind" } }
+        }
         "bezier" => bezier(mut c, value)?
         "animation" => animation(mut c, value)?
         "windowrule" | "windowrulev2" => {

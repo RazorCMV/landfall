@@ -4,6 +4,7 @@
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <os/lock.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -138,6 +139,7 @@ int64_t hm_ipc_request(const uint8_t *path, size_t path_len, const uint8_t *req,
         socklen_t len = sizeof(err);
         if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) || err) goto done;
     }
+    result = -2;
     if (!same_user(fd) || !send_all(fd, req, req_len, deadline) ||
         !send_all(fd, (const uint8_t *)"\n", 1, deadline)) goto done;
     size_t used = 0;
@@ -145,7 +147,7 @@ int64_t hm_ipc_request(const uint8_t *path, size_t path_len, const uint8_t *req,
         uint8_t extra;
         ssize_t n = used < cap ? recv(fd, out + used, cap - used, 0) : recv(fd, &extra, 1, 0);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        if (n == 0) result = (int64_t)used;
+        if (n == 0 && used) result = (int64_t)used;
         if (n <= 0 || used == cap) break;
         used += n;
     }
@@ -163,6 +165,9 @@ typedef struct {
     bool pending, replying;
 } client;
 
+// Only the main thread changes the clients. It does so under lock, because the event loop reads
+// their requests.
+static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static client clients[CLIENTS];
 static uint32_t next_id;
 static CFFileDescriptorRef listener;
@@ -196,8 +201,10 @@ static CFFileDescriptorRef watch(int fd, CFFileDescriptorCallBack callback, void
 
 static void disconnect(client *c) {
     drop(c->source);
+    os_unfair_lock_lock(&lock);
     free(c->bytes);
     *c = (client){0};
+    os_unfair_lock_unlock(&lock);
     if (!sweep) return;
     for (int i = 0; i < CLIENTS; i++)
         if (clients[i].source) return;
@@ -247,7 +254,9 @@ static void on_client(CFFileDescriptorRef source, CFOptionFlags types, void *inf
     if (c->used > REQUEST_LIMIT || (!c->used && !n)) {
         disconnect(c);
     } else if (end || !n) {
+        os_unfair_lock_lock(&lock);
         c->pending = true;
+        os_unfair_lock_unlock(&lock);
         hm_post(&(hm_event){.kind = HM_EV_IPC, .a = c->id});
     } else {
         CFFileDescriptorEnableCallBacks(source, kCFFileDescriptorReadCallBack);
@@ -294,30 +303,55 @@ static client *pending(uint32_t id) {
 }
 
 uint64_t hm_ipc_read(uint32_t id, uint8_t *buf, size_t cap) {
+    os_unfair_lock_lock(&lock);
     client *c = pending(id);
     // Never pass a truncated command to the dispatcher.
-    if (!c || c->used > cap) return 0;
-    if (c->used) memcpy(buf, c->bytes, c->used);
-    return c->used;
+    size_t used = c && c->used <= cap ? c->used : 0;
+    if (used) memcpy(buf, c->bytes, used);
+    os_unfair_lock_unlock(&lock);
+    return used;
+}
+
+typedef struct {
+    uint32_t id;
+    size_t len;
+    uint8_t *bytes;
+} answer;
+
+static void send_answer(void *ctx) {
+    answer a = *(answer *)ctx;
+    free(ctx);
+    client *c = pending(a.id);
+    if (!c) {
+        free(a.bytes);
+        return;
+    }
+    os_unfair_lock_lock(&lock);
+    free(c->bytes);
+    c->bytes = a.bytes;
+    c->used = a.len;
+    c->pending = false;
+    c->replying = true;
+    os_unfair_lock_unlock(&lock);
+    flush_reply(c);
 }
 
 void hm_ipc_reply(uint32_t id, const uint8_t *buf, size_t len) {
-    client *c = pending(id);
-    if (!c) return;
-    c->pending = false;
-    c->replying = true;
-    // Retain the unsent bytes across write callbacks after Blood returns.
-    if (len > REQUEST_LIMIT) {
-        free(c->bytes);
-        c->bytes = malloc(len);
+    if (!len) {
+        buf = (const uint8_t *)"\n";
+        len = 1;
     }
-    if (!len || !c->bytes) {
-        disconnect(c);
+    answer *a = malloc(sizeof *a);
+    uint8_t *bytes = malloc(len);
+    // Without memory the client is left to its deadline.
+    if (!a || !bytes) {
+        free(a);
+        free(bytes);
         return;
     }
-    memcpy(c->bytes, buf, len);
-    c->used = len;
-    flush_reply(c);
+    memcpy(bytes, buf, len);
+    *a = (answer){id, len, bytes};
+    hm_to_main(send_answer, a);
 }
 
 static void unlink_same(const char *path, const struct stat *original) {
@@ -361,7 +395,7 @@ static int start_listener(void) {
     return 0;
 }
 
-int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
+static int32_t listen_at(const uint8_t *path, size_t len) {
     if (listener) return 2;
     if (!address(&bound, path, len)) return -1;
     char name[sizeof(bound.sun_path) + sizeof(".lock")];
@@ -383,6 +417,23 @@ int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
     if (instance_lock >= 0) close(instance_lock);
     instance_lock = fd;
     return 0;
+}
+
+typedef struct {
+    const uint8_t *path;
+    size_t len;
+    int32_t result;
+} place;
+
+static void open_place(void *ctx) {
+    place *p = ctx;
+    p->result = listen_at(p->path, p->len);
+}
+
+int32_t hm_ipc_listen(const uint8_t *path, size_t len) {
+    place p = {path, len, -1};
+    hm_on_main(open_place, &p);
+    return p.result;
 }
 
 void hm_ipc_stop(void) {
