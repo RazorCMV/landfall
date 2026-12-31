@@ -127,10 +127,24 @@ priv fn bind_flags(key: str) -> Option<str> {
     .Some(flags.clone())
 }
 
-/// Hyprland starts a comment at any `#`.
+/// A line starting with `#` is a comment. Elsewhere, `#` starts a comment unless `##` escapes it.
 priv fn strip_comment(line: str) -> str {
-    let at = line.find("#") ?? line.len()
-    line[0..at]
+    if line.trim().starts_with("#") { return "" }
+    if !line.contains("#") { return line.clone() }
+    let out: str = ""
+    let i: u64 = 0
+    while i < line.len() {
+        let at = line.find_from("#", i) catch { NotFound => { break } }
+        out.push(line[i..at])
+        if at + 1 < line.len() && line.byte(at + 1) == '#' {
+            out.push("#")
+            i = at + 2
+        } else {
+            return out
+        }
+    }
+    out.push(line[i..])
+    out
 }
 
 priv fn is_name_byte(b: u8) -> bool {

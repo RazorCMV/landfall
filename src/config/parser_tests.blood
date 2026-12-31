@@ -29,6 +29,16 @@ test "comments, blank lines and CRLF" {
     assert p.config.general.gaps_in == 7.0
 }
 
+test "double hash escapes a literal hash" {
+    let p = parse("### banner ###\n################\nbind = ALT, x, exec, open 'http://a/##b' && echo hi\nbind = ALT, y, exec, echo #### # trailing\nbind = ALT, z, exec, echo a ### comment\nwindowrule = float, title:^foo##bar$$")
+    assert p.errors.len() == 0
+    assert p.config.binds.len() == 3
+    assert dispatch_text(p.config.binds[0].dispatch).args == "open 'http://a/#b' && echo hi"
+    assert dispatch_text(p.config.binds[1].dispatch).args == "echo ##"
+    assert dispatch_text(p.config.binds[2].dispatch).args == "echo a #"
+    assert p.config.rules.len() == 1 && p.config.rules[0].title == "^foo#bar$$"
+}
+
 test "nested and flat section forms" {
     let p = parse("general {\n gaps_in = 1\n gaps_out = 2\n border_size = 3\n layout = master\n resize_on_border = yes\n}\ndecoration:rounding = 4\ngeneral:gaps_in = 9")
     assert p.errors.len() == 0
@@ -171,6 +181,14 @@ test "mouse binds" {
     assert p.config.mouse_binds[1] == MouseBind { mods: hm.MOD_ALT | hm.MOD_SHIFT, button: 1, resize: true }
 }
 
+test "mouse binds with description flag" {
+    let p = parse("bindmd = ALT, mouse:272, Move window, movewindow\nbinddm = SUPER, mouse:273, Resize window, resizewindow")
+    assert p.errors.len() == 0
+    assert p.config.mouse_binds.len() == 2
+    assert p.config.mouse_binds[0] == MouseBind { mods: hm.MOD_ALT, button: 0, resize: false }
+    assert p.config.mouse_binds[1] == MouseBind { mods: hm.MOD_SUPER, button: 1, resize: true }
+}
+
 test "linux only keys are skipped without errors" {
     let p = parse("bind = , XF86AudioPlay, exec, x\nbindel = ,XF86AudioRaiseVolume, exec, x\nbind = SUPER, mouse_down, workspace, e+1\nbindl = , switch:Lid Switch, exec, x")
     assert p.errors.len() == 0
@@ -232,6 +250,17 @@ test "the newer match syntax" {
     assert p.config.rules[1].action == "center"
     assert p.config.rules[0].class == "kitty"
     assert p.config.rules[0].title == "^(a)$$"
+}
+
+test "a comma inside a match rule regex is reported as invalid" {
+    let p = parse("windowrule = match:class ^a{1,3}$$, float on")
+    assert p.errors.len() == 1 && p.config.rules.len() == 0
+    let q = parse("windowrule = match:class ^a,b$$, float on")
+    assert q.errors.len() == 1 && q.config.rules.len() == 0
+    let bad_re = parse("windowrule = match:class ^(unclosed, float on")
+    assert bad_re.errors.len() == 1 && bad_re.config.rules.len() == 0
+    let old = parse("windowrule = float, class:^a{1,3}$$")
+    assert old.errors.len() == 0 && old.config.rules.len() == 1 && old.config.rules[0].class == "^a{1,3}$$"
 }
 
 test "exec and exec-once fill exec_once" {
