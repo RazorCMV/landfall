@@ -44,7 +44,7 @@ priv struct Client {
     class: str
     title: str
     pid: i32
-    /// Hyprland's fullscreen mode: 0 none, 2 fullscreen.
+    /// Hyprland's fullscreen mode: 0 none, 1 maximize, 2 fullscreen.
     fullscreen: u32
 }
 
@@ -257,7 +257,7 @@ priv fn client_text(w: hm.WindowView) -> str {
 }
 
 priv fn fullscreen_mode(w: hm.WindowView) -> u32 {
-    if w.fullscreen { 2 } else { 0 }
+    w.fullscreen
 }
 
 priv fn workspaces(snap: hm.Snapshot, json: bool) -> str {
@@ -294,7 +294,7 @@ priv fn workspace(snap: hm.Snapshot, id: i32) -> Workspace {
     }
     let hasfullscreen = false
     for w in snap.windows {
-        if w.workspace == id && w.fullscreen { hasfullscreen = true }
+        if w.workspace == id && w.fullscreen != 0 { hasfullscreen = true }
     }
     Workspace { id, name: workspace_ref(id, special).name, monitor: "$monitor", monitor_id: monitor, windows, hasfullscreen }
 }

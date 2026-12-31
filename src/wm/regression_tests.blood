@@ -75,9 +75,9 @@ test "a floating window that becomes a tile ends another window's fullscreen" {
     let _ = open(mut st, 1)
     let _ = run(mut st, .Fullscreen(0))
     let _ = step(mut st, .WindowCreated(dialog(2, 300.0, 200.0)), 0)
-    assert view(st, 1).fullscreen && active(st) == 2
+    assert view(st, 1).fullscreen == 2 && active(st) == 2
     let _ = run(mut st, .ToggleFloating)
-    assert !view(st, 1).fullscreen && !at(st, 1).intersects(at(st, 2))
+    assert view(st, 1).fullscreen == 0 && !at(st, 1).intersects(at(st, 2))
     let c = at(st, 2)
     assert step(mut st, .MouseMoved { x: c.center_x(), y: c.center_y() }, 0).len() == 0 && active(st) == 2
 }
@@ -141,7 +141,7 @@ test "size and move rules never give an impossible rect" {
 
 test "off cancels a rule, and the later of move and center wins" {
     let v = ruled(["float", "fullscreen", "pseudo", "float off", "fullscreen off", "pseudo off"])
-    assert !v.floating && !v.fullscreen && v.rect.w > 900.0
+    assert !v.floating && v.fullscreen == 0 && v.rect.w > 900.0
     assert !ruled(["float off", "fullscreen off"]).floating
     assert ruled(["float on"]).floating
     assert ruled(["float", "move 10 20", "center"]).rect.x == 300.0
@@ -273,7 +273,20 @@ test "a silent window leaves fullscreen alone" {
     let st = silent_state("workspace 1 silent")
     let _ = run(mut st, .Fullscreen(0))
     let _ = step(mut st, .WindowCreated(quiet_win(2)), 0)
-    assert view(st, 1).fullscreen && active(st) == 1
+    assert view(st, 1).fullscreen == 2 && active(st) == 1
+}
+
+test "maximized window is reported as fullscreen 1 over IPC" {
+    let st = one_screen()
+    let _ = open(mut st, 1)
+    let _ = run(mut st, .Fullscreen(1))
+    assert hm.ipc.format(.ActiveWindow, snapshot(st), true).contains(r#""fullscreen":1"#)
+    assert hm.ipc.format(.ActiveWindow, snapshot(st), false).contains("\tfullscreen: 1\n")
+    assert hm.ipc.format(.Workspaces, snapshot(st), true).contains(r#""hasfullscreen":true"#)
+    let _ = run(mut st, .Fullscreen(0))
+    assert hm.ipc.format(.ActiveWindow, snapshot(st), true).contains(r#""fullscreen":2"#)
+    let _ = run(mut st, .Fullscreen(0))
+    assert hm.ipc.format(.ActiveWindow, snapshot(st), true).contains(r#""fullscreen":0"#)
 }
 
 test "a window of a hidden app waits outside the layout" {
@@ -284,7 +297,7 @@ test "a window of a hidden app waits outside the layout" {
     w.flags = STD + hm.WIN_HIDDEN
     assert step(mut st, .WindowCreated(w), 0).len() == 0
     assert step(mut st, .AppHidden(2), 0).len() == 0
-    assert view(st, 1).fullscreen && active(st) == 1 && rect(st, 2).is_none()
+    assert view(st, 1).fullscreen == 2 && active(st) == 1 && rect(st, 2).is_none()
     let _ = step(mut st, .AppShown(2), 0)
     assert rect(st, 2).is_some()
     assert_sound(st)

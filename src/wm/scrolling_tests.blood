@@ -222,7 +222,7 @@ test "fullscreen, floating and special workspaces" {
     let _ = run(mut st, .Fullscreen(0))
     assert at(st, 3) == hm.Rect { w: 1000.0, h: 800.0 }
     let _ = msg(mut st, "focus l")
-    assert active(st) == 2 && !view(st, 3).fullscreen
+    assert active(st) == 2 && view(st, 3).fullscreen == 0
     let _ = run(mut st, .Fullscreen(1))
     assert at(st, 2) == hm.layout.single(screen(1, 0.0, true).usable, st.cfg)
     let _ = run(mut st, .Fullscreen(1))

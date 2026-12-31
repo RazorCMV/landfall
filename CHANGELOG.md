@@ -5,6 +5,8 @@
 - Fixed: `##` in the config stands for one `#`. Before, everything after it was cut off.
 - Fixed: a `match:` rule whose regex is cut at a comma is reported. Before, it loaded and never matched.
 - Fixed: `bindmd`, a mouse bind with a description, works.
+- Fixed: `getoption -j` answers valid JSON for `scrolling:direction` and `scrolling:explicit_column_widths`.
+- Fixed: a maximized window has `"fullscreen": 1` in the JSON replies. Before, it had 2, like a fullscreen window.
 
 ## 0.4.1 (2026-12-31)
 
