@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (2026-12-31)
 
 - Fixed: windows stopped for half a second in the middle of a slide, at random. landfall asked macOS for the corner radius of a window in a way that could block for exactly 500 ms.
 - Fixed: keys and animations no longer wait for the borders. When macOS is slow to draw one, only the border is late.
@@ -29,11 +29,12 @@
 - Fixed: a refused dispatcher names the reason. Before, a bad argument was reported as an unknown dispatcher, and `workspace 500` answered `ok` and did nothing.
 - Fixed: a command fails with exit code 1 when landfall ends before it answers. Before, it printed an empty line and reported success.
 - Fixed: `landfall service status` says when landfall runs but does not answer.
+- Fixed: a command sent while landfall waits for Accessibility permission fails with exit code 1. Before, it printed the notice and reported success.
+- [Watch the 24-second intro](https://github.com/akunbeben/landfall/releases/download/v0.5.0/demo.mp4) to see how the scrolling layout works.
 
-## 0.4.1 (2026-12-31)
+## 0.4.1
 
-- Fixed: a command sent while landfall waits for Accessibility permission now fails with exit code 1. Before, it printed the notice and reported success.
-- [Watch the 24-second intro](https://github.com/akunbeben/landfall/releases/download/v0.4.1/demo.mp4) to see how the scrolling layout works.
+Never published. Its changes are part of 0.5.0.
 
 ## 0.4.0 (2026-12-30)
 
