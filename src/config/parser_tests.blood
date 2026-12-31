@@ -427,3 +427,9 @@ test "the newer match syntax takes the initial class and title" {
     assert p.config.rules[0].class == "^a$$" && p.config.rules[0].title == "^b$$"
     assert parse("windowrule = match:xwayland true, float on").config.rules.len() == 0
 }
+
+test "match inside a title pattern does not change window rule syntax" {
+    let p = parse("windowrule = float, title:^Mismatch: fichier introuvable$$")
+    assert p.errors.len() == 0 && p.config.rules.len() == 1
+    assert p.config.rules[0].title == "^Mismatch: fichier introuvable$$"
+}

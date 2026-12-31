@@ -147,7 +147,7 @@ priv fn matchers(value: str) -> Vec<str> {
 /// `action, class:regex, title:regex`, the old `action, regex`, and the newer
 /// `match:class regex, float on`. A rule with a matcher landfall cannot check is skipped.
 priv fn window_rule(mut c: Config, value: str) fails { Bad } {
-    if value.contains("match:") {
+    if fields(value).any({ part => part.starts_with("match:") }) {
         match_rule(mut c, value)?
         return
     }
