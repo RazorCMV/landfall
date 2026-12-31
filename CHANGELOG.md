@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Tabs between words in a window rule could make landfall ignore it.
 - Fixed: A title such as “Mismatch: fichier introuvable” could stop a window rule from loading.
 
 ## 0.5.0 (2026-12-31)
