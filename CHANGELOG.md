@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: An escaped double quote could split a batch command at a semicolon inside its argument.
+
 ## 0.5.0 (2026-12-31)
 
 - Fixed: windows stopped for half a second in the middle of a slide, at random. landfall asked macOS for the corner radius of a window in a way that could block for exactly 500 ms.
