@@ -47,6 +47,8 @@ case ${1:-} in
             security unlock-keychain -p "$lock" "$keychain"
             security import "$dir/key.p12" -k "$keychain" -P "${SIGNING_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
             security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$keychain" >/dev/null
+            # On macOS 15 codesign only looks at keychains on this list. Deleting it takes it off again.
+            security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
             set -- --keychain "$keychain"
         else
             security find-identity -p codesigning | grep -qi "$signer" || fail "the release key is not on this Mac."
