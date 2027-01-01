@@ -455,3 +455,42 @@ test "confirming keyboard focus during a scroll does not allocate or move the st
     assert st.os_focus == 30 && active(st) == 30 && seen(st) == before
     assert_sound(st)
 }
+
+/// The columns on screen are `stride` apart. A parked one is in a corner, off the row.
+priv fn assert_row(eng: hm.anim.Engine, n: u32, stride: f64) {
+    let seen: Option<hm.Placement> = .None
+    for wid in 1u32..=n {
+        let rect = eng.current(wid) ?? hm.Rect {}
+        if rect.y == 799.0 { continue }
+        if seen is .Some(p) {
+            assert hm.absf(rect.x - p.rect.x - (wid - p.wid).to_f64() * stride) <= 1.0
+        }
+        seen = .Some(hm.Placement { wid, rect })
+    }
+}
+
+test "quick steps keep the row together while columns enter and leave" {
+    for keys in [["r", "r", "r", "r"], ["r", "r", "l", "l"], ["r", "l", "r", "l"], ["r", "r", "r", "l"]] {
+        for gap in [1u64, 2, 4, 6, 9] {
+            let cfg = strip_cfg()
+            cfg.scrolling.column_width = 0.95
+            cfg.animations.rules = [hm.config.AnimRule { name: "windowsMove", speed: 1.8, curve: "default" }]
+            let st = State.new(cfg, [screen(1, 0.0, true)])
+            let eng = hm.anim.Engine.new(cfg.animations)
+            let frames: Vec<hm.Placement> = []
+            for id in 1u32..=7 { feed(mut eng, open(mut st, id), 0) }
+            for _ in 0..5 { feed(mut eng, msg(mut st, "focus l"), 0) }
+            eng.tick(LATER, mut frames)
+            let stride = at(st, 2).w + 14.0
+            for i in 0u64..=45 {
+                let now = LATER + i * 10_000_000
+                if i % gap == 0 && i / gap < keys.len() {
+                    feed(mut eng, msg(mut st, "focus ${keys[i / gap]}"), now)
+                }
+                eng.tick(now, mut frames)
+                assert_row(eng, 7, stride)
+            }
+            assert !eng.active()
+        }
+    }
+}

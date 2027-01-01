@@ -48,6 +48,9 @@ priv struct Shell {
     /// One display refresh period. Animations start this far in the past so that the frame
     /// sent right after an input already shows motion instead of the unchanged start rect.
     lead_ns: u64 = 0
+    /// When a frame sent now is on the display. Animations run on this time: ticks come a little
+    /// early or late, and windows would move by uneven steps.
+    shown: u64 = 0
     /// The frame clock just stopped. The statistics are told after the last frame is recorded.
     went_idle: bool = false
     /// The last self-made frame change passed to the core. macOS reports one change as a
@@ -206,10 +209,11 @@ priv fn sync_borders(mut sh: Shell) needs { hm.platform.Shim } {
     sh.ring_dirty = false
 }
 
-/// Sends the frames that are due now and runs the frame clock only while something moves.
-priv fn pump(mut sh: Shell, now: u64) needs { hm.platform.Shim } {
+/// Sends the frames for the display time `shown` and runs the frame clock only while something
+/// moves.
+priv fn pump(mut sh: Shell, shown: u64) needs { hm.platform.Shim } {
     let out = std.mem.take(mut sh.out)
-    sh.eng.tick(now, mut out)
+    sh.eng.tick(shown, mut out)
     sh.frames.clear()
     for p in out {
         sh.frames.push(hm.platform.RawFrame { wid: p.wid, x: p.rect.x, y: p.rect.y, w: p.rect.w, h: p.rect.h })
@@ -255,16 +259,24 @@ priv fn adopt_config(mut sh: Shell, cfg: hm.config.Config, now: u64) needs { hm.
 }
 
 priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { hm.platform.Shim, std.sys.Fs, std.sys.Stdio } {
-    let start = if now > sh.lead_ns { now - sh.lead_ns } else { now }
+    let start = if sh.shown > sh.lead_ns { sh.shown - sh.lead_ns } else { sh.shown }
+    for eff in effects {
+        match eff {
+            .Scroll { wid, path } => sh.eng.scroll(wid, path, start)
+            .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, start)
+            .Park { wid, via, rect, anim } => sh.eng.park(wid, via, rect, anim, start)
+            _ => {}
+        }
+    }
+    // The windows start to move first. An app that gets or loses the keyboard is busy for a while.
+    if sh.eng.needs_tick { pump(mut sh, sh.shown) }
     for eff in move effects {
         if sh.dry && !(eff is .Scroll { .. } | .Place { .. } | .Park { .. } | .Quit | .ReloadConfig) {
             if eff is .Focus(wid) && wid == 0 { dispatch(mut sh, .WindowFocused(0), now) }
             continue
         }
         match eff {
-            .Scroll { wid, path } => sh.eng.scroll(wid, path, start)
-            .Place { wid, rect, from, anim } => sh.eng.place(wid, rect, from, anim, start)
-            .Park { wid, via, rect, anim } => sh.eng.park(wid, via, rect, anim, start)
+            .Scroll { .. } | .Place { .. } | .Park { .. } => {}
             .Focus(wid) => {
                 hm.platform.Shim.focus_window(wid, 1)
                 // Nothing managed has the keyboard now. The core waits for this confirmation.
@@ -366,7 +378,7 @@ priv fn skip_unmanaged(mut sh: Shell, raw: hm.platform.RawEvent, now: u64) -> bo
     } else if k == hm.platform.EV_WINDOW_FOCUSED {
         // Focus left the managed windows.
         dispatch(mut sh, .WindowFocused(0), now)
-        if sh.eng.needs_tick { pump(mut sh, now) }
+        if sh.eng.needs_tick { pump(mut sh, sh.shown) }
         sync_borders(mut sh)
     }
     true
@@ -510,8 +522,9 @@ priv fn event_loop(s: Setup) -> u8 needs { hm.platform.Shim, std.sys.Fs, std.sys
         if hm.platform.Shim.next_event(mut raw, wait) == 0 { continue }
         let now = hm.platform.Shim.now_ns()
         let k = raw.kind
+        sh.shown = if k == hm.platform.EV_FRAME { raw.t_ns } else { hm.platform.Shim.frame_time() }
         if k == hm.platform.EV_FRAME {
-            pump(mut sh, now)
+            pump(mut sh, sh.shown)
             if sh.eng.scroll_finished { sync_borders(mut sh) }
             sh.stats.frame(now, hm.platform.Shim.now_ns() - now, sh.frames.len())
             end_run(mut sh)
@@ -556,7 +569,7 @@ priv fn event_loop(s: Setup) -> u8 needs { hm.platform.Shim, std.sys.Fs, std.sys
             }
         }
         // Apply the first frame now instead of waiting for the next display refresh.
-        if sh.eng.needs_tick { pump(mut sh, now) }
+        if sh.eng.needs_tick { pump(mut sh, sh.shown) }
         end_run(mut sh)
         sync_borders(mut sh)
         if sh.session_due == 0 && k != hm.platform.EV_MOUSE_MOVED && !sh.session_path.is_empty() {

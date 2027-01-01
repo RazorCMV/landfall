@@ -40,6 +40,10 @@ void hm_border_raised(uint32_t wid);
 // Main thread. Defer WindowServer queries until the frame clock stops.
 void hm_border_animating(bool active);
 
+// Thread-safe, does not wait. Motion may start soon: the display link takes up to two refreshes
+// to deliver its first tick, so it starts now.
+void hm_clock_warm(void);
+
 // A native left press owns its WindowServer target until release (wid = 0).
 void hm_window_press(uint32_t wid);
 

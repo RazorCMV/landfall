@@ -17,6 +17,8 @@ typedef struct {
 
 static os_unfair_lock keys_lock = OS_UNFAIR_LOCK_INIT;
 static binding keys[MOD_COUNT][KEY_COUNT];
+// Bit N: some key is bound with the modifiers N.
+static _Atomic uint32_t key_combos;
 static bool captured[KEY_COUNT];
 static CFMachPortRef input_tap, follow_tap;
 static _Atomic uint32_t mouse_combos[2];
@@ -185,6 +187,7 @@ int32_t hm_hotkey_register(uint32_t id, uint32_t mods, uint32_t keycode) {
     os_unfair_lock_lock(&keys_lock);
     keys[mods][keycode] = (binding){id, true};
     os_unfair_lock_unlock(&keys_lock);
+    key_combos |= 1u << mods;
     return 0;
 }
 
@@ -193,6 +196,7 @@ void hm_hotkey_clear(void) {
     os_unfair_lock_lock(&keys_lock);
     memset(keys, 0, sizeof(keys));
     os_unfair_lock_unlock(&keys_lock);
+    key_combos = 0;
 }
 
 static uint32_t modifiers(CGEventFlags flags) {
@@ -297,6 +301,12 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 
     if (type == kCGEventMouseMoved) {
         moved(event);
+        return event;
+    }
+    if (type == kCGEventFlagsChanged) {
+        // The modifiers of a bind go down some time before its key, and its key may start a motion.
+        uint32_t mods = modifiers(CGEventGetFlags(event));
+        if (mods && (key_combos | mouse_combos[0] | mouse_combos[1]) >> mods & 1) hm_clock_warm();
         return event;
     }
     if (type != kCGEventKeyDown && type != kCGEventKeyUp) return button_event(type, event);
@@ -446,6 +456,7 @@ static void join_input_loop(void) {
 int32_t hm_input_start(void) {
     if (input_tap) return 0;
     CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
+        CGEventMaskBit(kCGEventFlagsChanged) |
         CGEventMaskBit(kCGEventLeftMouseDown) | CGEventMaskBit(kCGEventRightMouseDown) |
         CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) |
         CGEventMaskBit(kCGEventLeftMouseUp) | CGEventMaskBit(kCGEventRightMouseUp);

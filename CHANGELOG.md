@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- Fixed: Tabs between words in a window rule could make landfall ignore it.
-- Fixed: A title such as “Mismatch: fichier introuvable” could stop a window rule from loading.
-- Fixed: An escaped double quote could split a batch command at a semicolon inside its argument.
+- Fixed: with quick steps in the scrolling layout, a column that came into view slid over the one beside it. Columns now stay side by side, however fast the keys come.
+- Windows of one app move together. Two browser windows used to take turns, so each of them stood still on every second refresh.
+- Windows start to move before the focus changes, and a slow focus change no longer stops them on the way.
+- Animations run on the time of the display, so every refresh moves a window by an even step. The pause after the first frame is gone.
+- Fixed: a terminal got its size again on every frame, and it could flash for a moment after every move.
+- Fixed: tabs between words in a window rule could make landfall ignore it.
+- Fixed: a title such as “Mismatch: fichier introuvable” could stop a window rule from loading.
+- Fixed: an escaped double quote could split a batch command at a semicolon inside its argument.
 
 ## 0.5.1 (2027-01-01)
 

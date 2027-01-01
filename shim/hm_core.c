@@ -4,11 +4,13 @@
 #include <dispatch/dispatch.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
+#include <mach/mach_time.h>
 #include <math.h>
 #include <objc/message.h>
 #include <os/lock.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -37,6 +39,17 @@ static bool waiting, ticking;
 // Guards the display link. Never held while one is made, which can take several refresh periods.
 static os_unfair_lock clock_lock = OS_UNFAIR_LOCK_INIT;
 static CVDisplayLinkRef display;
+static atomic_bool running;
+// The first tick of a display link comes one or two refreshes after its start, and an animation
+// would stand still that long after its first frame. So it runs on for a while after a motion.
+#define WARM_NS (3 * NSEC_PER_SEC)
+// The last tick: when it came, when its frame is on the display, and the time to the next one.
+// Ticks come up to 1 ms early or late. The time on the display is exact. Guarded by lock.
+#define TICK_SLACK_NS (NSEC_PER_MSEC)
+// How far ahead a tick is of its frame at 60 Hz. For the time before the first one.
+#define TICK_LEAD_NS (24 * NSEC_PER_MSEC)
+static struct { uint64_t at, shown, period; } last_tick;
+static uint64_t warm_until;
 static const int numbers[] = {SIGINT, SIGTERM, SIGHUP};
 enum { SIGNAL_COUNT = sizeof numbers / sizeof *numbers };
 static dispatch_source_t signals[SIGNAL_COUNT];
@@ -178,12 +191,36 @@ static void finish(void *unused) {
 
 void hm_main_stop(void) { hm_to_main(finish, NULL); }
 
+uint64_t hm_frame_time(void) {
+    uint64_t now = hm_now_ns();
+    os_unfair_lock_lock(&lock);
+    uint64_t at = last_tick.at + TICK_SLACK_NS, shown = last_tick.shown, period = last_tick.period;
+    os_unfair_lock_unlock(&lock);
+    if (!period) return now + TICK_LEAD_NS;
+    // The display goes on at its pace while the link rests.
+    return now > at ? shown + (now - at) / period * period : shown;
+}
+
+static void cool_down(void *unused);
+
 static CVReturn tick(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output,
                      CVOptionFlags in, CVOptionFlags *out, void *ctx) {
-    (void)link; (void)now; (void)output; (void)in; (void)out; (void)ctx;
+    (void)link; (void)now; (void)in; (void)out; (void)ctx;
+    static mach_timebase_info_data_t base;
+    if (!base.denom) mach_timebase_info(&base);
+    uint64_t at = hm_now_ns(), shown = output->hostTime * base.numer / base.denom;
+    uint64_t period = output->videoTimeScale
+        ? (uint64_t)output->videoRefreshPeriod * NSEC_PER_SEC / (uint64_t)output->videoTimeScale : 0;
     os_unfair_lock_lock(&lock);
-    if (ticking) enqueue(&(hm_event){.kind = HM_EV_FRAME, .t_ns = hm_now_ns()}, true);
+    last_tick.at = at;
+    last_tick.shown = shown;
+    last_tick.period = period;
+    if (ticking) enqueue(&(hm_event){.kind = HM_EV_FRAME, .t_ns = shown}, true);
+    bool cold = !ticking && at >= warm_until;
+    if (cold) warm_until = UINT64_MAX; // Asked once.
     os_unfair_lock_unlock(&lock);
+    // A link cannot be stopped from its own callback.
+    if (cold) dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), NULL, cool_down);
     return kCVReturnSuccess;
 }
 
@@ -205,9 +242,44 @@ static void discard_clock(CVDisplayLinkRef link) {
 }
 
 // Caller holds clock_lock.
+static bool run_clock(void) {
+    if (!running && display) running = CVDisplayLinkStart(display) == kCVReturnSuccess;
+    return running;
+}
+
+static void cool_down(void *unused) {
+    (void)unused;
+    os_unfair_lock_lock(&clock_lock);
+    os_unfair_lock_lock(&lock);
+    // A motion or a key may have come in between. The next tick then asks again.
+    bool cold = !ticking && warm_until == UINT64_MAX;
+    os_unfair_lock_unlock(&lock);
+    if (cold && running) {
+        CVDisplayLinkStop(display);
+        running = false;
+    }
+    os_unfair_lock_unlock(&clock_lock);
+}
+
+static void warm_up(void *unused) {
+    (void)unused;
+    os_unfair_lock_lock(&clock_lock);
+    run_clock();
+    os_unfair_lock_unlock(&clock_lock);
+}
+
+void hm_clock_warm(void) {
+    os_unfair_lock_lock(&lock);
+    warm_until = hm_now_ns() + WARM_NS;
+    os_unfair_lock_unlock(&lock);
+    if (!running) dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), NULL, warm_up);
+}
+
+// Caller holds clock_lock.
 static void set_ticking(bool on) {
     os_unfair_lock_lock(&lock);
     ticking = on;
+    warm_until = hm_now_ns() + WARM_NS;
     if (!on) {
         size_t keep = 0;
         for (size_t i = 0; i < count; ++i)
@@ -226,8 +298,7 @@ void hm_frame_clock(int32_t on) {
         return;
     }
     set_ticking(on);
-    if (!on) CVDisplayLinkStop(display);
-    else if (CVDisplayLinkStart(display) != kCVReturnSuccess) set_ticking(on = false);
+    if (on && !run_clock()) set_ticking(on = false);
     os_unfair_lock_unlock(&clock_lock);
     hm_to_main(animating, on ? &ticking : NULL);
 }
@@ -239,7 +310,11 @@ void hm_clock_displays_changed(void) {
     os_unfair_lock_lock(&clock_lock);
     CVDisplayLinkRef old = display;
     display = next;
-    bool stopped = ticking && (!next || CVDisplayLinkStart(next) != kCVReturnSuccess);
+    running = false;
+    os_unfair_lock_lock(&lock);
+    last_tick.period = 0;
+    os_unfair_lock_unlock(&lock);
+    bool stopped = ticking && !run_clock();
     if (stopped) set_ticking(false);
     os_unfair_lock_unlock(&clock_lock);
     discard_clock(old);
@@ -307,6 +382,7 @@ static void stop_modules(void *unused) {
     os_unfair_lock_lock(&clock_lock);
     CVDisplayLinkRef old = display;
     display = NULL;
+    running = false;
     os_unfair_lock_unlock(&clock_lock);
     discard_clock(old);
     hm_ipc_stop();

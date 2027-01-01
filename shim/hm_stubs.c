@@ -49,6 +49,8 @@ WEAK void hm_close_window(uint32_t wid) { (void)wid; }
 WEAK void hm_minimize_window(uint32_t wid, int32_t on) { (void)wid; (void)on; }
 WEAK uint64_t hm_monitors(hm_monitor *out, size_t cap) { (void)out; (void)cap; return 0; }
 WEAK void hm_frame_clock(int32_t on) { (void)on; }
+WEAK uint64_t hm_frame_time(void) { return 0; }
+WEAK void hm_clock_warm(void) {}
 WEAK int32_t hm_hotkey_register(uint32_t id, uint32_t mods, uint32_t keycode) { (void)id; (void)mods; (void)keycode; return 0; }
 WEAK void hm_hotkey_clear(void) {}
 WEAK void hm_mouse_binds(uint32_t left, uint32_t right) { (void)left; (void)right; }

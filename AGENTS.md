@@ -49,7 +49,8 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 ## Performance rules
 
 - Nothing on the event loop may wait on another app, on AppKit or on the window server. Accessibility calls to other apps run on shim-owned queues with short messaging timeouts.
-- The queue of an app carries its frames. Anything slow on it stops its windows in the middle of a slide, so window server queries run on another queue and use a connection of their own.
+- The queue of an app carries its frames. Anything slow on it stops its windows in the middle of a slide, so window server queries run on another queue and use a connection of their own. Giving a window the keyboard, raising it and asking who has the keyboard go to the side queue of the app.
+- `landfall stats` counts the frames that landfall sent. An app can still be late with them, so judge smoothness by what the window server reports (`tools/winpos`), with real apps.
 - Per-frame paths (animation tick, frame application, mouse drag) do not allocate in steady state. Reuse buffers.
 - Never send an Accessibility write that would not change anything.
 

@@ -102,6 +102,7 @@ pub shareable extern service Shim {
     fn monitors(mut out: [RawMonitor]) -> u64 = "hm_monitors"
 
     fn frame_clock(on: i32) = "hm_frame_clock"
+    fn frame_time() -> u64 = "hm_frame_time"
 
     fn hotkey_register(id: u32, mods: u32, keycode: u32) -> i32 = "hm_hotkey_register"
     fn hotkey_clear() = "hm_hotkey_clear"

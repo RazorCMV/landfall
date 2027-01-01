@@ -104,13 +104,9 @@ priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, 
         if e.tracks[i].running && (e.tracks[i].rest.is_some() || (viewport.is_some() && e.tracks[i].viewport.is_some())) {
             from = .None
         }
-        // Already parked there.
-        if !e.tracks[i].running && rest == .Some(e.tracks[i].to) {
-            // Both sides can share a safe parking corner on a multi-display desktop.
-            let .Some(bounds) = viewport else { return }
-            let .Some(origin) = from else { return }
-            if (origin.x < bounds.min_x && rect.x < bounds.min_x) || (origin.x > bounds.max_x && rect.x > bounds.max_x) { return }
-        }
+        // Already parked there. A column goes on all the same: when the next step turns it into
+        // view before the row has come to rest, it has to start beside the others.
+        if !e.tracks[i].running && viewport.is_none() && rest == .Some(e.tracks[i].to) { return }
         if plan is .Some(_) && from.is_none() {
             // The same goal again must not restart the clock. An idle window may still pop in.
             if e.tracks[i].to == rect && e.tracks[i].rest == rest && (e.tracks[i].running || kind != .Open) { return }
@@ -196,8 +192,15 @@ pub fn Engine.tick(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
 /// A leaving or passing column still needs its ring until the final frame.
 pub fn Engine.include_scrolling(e: Engine, mut ids: Vec<u32>) {
     for t in e.tracks {
-        if t.viewport.is_some() && !ids.contains(t.wid) { ids.push(t.wid) }
+        if t.viewport is .Some(bounds) {
+            if crosses(t, bounds) && !ids.contains(t.wid) { ids.push(t.wid) }
+        }
     }
+}
+
+/// False for a column that moves along with the row but stays beyond one side of the view.
+priv fn crosses(t: Track, bounds: hm.ScrollBounds) -> bool {
+    !((t.from.x < bounds.min_x && t.to.x < bounds.min_x) || (t.from.x > bounds.max_x && t.to.x > bounds.max_x))
 }
 
 /// True while any window still has frames to emit.

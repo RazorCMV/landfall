@@ -33,7 +33,7 @@ enum {
     HM_EV_MOUSE_DOWN = 14,        // x, y, a = button (0 left, 1 right), b = mods, wid = window under cursor. Only for a combination of hm_mouse_binds.
     HM_EV_MOUSE_DRAG = 15,        // x, y, a = button, b = mods. Coalesced: at most one pending.
     HM_EV_MOUSE_UP = 16,          // x, y, a = button. b = 1 when it ends a swallowed mouse-bind gesture. b = 0 for an ordinary left release: passed through, reported so a native window drag can be finished.
-    HM_EV_FRAME = 17,             // t_ns. One per display refresh while hm_frame_clock(1). Coalesced.
+    HM_EV_FRAME = 17,             // t_ns = when a frame sent now is on the display. One per display refresh while hm_frame_clock(1). Coalesced.
     HM_EV_IPC = 18,               // a = client id. Read the request with hm_ipc_read.
     HM_EV_QUIT = 19,              // SIGINT / SIGTERM
     HM_EV_NATIVE_FULLSCREEN = 20, // wid, a = 1 entered, 0 left
@@ -129,6 +129,9 @@ uint64_t hm_monitors(hm_monitor *out, size_t cap); // count written
 
 // ---- frame clock (hm_core.c) ----
 void hm_frame_clock(int32_t on);
+// When a frame sent now is on the display, in the time of hm_now_ns. Every call between two
+// refreshes gives the same time, and it steps with the t_ns of HM_EV_FRAME.
+uint64_t hm_frame_time(void);
 
 // ---- input (hm_input.c) ----
 // keycode is a macOS virtual keycode (kVK_*). A registered combination is swallowed.

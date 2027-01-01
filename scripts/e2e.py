@@ -518,7 +518,12 @@ def motion(watch, wid, start, end):
             back = max(back, (a - b) if t >= o else (b - a))
         prev = r
     paced = (times[-1] - times[0]) / 1e6
+    # These animations are linear, so the same step should follow every refresh. The first and the
+    # last one are cut by the ends, and after a dropped frame comes a double one.
+    hops = [far(a[:2], b[:2]) for (_, a), (_, b) in zip(steps[1:-2], steps[2:-1])]
+    usual = statistics.median(hops) if hops else 0
     return {
+        "uneven": statistics.pstdev(h for h in hops if h < 1.5 * usual) if len(hops) > 4 and usual > 4 else None,
         "off_row": off_row,
         "lag": (first - start) / 1e6,
         "span": span,
@@ -537,6 +542,9 @@ def report_motion(label, moves):
     number(label, f"duration {med('span'):.0f} ms, first move after {med('lag'):.1f} ms (worst {worst('lag'):.1f}), "
                   f"{med('rate'):.0f} positions/s (lowest {slowest:.0f}), largest gap {worst('gap'):.0f} ms, "
                   f"largest step back {worst('back'):g} pt, {len(moves)} motions")
+    uneven = [m["uneven"] for m in moves if m["uneven"] is not None]
+    if uneven:
+        number(f"{label}, steps", f"differ by {statistics.median(uneven):.2f} pt, worst motion {max(uneven):.2f} pt")
     with case(f"{label}: duration near {ANIM_MS} ms") as c:
         c.note = f"{med('span'):.0f} ms"
         need(abs(med("span") - ANIM_MS) <= 100, c.note)
@@ -2213,6 +2221,49 @@ def scrollmotion():
             key_latency(s, f"scroll step, animations {'on' if anim else 'off'}", [F18 if i % 2 else F19 for i in range(30)], 0.2 if anim else 0.08)
 
 
+def row_errors(watch, wids, stride, start, end):
+    """How far columns in view were from standing side by side, each time the row held still for a
+    moment. Their app moves them one after the other, so between two writes the row is never straight.
+    """
+    times = sorted({t for wid in wids for t, _ in watch.between(wid, start, end)})
+    off = []
+    for t, after in zip(times, times[1:] + [end]):
+        # Out of rest, macOS shows the first window one refresh before the others.
+        if after - t < 4e6 or t - times[0] < 1.5e6 * FRAME_MS:
+            continue
+        row = [(i, r) for i, r in enumerate(watch.before(wid, t + 1) for wid in wids) if not parked(r) and visible(r)[0] > STRIP]
+        off += [abs(b[0] - a[0] - (j - i) * stride) for (i, a), (j, b) in zip(row, row[1:])]
+    return off
+
+
+def quicksteps():
+    """Steps that come while the row still moves, as when a key is pressed fast or held down."""
+    width = 0.95
+    with Session(6, anim=True, live=False, anim_ms=180, extra=TAPE.format(width=width)) as s:
+        order = s.wids()
+        go(s, order, 1)
+        seats = s.real()
+        # Of a full column and the sliver beside it, wherever the view stands.
+        stride = seats[order[2]][0] - seats[order[1]][0]
+        need(0 < stride < FULL[2], f"columns 2 and 3 are not side by side: {seats}")
+        for pause in (0.04, 0.07, 0.11):
+            with case(f"quick steps: columns stay side by side with {pause * 1000:.0f} ms between steps") as c:
+                off = []
+                for steps in ("rrrr", "llll", "rrll"):
+                    go(s, order, 1 if steps[0] == "r" else 5)
+                    with Watch(s) as w:
+                        start = now_ns()
+                        for d in steps:
+                            s.send("layoutmsg", "focus", d)
+                            time.sleep(pause)
+                        time.sleep(0.35)
+                    off += row_errors(w, order, stride, start, now_ns())
+                need(len(off) > 10, f"only {len(off)} moments with two columns in view")
+                c.note = f"worst {max(off):.0f} pt, off in {sum(x > TOL for x in off)} of {len(off)} moments"
+                number(f"quick steps, {pause * 1000:.0f} ms apart", c.note)
+                need(max(off) <= TOL, c.note)
+
+
 # The shim reads a window back this long after its last frame.
 SETTLE_MS = 70
 
@@ -2309,7 +2360,7 @@ def idle():
             need(later - cpu < 0.02, c.note)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, displays, floating, layouts, closing, leaving, nativefs, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, slides, latency, smoothness, moveonly, slowapp, readback, idle]
+SCENARIOS = [tiling, focus, movement, workspaces, displays, floating, layouts, closing, leaving, nativefs, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, quicksteps, slides, latency, smoothness, moveonly, slowapp, readback, idle]
 
 
 def main():

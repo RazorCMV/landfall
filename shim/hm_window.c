@@ -40,6 +40,14 @@ struct window {
     unsigned pending;
     hm_frame frame;
     hm_frame applied;
+    // A size that the app did not take although there was room, and the size it has instead.
+    CGSize refused, kept;
+    bool ask_again;
+    // For one round of drain: the frame to write, how its move went, and what comes after the frames.
+    hm_frame goal;
+    bool due;
+    AXError moved;
+    unsigned todo;
     uint64_t suppress_until, settle_at, radius_at, confirm_at;
     double radius;
     bool quick_look, below;
@@ -54,13 +62,15 @@ struct app {
     pid_t pid;
     CFStringRef name, bundle;
     Window *windows;
-    dispatch_queue_t queue;
+    // queue carries the frames and owns the window list. side is for the keyboard and for raising:
+    // the app can take 30 ms to answer there, and its windows would stop in the middle of a slide.
+    dispatch_queue_t queue, side;
     dispatch_source_t work, retry, settle;
     AXUIElementRef ax;
     AXObserverRef observer;
     CFArrayRef attributes;
     unsigned retries;
-    bool stopped, hidden, subscribed;
+    bool stopped, hidden, subscribed, asking;
     bool enhanced, settling;
     // The last frame written, and since when a scan waits for the motion to end. 0: none waits.
     uint64_t enhanced_until, written_at, scan_since;
@@ -292,6 +302,15 @@ uint64_t hm_window_app_id(uint32_t wid, uint8_t *buf, size_t cap) {
 
 uint64_t hm_window_app_name(uint32_t wid, uint8_t *buf, size_t cap) {
     return string_get(wid, buf, cap, 2);
+}
+
+// False when the app is gone. Under lock, so nothing comes to the side queue after finish_side.
+static bool on_side(App *a, void *ctx, dispatch_function_t work) {
+    os_unfair_lock_lock(&lock);
+    bool there = !a->stopped;
+    if (there) dispatch_async_f(a->side, ctx, work);
+    os_unfair_lock_unlock(&lock);
+    return there;
 }
 
 static void request(Window *w, unsigned flags) {
@@ -539,11 +558,14 @@ static bool still_current(Window *w, hm_frame f) {
     return current;
 }
 
-static bool center_visible(double x, double y, CGSize size) {
-    CGPoint center = {x + size.width / 2, y + size.height / 2};
+static bool on_display(double x, double y) {
     CGDirectDisplayID display;
     uint32_t count = 0;
-    return !CGGetDisplaysWithPoint(center, 1, &display, &count) && count;
+    return !CGGetDisplaysWithPoint(CGPointMake(x, y), 1, &display, &count) && count;
+}
+
+static bool center_visible(double x, double y, CGSize size) {
+    return on_display(x + size.width / 2, y + size.height / 2);
 }
 
 // Where another display continues below, macOS holds on to the bottom edge of a window: it
@@ -558,13 +580,16 @@ static double sticky_detour(hm_frame f, CGRect display) {
     return f.h + above - STICKY - 1;
 }
 
+// The display with the bottom edge of f, when another one continues below it. A terminal that
+// rounds its height up looks the same, and the way round would make it flash after every motion.
 static bool display_under(hm_frame f, CGRect *bounds) {
-    CGDirectDisplayID display;
+    CGDirectDisplayID display, below;
     uint32_t count = 0;
     CGPoint bottom = {f.x + f.w / 2, f.y + f.h - 1};
     if (CGGetDisplaysWithPoint(bottom, 1, &display, &count) || !count) return false;
     *bounds = CGDisplayBounds(display);
-    return true;
+    bottom.y = CGRectGetMaxY(*bounds) + 1;
+    return !CGGetDisplaysWithPoint(bottom, 1, &below, &count) && count;
 }
 
 static void arm_settle(App *a, int64_t delay) {
@@ -580,6 +605,8 @@ static void confirm_focus(Window *w) {
     os_unfair_lock_lock(&lock);
     bool wanted = !a->stopped && wanted_focus == w->info.wid && focus_tries < FOCUS_TRIES;
     bool front = active == a->pid, unmoved = active == before_app;
+    // The app has said so already.
+    if (front && focused == w->info.wid) wanted = false;
     uint32_t before = before_window, asked = before_wanted;
     os_unfair_lock_unlock(&lock);
     if (!wanted || (!unmoved && !front)) return;
@@ -596,6 +623,20 @@ static void confirm_focus(Window *w) {
         focus_tries++;
         request(w, w->below ? MAKE_KEY | BELOW : MAKE_KEY);
     }
+    os_unfair_lock_unlock(&lock);
+}
+
+static void refuse(Window *w, CGSize asked, hm_window_info now) {
+    w->refused = asked;
+    w->kept = CGSizeMake(now.w, now.h);
+}
+
+// What the window made of a write in settle_positions.
+static void read_back(Window *w, hm_window_info *now) {
+    w->suppress_until = hm_now_ns() + SETTLE_NS;
+    if (read_info(w, now)) return;
+    os_unfair_lock_lock(&lock);
+    if (!w->app->stopped) request(w, GEOMETRY);
     os_unfair_lock_unlock(&lock);
 }
 
@@ -649,25 +690,22 @@ static void settle_positions(App *a, bool flush) {
                 set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
                 s.height = f.h;
                 set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &s);
-                w->suppress_until = hm_now_ns() + SETTLE_NS;
-                if (!read_info(w, &now)) {
-                    os_unfair_lock_lock(&lock);
-                    if (!a->stopped) request(w, GEOMETRY);
-                    os_unfair_lock_unlock(&lock);
-                }
+                read_back(w, &now);
+                if (now.h > f.h) refuse(w, s, now); // It was not the edge.
             }
+        } else if (w->ask_again && !held && w->refused.width == f.w && w->refused.height == f.h &&
+                   still_current(w, f)) {
+            // The motion did not repeat the size, and the app may only have been busy.
+            set_value(w, kAXSizeAttribute, kAXValueCGSizeType, &w->refused);
+            read_back(w, &now);
+            w->kept = CGSizeMake(now.w, now.h);
         }
-        w->stuck = false;
+        w->stuck = w->ask_again = false;
         if (!dragging && (now.x != f.x || now.y != f.y) &&
             center_visible(f.x, f.y, CGSizeMake(f.w, f.h)) && still_current(w, f)) {
             CGPoint p = {f.x, f.y};
             set_value(w, kAXPositionAttribute, kAXValueCGPointType, &p);
-            w->suppress_until = hm_now_ns() + SETTLE_NS;
-            if (!read_info(w, &now)) {
-                os_unfair_lock_lock(&lock);
-                if (!a->stopped) request(w, GEOMETRY);
-                os_unfair_lock_unlock(&lock);
-            }
+            read_back(w, &now);
         }
         publish_info(w, now, !dragging, dragging);
     }
@@ -691,15 +729,36 @@ static bool interrupted(Window *w) {
     return held;
 }
 
-static void apply(Window *w, hm_frame f) {
+// A terminal keeps to whole characters. Asking it again on every frame costs three more calls.
+static bool resizes(const Window *w, hm_frame f) {
+    hm_window_info i = w->info;
+    if (i.w == f.w && i.h == f.h) return false;
+    return w->refused.width != f.w || w->refused.height != f.h || w->kept.width != i.w || w->kept.height != i.h;
+}
+
+// An accepted move. Chromium can block the next AX read for a full display refresh, so this
+// follows the accepted position until the last frame has settled.
+static void follow_move(Window *w, hm_frame f) {
+    hm_window_info now = w->info;
+    w->applied = f;
+    w->retries = 0;
+    w->settle_at = hm_now_ns() + SETTLE_NS;
+    if (!w->app->settling) arm_settle(w->app, SETTLE_NS);
+    now.x = f.x;
+    now.y = f.y;
+    publish_info(w, now, true, false);
+}
+
+// moved: slide_together has sent the position already.
+static void apply(Window *w, hm_frame f, bool moved) {
     hm_window_info i = w->info;
     bool move = i.x != f.x || i.y != f.y;
-    bool size = i.w != f.w || i.h != f.h;
+    bool size = resizes(w, f);
     CGPoint p = {f.x, f.y};
     CGSize s = {f.w, f.h};
     // AppKit can silently refuse to shrink a parked window. Only shrink
     // before moving if the smaller frame would still be on a display.
-    AXError resize = 0, position = 0;
+    AXError resize = 0, position = moved ? w->moved : 0;
     bool size_last = size, paused = false;
     if (size && move && (f.w < i.w || f.h < i.h)) {
         CGSize smaller = {fmin(i.w, f.w), fmin(i.h, f.h)};
@@ -709,7 +768,7 @@ static void apply(Window *w, hm_frame f) {
             paused = interrupted(w);
         }
     }
-    if (move && !paused) {
+    if (move && !paused && !moved) {
         position = set_value(w, kAXPositionAttribute, kAXValueCGPointType, &p);
         if (size_last) paused = interrupted(w);
     }
@@ -717,15 +776,7 @@ static void apply(Window *w, hm_frame f) {
 
     hm_window_info now = i;
     if (!size && !position) {
-        // Chromium can block the next AX read for a full display refresh.
-        // Follow the accepted position until the last frame has settled.
-        w->applied = f;
-        w->retries = 0;
-        w->settle_at = hm_now_ns() + SETTLE_NS;
-        if (!w->app->settling) arm_settle(w->app, SETTLE_NS);
-        now.x = f.x;
-        now.y = f.y;
-        publish_info(w, now, true, false);
+        follow_move(w, f);
         return;
     }
     w->settle_at = 0;
@@ -750,7 +801,12 @@ static void apply(Window *w, hm_frame f) {
     CGRect display;
     w->stuck = w->applied.wid && size && now.h > f.h && now.h == i.h &&
                display_under(f, &display) && sticky_detour(f, display) > 0;
-    if (w->stuck) {
+    // AppKit cuts a window off at the edge of the screen, and a parked one refuses most sizes. Only
+    // where the whole window has room does the answer hold for other places too.
+    w->ask_again = w->applied.wid && size && !w->stuck && (now.w != f.w || now.h != f.h) &&
+                   on_display(now.x, now.y) && on_display(now.x + f.w - 1, now.y + f.h - 1);
+    refuse(w, w->ask_again ? s : CGSizeZero, now);
+    if (w->stuck || w->ask_again) {
         // The detour shows for a moment, so it waits for the last frame of an animation.
         w->settle_at = hm_now_ns() + SETTLE_NS;
         if (!w->app->settling) arm_settle(w->app, SETTLE_NS);
@@ -1095,13 +1151,15 @@ static bool scan(App *a) {
     return complete;
 }
 
-static bool update_focus(App *a) {
+static bool in_front(App *a) {
     os_unfair_lock_lock(&lock);
     bool front = !a->stopped && active == a->pid;
     os_unfair_lock_unlock(&lock);
-    if (!front || !a->observer) return true;
-    AXUIElementRef ax = NULL;
-    AXError err = AXUIElementCopyAttributeValue(a->ax, kAXFocusedWindowAttribute, (CFTypeRef *)&ax);
+    return front;
+}
+
+// Takes over ax, the answer of the app to which window has the keyboard.
+static bool take_focus(App *a, AXUIElementRef ax, AXError err) {
     if (err == kAXErrorCannotComplete) return false;
     uint32_t wid = 0;
     bool complete = !ax || discover(a, ax, &wid);
@@ -1112,6 +1170,37 @@ static bool update_focus(App *a) {
     if (!a->stopped && active == a->pid) focus_changed(wid);
     os_unfair_lock_unlock(&lock);
     return true;
+}
+
+static bool update_focus(App *a) {
+    if (!in_front(a) || !a->observer) return true;
+    AXUIElementRef ax = NULL;
+    AXError err = AXUIElementCopyAttributeValue(a->ax, kAXFocusedWindowAttribute, (CFTypeRef *)&ax);
+    return take_focus(a, ax, err);
+}
+
+// The same without holding up the frames: the question waits on the side queue.
+typedef struct {
+    App *app;
+    AXUIElementRef ax;
+    AXError err;
+} Answer;
+
+static void focus_answered(void *ctx) {
+    Answer *answer = ctx;
+    answer->app->asking = false;
+    take_focus(answer->app, answer->ax, answer->err);
+    free(answer);
+}
+
+static void ask_focus(void *ctx) {
+    App *a = ctx;
+    Answer *answer = calloc(1, sizeof *answer);
+    answer->app = a;
+    answer->err = kAXErrorCannotComplete;
+    if (in_front(a))
+        answer->err = AXUIElementCopyAttributeValue(a->ax, kAXFocusedWindowAttribute, (CFTypeRef *)&answer->ax);
+    dispatch_async_f(a->queue, answer, focus_answered);
 }
 
 static void retry_scan(void *ctx) {
@@ -1149,22 +1238,30 @@ static bool set_active(ProcessSerialNumber *psn, uint32_t wid, bool on) {
     return !post_record(psn, record);
 }
 
-static bool still_wanted(Window *w) {
+// What to do with a window. It is carried out on the side queue and can outlive the window.
+typedef struct {
+    App *app;
+    AXUIElementRef ax;
+    uint32_t wid;
+    unsigned flags;
+} Order;
+
+static bool still_wanted(const Order *o) {
     os_unfair_lock_lock(&lock);
-    bool wanted = !w->app->stopped && wanted_focus == w->info.wid;
+    bool wanted = !o->app->stopped && wanted_focus == o->wid;
     os_unfair_lock_unlock(&lock);
     return wanted;
 }
 
-static void focus_window(Window *w, bool below) {
+static void focus_window(const Order *o, bool below) {
     ProcessSerialNumber psn;
-    uint32_t wid = w->info.wid;
-    if (!still_wanted(w)) return;
-    bool known = front_process && post_record && process_number(w->info.pid, &psn);
+    uint32_t wid = o->wid;
+    if (!still_wanted(o)) return;
+    bool known = front_process && post_record && process_number(o->app->pid, &psn);
     if (known && below) {
         // Inside one app only a raise moves the keyboard, unless its windows are told in turn.
         os_unfair_lock_lock(&lock);
-        uint32_t key = active == w->info.pid && focused != wid ? focused : 0;
+        uint32_t key = active == o->app->pid && focused != wid ? focused : 0;
         os_unfair_lock_unlock(&lock);
         if (key && set_active(&psn, key, false)) {
             // Some apps mix up the two when they come at once.
@@ -1173,70 +1270,146 @@ static void focus_window(Window *w, bool below) {
         }
     }
     bool single = known && !front_process(&psn, wid, 0x200) && make_key(&psn, wid);
-    if (!single && still_wanted(w))
-        AXUIElementSetAttributeValue(w->app->ax, kAXFrontmostAttribute, kCFBooleanTrue);
+    if (!single && still_wanted(o))
+        AXUIElementSetAttributeValue(o->app->ax, kAXFrontmostAttribute, kCFBooleanTrue);
     // The two calls below bring the window to the front.
     if (single && below) return;
-    if (still_wanted(w)) AXUIElementSetAttributeValue(w->ax, kAXMainAttribute, kCFBooleanTrue);
-    if (still_wanted(w)) AXUIElementPerformAction(w->ax, kAXRaiseAction);
+    if (still_wanted(o)) AXUIElementSetAttributeValue(o->ax, kAXMainAttribute, kCFBooleanTrue);
+    if (still_wanted(o)) AXUIElementPerformAction(o->ax, kAXRaiseAction);
 }
 
-static void raise_only(Window *w) {
+static void raise_only(const Order *o) {
     os_unfair_lock_lock(&lock);
-    uint32_t key = active == w->app->pid ? focused : 0;
+    uint32_t key = active == o->app->pid ? focused : 0;
     os_unfair_lock_unlock(&lock);
     ProcessSerialNumber psn;
-    if (!key || key == w->info.wid) {
-        AXUIElementPerformAction(w->ax, kAXRaiseAction);
+    if (!key || key == o->wid) {
+        AXUIElementPerformAction(o->ax, kAXRaiseAction);
         return;
     }
     // In the active app AXRaise also transfers the keyboard. Bracket it with
     // window-local activation records, leaving the front process unchanged.
-    if (!post_record || !process_number(w->info.pid, &psn)) return;
+    if (!post_record || !process_number(o->app->pid, &psn)) return;
     if (!set_active(&psn, key, false)) return;
-    AXUIElementPerformAction(w->ax, kAXRaiseAction);
+    AXUIElementPerformAction(o->ax, kAXRaiseAction);
     set_active(&psn, key, true);
     make_key(&psn, key);
 }
 
-static void actions(Window *w, unsigned flags) {
-    if (flags & CLOSE) {
-        AXUIElementRef button = copy_attr(w->ax, kAXCloseButtonAttribute);
+static void drop(Order *o) {
+    CFRelease(o->ax);
+    free(o);
+}
+
+static void carry_out(void *ctx) {
+    Order *o = ctx;
+    if (o->flags & CLOSE) {
+        AXUIElementRef button = copy_attr(o->ax, kAXCloseButtonAttribute);
         if (button) {
             AXUIElementPerformAction(button, kAXPressAction);
             CFRelease(button);
         }
-        return;
+    } else {
+        if (o->flags & (MINIMIZE | RESTORE))
+            AXUIElementSetAttributeValue(o->ax, kAXMinimizedAttribute,
+                                         o->flags & MINIMIZE ? kCFBooleanTrue : kCFBooleanFalse);
+        if (o->flags & MAKE_KEY) focus_window(o, o->flags & BELOW);
+        else if (o->flags & RAISE) raise_only(o);
+        if (o->flags & (MAKE_KEY | RAISE)) {
+            hm_border_raised(o->wid);
+            hm_border_stack_dirty();
+        }
     }
-    if (flags & (MINIMIZE | RESTORE)) {
-        bool minimize = flags & MINIMIZE;
-        if (minimize != !!(w->info.flags & HM_WIN_MINIMIZED))
-            AXUIElementSetAttributeValue(w->ax, kAXMinimizedAttribute,
-                                         minimize ? kCFBooleanTrue : kCFBooleanFalse);
-    }
+    drop(o);
+}
+
+static void act(Window *w, unsigned flags) {
+    if (flags & (MINIMIZE | RESTORE) && !!(flags & MINIMIZE) == !!(w->info.flags & HM_WIN_MINIMIZED))
+        flags &= ~(MINIMIZE | RESTORE);
     if (flags & MAKE_KEY) {
         w->below = flags & BELOW;
-        focus_window(w, w->below);
         w->confirm_at = hm_now_ns() + CONFIRM_NS;
         if (!w->app->settling) arm_settle(w->app, CONFIRM_NS);
-    } else if (flags & RAISE) {
-        raise_only(w);
     }
-    if (flags & (MAKE_KEY | RAISE)) {
-        hm_border_raised(w->info.wid);
-        hm_border_stack_dirty();
+    Order *o = malloc(sizeof *o);
+    *o = (Order){w->app, (AXUIElementRef)CFRetain(w->ax), w->info.wid, flags};
+    if (!on_side(w->app, o, carry_out)) drop(o);
+}
+
+// Takes the frame that is due now. False when there is none, or the mouse holds the window.
+static bool take_frame(Window *w) {
+    os_unfair_lock_lock(&lock);
+    w->goal = w->frame;
+    w->pending &= ~FRAME;
+    bool ready = !w->app->stopped && !defer_frame(w);
+    os_unfair_lock_unlock(&lock);
+    return ready && changed(w, w->goal);
+}
+
+static void slide(void *windows, size_t i) {
+    Window *w = ((Window **)windows)[i];
+    CGPoint p = {w->goal.x, w->goal.y};
+    w->moved = set_value(w, kAXPositionAttribute, kAXValueCGPointType, &p);
+}
+
+// Chromium answers a move at once, but then waits up to a display refresh for the window server
+// before it takes the next one. Moves that are there by then share that wait. One by one, two
+// windows of a browser would get every second refresh each, and never the same one.
+static unsigned slide_together(App *a) {
+    enum { MOST = 32 };
+    Window *windows[MOST];
+    unsigned n = 0;
+    for (Window *w = a->windows; w && n < MOST; w = w->next)
+        if (w->due && !resizes(w, w->goal)) windows[n++] = w;
+    if (n < 2) return 0;
+    dispatch_apply_f(n, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), windows, slide);
+    for (unsigned i = 0; i < n; i++) {
+        Window *w = windows[i];
+        w->due = false;
+        if (w->moved) apply(w, w->goal, true);
+        else follow_move(w, w->goal);
     }
+    return n;
+}
+
+// With this attribute on, AppKit animates every move by itself. True when it has to go back on.
+static bool pause_enhanced(App *a) {
+    uint64_t now = hm_now_ns();
+    if (now >= a->enhanced_until) {
+        CFTypeRef value = copy_attr(a->ax, CFSTR("AXEnhancedUserInterface"));
+        a->enhanced = value == kCFBooleanTrue;
+        if (value) CFRelease(value);
+    }
+    a->enhanced_until = now + SETTLE_NS;
+    return a->enhanced && !AXUIElementSetAttributeValue(a->ax, CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
+}
+
+static unsigned write_frames(App *a) {
+    bool enhanced = pause_enhanced(a);
+    // That read can be slow, and it must not commit us to a superseded frame.
+    for (Window *w = a->windows; w; w = w->next) w->due = w->due && take_frame(w);
+    a->written_at = hm_now_ns();
+    unsigned writes = slide_together(a);
+    for (Window *w = a->windows; w; w = w->next) {
+        bool due = w->due && take_frame(w);
+        w->due = false;
+        if (!due) continue;
+        a->written_at = hm_now_ns();
+        apply(w, w->goal, false);
+        writes++;
+    }
+    if (enhanced) AXUIElementSetAttributeValue(a->ax, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    return writes;
 }
 
 static void drain(void *ctx) {
     App *a = ctx;
 #ifdef HM_WINDOW_TEST
     uint64_t start = hm_now_ns();
-    unsigned writes = 0;
 #endif
-    bool checked = false, enhanced = false;
-    for (Window *w = a->windows, *next; w; w = next) {
-        next = w->next;
+    unsigned writes = 0;
+    bool frames = false;
+    for (Window *w = a->windows; w; w = w->next) {
         os_unfair_lock_lock(&lock);
         unsigned flags = w->pending;
         w->pending = 0;
@@ -1245,10 +1418,11 @@ static void drain(void *ctx) {
         bool stop = a->stopped;
         bool dragging = (flags & MOTION) && pressed == w->info.wid;
         os_unfair_lock_unlock(&lock);
-        if (stop) break;
+        if (stop) return;
         if (flags & RECHECK) {
             // macOS moved windows for its own reasons. Nothing known about this one holds.
             w->applied.wid = 0;
+            w->refused = CGSizeZero;
             w->suppress_until = w->settle_at = 0;
         }
         if ((flags & GEOMETRY) || ((flags & MOTION) && (!w->settle_at || dragging))) {
@@ -1257,43 +1431,26 @@ static void drain(void *ctx) {
             else w->applied.wid = 0;
         }
         if (flags & TITLE) update_title(w);
-        if ((flags & FRAME) && changed(w, f)) {
-            if (!checked) {
-                uint64_t now = hm_now_ns();
-                if (now >= a->enhanced_until) {
-                    CFTypeRef value = copy_attr(a->ax, CFSTR("AXEnhancedUserInterface"));
-                    a->enhanced = value == kCFBooleanTrue;
-                    if (value) CFRelease(value);
-                }
-                a->enhanced_until = now + SETTLE_NS;
-                if (a->enhanced)
-                    enhanced = !AXUIElementSetAttributeValue(a->ax, CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
-                checked = true;
-            }
-            // A slow read must not commit us to sending a superseded frame.
-            os_unfair_lock_lock(&lock);
-            f = w->frame;
-            w->pending &= ~FRAME;
-            stop = a->stopped || defer_frame(w);
-            os_unfair_lock_unlock(&lock);
-            if (!stop && changed(w, f)) {
-                a->written_at = hm_now_ns();
-                apply(w, f);
-#ifdef HM_WINDOW_TEST
-                writes++;
-#endif
-            }
-        }
-        if (flags & (CLOSE | MAKE_KEY | RAISE | MINIMIZE | RESTORE)) actions(w, flags);
+        w->due = (flags & FRAME) && changed(w, f);
+        frames |= w->due;
+        w->todo = flags & (CLOSE | MAKE_KEY | BELOW | RAISE | MINIMIZE | RESTORE);
     }
-    if (enhanced) AXUIElementSetAttributeValue(a->ax, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    if (frames) writes = write_frames(a);
+    // After the frames, or the app would be busy with the new keyboard focus when it should move.
+    for (Window *w = a->windows; w; w = w->next) {
+        unsigned todo = w->todo;
+        w->todo = 0;
+        if (todo & ~BELOW) act(w, todo);
+    }
 #ifdef HM_WINDOW_TEST
     extern void hm_test_drain(pid_t, unsigned, uint64_t);
     hm_test_drain(a->pid, writes, hm_now_ns() - start);
+#else
+    (void)writes;
 #endif
 }
 
-// Which window has the keyboard is a quick question, and new windows announce themselves.
+// Which window has the keyboard cannot wait that long. New windows announce themselves.
 static bool scan_waits(App *a) {
     uint64_t now = hm_now_ns();
     bool first = !a->scan_since;
@@ -1302,7 +1459,7 @@ static bool scan_waits(App *a) {
         return false;
     }
     if (first) a->scan_since = now;
-    update_focus(a);
+    if (!a->asking && a->observer) a->asking = on_side(a, a, ask_focus);
     dispatch_source_set_timer(a->retry, dispatch_time(DISPATCH_TIME_NOW, MOVING_NS), DISPATCH_TIME_FOREVER, NSEC_PER_MSEC);
     return true;
 }
@@ -1358,8 +1515,15 @@ static void dispose(void *ctx) {
     dispatch_release(a->retry);
     dispatch_release(a->settle);
     dispatch_release(a->work);
+    dispatch_release(a->side);
     dispatch_release(a->queue);
     free(a);
+}
+
+// The side queue sends its answers to the other one, so it has to run dry first.
+static void finish_side(void *ctx) {
+    App *a = ctx;
+    dispatch_async_f(a->queue, a, dispose);
 }
 
 static void untrack(App *a, bool terminated) {
@@ -1382,7 +1546,7 @@ static void untrack(App *a, bool terminated) {
     dispatch_source_cancel(a->retry);
     dispatch_source_cancel(a->settle);
     dispatch_source_cancel(a->work);
-    dispatch_async_f(a->queue, a, dispose);
+    dispatch_async_f(a->side, a, finish_side);
 }
 
 static App *find_app(pid_t pid) {
@@ -1409,6 +1573,7 @@ static App *track(id running) {
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                                         QOS_CLASS_USER_INTERACTIVE, 0);
     a->queue = dispatch_queue_create("landfall.ax", attr);
+    a->side = dispatch_queue_create("landfall.ax.side", attr);
     a->work = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_OR, 0, 0, a->queue);
     a->retry = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, a->queue);
     a->settle = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, a->queue);

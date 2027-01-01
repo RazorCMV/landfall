@@ -70,7 +70,7 @@ else
     turn nativefs
     turn hotkeys races
     turn scrolling columns tapeoptions
-    turn scrollmotion slides
+    turn scrollmotion quicksteps slides
     turn latency smoothness moveonly slowapp idle
 fi
 [ -n "$LANDFALL_E2E" ] || /usr/bin/env python3 "$root/scripts/e2e.py" "$work" --summary

@@ -529,6 +529,27 @@ test "scroll rings follow departing and passing columns until the last tick" {
     assert ids.is_empty()
 }
 
+test "a column that stays out of view keeps its corner and gets no ring" {
+    let eng = Engine.new(linear_cfg())
+    let bounds = hm.ScrollBounds { min_x: -440.0, max_x: 960.0 }
+    let far = box(-1488.0, 40.0, 480.0, 740.0)
+    let parked = box(-479.0, 799.0, 480.0, 740.0)
+    eng.sync(1, parked)
+    eng.scroll(1, hm.ScrollPath { bounds, start: far, end: far.translate(500.0, 0.0), goal: parked }, 0)
+    let ids: Vec<u32> = []
+    eng.include_scrolling(mut ids)
+    assert ids.is_empty()
+    expect_silence(mut eng, 350 * MS)
+    // The row turns it into view half way, so it comes in from where the row is by now.
+    let seat = box(12.0, 40.0, 480.0, 740.0)
+    eng.scroll(1, hm.ScrollPath { bounds, start: far.translate(500.0, 0.0), end: seat, goal: seat }, 350 * MS)
+    eng.include_scrolling(mut ids)
+    assert ids.len() == 1
+    expect_silence(mut eng, 350 * MS)
+    expect_frame(mut eng, 1049 * MS, seat.translate(0.0 - 2.0, 0.0))
+    expect_frame(mut eng, 1050 * MS, seat)
+}
+
 test "unrelated events do not add animation frames between display ticks" {
     let e = Engine.new(linear_cfg())
     let out: Vec<hm.Placement> = []
