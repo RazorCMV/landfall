@@ -25,7 +25,7 @@ priv enum Split {
     AutoFlipped
 }
 
-@derive(Copy, std.Json)
+@derive(Copy, Eq, std.Json)
 priv struct Node {
     parent: u64 = NIL
     /// Left or top child. `NIL` in a leaf.

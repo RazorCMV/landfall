@@ -53,6 +53,17 @@ pub fn Tree.contains(t: Tree, wid: u32) -> bool {
     if t.is_strip { strip_find(t.strip, wid).is_some() } else if t.is_master { find_slot(t.master, wid) != NIL } else { find_leaf(t.nodes, wid) != NIL }
 }
 
+/// The same windows in the same tiles. The scroll position and the focus inside a column do
+/// not count.
+pub fn Tree.same_tiles(a: Tree, b: Tree) -> bool {
+    if a.kind() != b.kind() || a.nodes != b.nodes || a.master != b.master { return false }
+    if a.strip.cols.len() != b.strip.cols.len() { return false }
+    for i in 0..a.strip.cols.len() {
+        if a.strip.cols[i].width != b.strip.cols[i].width || a.strip.cols[i].wins != b.strip.cols[i].wins { return false }
+    }
+    true
+}
+
 /// Tiled windows in layout order.
 pub fn Tree.windows(t: Tree) -> Vec<u32> {
     let out = Vec.with_capacity<u32>(t.len())

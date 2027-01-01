@@ -22,6 +22,7 @@ pub const EV_FRAME: i32 = 17
 pub const EV_IPC: i32 = 18
 pub const EV_QUIT: i32 = 19
 pub const EV_NATIVE_FULLSCREEN: i32 = 20
+pub const EV_WINDOW_AWAY: i32 = 21
 
 @repr(C) @derive(Copy)
 pub struct RawEvent {

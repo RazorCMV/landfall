@@ -4,6 +4,7 @@
 //   --first K   number the windows from K (default 1), so two instances do not share titles
 //   --min-size WxH   refuse to get smaller than this, like apps with a fixed minimum
 //   --slow MS   block the main thread for MS on every resize, like a slow app
+// SIGINFO takes the newest window into native fullscreen, or back.
 // SIGUSR1 opens one more window. SIGUSR2 closes the newest one. SIGHUP hides the app, or shows it
 // again. SIGTERM quits.
 // Stdout, one line per event: "open WID TITLE", "close WID", "key WID", "unkey WID",
@@ -101,6 +102,7 @@ int main(int argc, char **argv) {
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         on_signal(SIGUSR1, ^{ open_window(); });
         on_signal(SIGUSR2, ^{ [windows.lastObject close]; });
+        on_signal(SIGINFO, ^{ [windows.lastObject toggleFullScreen:nil]; });
         on_signal(SIGHUP, ^{ app.hidden ? [app unhideWithoutActivation] : [app hide:nil]; });
         // exit() instead of terminate: a test process must never be held open.
         on_signal(SIGTERM, ^{ exit(0); });

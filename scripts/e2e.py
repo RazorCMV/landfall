@@ -928,6 +928,58 @@ def leaving():
                 c.note = f"exit took {took * 1000:.0f} ms"
 
 
+def nativefs():
+    """A video that goes fullscreen gets a macOS Space of its own, and the desktop is out of sight."""
+    def places():
+        return {w: c["workspace"]["id"] for w, c in s.clients().items()}
+
+    def full():
+        # Below the notch, if there is one. A tile never has the full width, because of its gaps.
+        return any(w["onscreen"] and (w["x"], w["w"]) == (FULL[0], FULL[2]) for w in s.raw() if w["wid"] == video)
+
+    def toggle(on):
+        player.proc.send_signal(signal.SIGINFO)
+        end = time.time() + 5
+        while full() != on:
+            need(time.time() < end, f"the test window did not {'enter' if on else 'leave'} fullscreen")
+            time.sleep(0.05)
+        time.sleep(1.5)
+
+    # One layout is enough here. The tests of the core cover the others. Animations are on, because
+    # macOS reports its own frame in the middle of ours.
+    with Session(2, anim=True, follow=1) as s:
+        s.do("setlayout", "scrolling")
+        s.do("workspace", "2")
+        s.open()
+        # An app of its own, whose newest window goes fullscreen. One more tile comes after it.
+        video = s.open(slow=1)
+        player = s.apps[-1]
+        s.open()
+        s.focus(video)
+        was, rects = places(), s.settle()
+        need(sorted(was.values()) == [1, 1, 2, 2, 2], f"the windows start on workspaces {was}")
+        with case("native fullscreen: other windows keep their workspace"):
+            toggle(True)
+            need(places() == was, f"workspaces {places()}, expected {was}")
+        with case("native fullscreen: the mouse does not end it"):
+            x, y, w, h = FULL
+            for part in (0.2, 0.8, 0.5):
+                hminput("move", x + w * part, y + h / 2)
+            time.sleep(1)
+            need(full(), "the desktop came back")
+        with case("native fullscreen: every window is back in its place"):
+            toggle(False)
+            after = s.settle()
+            need(places() == was, f"workspaces {places()}, expected {was}")
+            need_same(after, rects, "after fullscreen")
+        with case("native fullscreen: a tile that changed meanwhile is taken on the way out"):
+            toggle(True)
+            s.do("setlayout", "dwindle")
+            toggle(False)
+            after = s.settle()
+            need_tiled({w: after[w] for w in after if was[w] == 2})
+
+
 def latency():
     with Session(2) as s:
         with case(f"latency: version round trip under {MAX_IPC_MS:g} ms (median of 200)") as c:
@@ -2257,7 +2309,7 @@ def idle():
             need(later - cpu < 0.02, c.note)
 
 
-SCENARIOS = [tiling, focus, movement, workspaces, displays, floating, layouts, closing, leaving, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, slides, latency, smoothness, moveonly, slowapp, readback, idle]
+SCENARIOS = [tiling, focus, movement, workspaces, displays, floating, layouts, closing, leaving, nativefs, requests, extras, borders, stubborn, second, nativedrag, hotkeys, mousebinds, races, scrolling, columns, tapeoptions, scrollmotion, slides, latency, smoothness, moveonly, slowapp, readback, idle]
 
 
 def main():

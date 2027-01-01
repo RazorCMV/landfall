@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 (2027-01-01)
+
+- Fixed: after a fullscreen video, windows of other workspaces moved to the current one, and the tiles changed their order. Windows now keep their workspace and tile while macOS shows another Space.
+- Fixed: a window that left native fullscreen could stay beside its tile, because its animation stopped at the first frame.
+- Fixed: a window that enters native fullscreen keeps the keyboard, and mouse movement does not end the fullscreen.
+
 ## 0.5.0 (2026-12-31)
 
 - Fixed: windows stopped for half a second in the middle of a slide, at random. landfall asked macOS for the corner radius of a window in a way that could block for exactly 500 ms.
