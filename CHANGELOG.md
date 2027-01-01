@@ -4,6 +4,7 @@
 
 - Fixed: Tabs between words in a window rule could make landfall ignore it.
 - Fixed: A title such as “Mismatch: fichier introuvable” could stop a window rule from loading.
+- Fixed: An escaped double quote could split a batch command at a semicolon inside its argument.
 
 ## 0.5.1 (2027-01-01)
 

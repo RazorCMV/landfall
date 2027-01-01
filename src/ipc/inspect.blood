@@ -130,7 +130,16 @@ priv fn split_commands(s: str) -> Vec<str> {
         if i < skip { continue }
         let c = s.byte(i)
         if (c == '"' || c == '\'') && (i == 0 || s.byte(i - 1) == ' ') {
+            let escaped = false
             for k in i + 1..s.len() {
+                if escaped {
+                    escaped = false
+                    continue
+                }
+                if c == '"' && s.byte(k) == '\\' {
+                    escaped = true
+                    continue
+                }
                 if s.byte(k) == c {
                     skip = k + 1
                     break
