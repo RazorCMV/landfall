@@ -551,3 +551,12 @@ test "a tile that gets the keyboard stays below a floating window" {
 }
 
 priv fn address(wid: u32) -> hm.config.Dispatch { .FocusWindow(.Address(wid)) }
+
+test "tabs separate window rule arguments just like spaces" {
+    let p = hm.config.parse("windowrule = workspace\t4\tsilent, class:App\nwindowrule = match:title\twin, float on")
+    assert p.errors.len() == 0
+    let st = State.new(p.config, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    assert ws_of(st, 1) == 4 && active(st) == 0
+    assert view(st, 1).floating
+}

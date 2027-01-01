@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: Tabs between words in a window rule could make landfall ignore it.
+- Fixed: A title such as “Mismatch: fichier introuvable” could stop a window rule from loading.
+
 ## 0.5.1 (2027-01-01)
 
 - Fixed: after a fullscreen video, windows of other workspaces moved to the current one, and the tiles changed their order. Windows now keep their workspace and tile while macOS shows another Space.
