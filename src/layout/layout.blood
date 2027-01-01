@@ -314,6 +314,23 @@ pub fn Tree.command(mut t: Tree, wid: u32, msg: str, area: hm.Rect, cfg: hm.conf
     strip_command(mut t.strip, wid, msg.trim(), viewport(area, cfg).w, cfg.scrolling)
 }
 
+/// Scrolling: width of the view in points, and where the strip starts in it.
+pub fn Tree.view(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> (f64, f64) {
+    let span = viewport(area, cfg).w
+    (span, origin(t.strip, span, cfg.scrolling))
+}
+
+/// Scrolling: moves the strip sideways by `d` points, as far as its ends.
+pub fn Tree.scroll(mut t: Tree, d: f64, area: hm.Rect, cfg: hm.config.Config) {
+    strip_scroll(mut t.strip, d, viewport(area, cfg).w, cfg.scrolling)
+}
+
+/// Scrolling: brings the strip to rest after a swipe that would glide on by `glide` points. It
+/// started at `was`, with the focus on `wid`. Returns the window that should have focus.
+pub fn Tree.settle(mut t: Tree, glide: f64, wid: u32, was: f64, area: hm.Rect, cfg: hm.config.Config) -> u32 {
+    strip_settle(mut t.strip, glide, wid, was, viewport(area, cfg).w, cfg.scrolling)
+}
+
 /// Scrolling: starting width of the column of `wid`.
 pub fn Tree.set_width(mut t: Tree, wid: u32, width: f64) {
     if strip_find(t.strip, wid) is .Some(at) { t.strip.cols[at.col].width = .Some(std.f64.clamp(width, WIDTH_MIN, 1.0)) }

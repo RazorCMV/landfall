@@ -588,3 +588,27 @@ test "a one-frame lead cannot rewind the last displayed position on rapid retarg
     assert (e.current(1) ?? a).x >= 600.0
     expect_frame(mut e, 1000 * MS, a.translate(700.0, 0.0))
 }
+
+test "fingers that take hold of a row move it without a jump, and its slide goes on" {
+    let eng = Engine.new(linear_cfg())
+    let bounds = hm.ScrollBounds { min_x: -440.0, max_x: 960.0 }
+    let a = box(0.0, 40.0, 480.0, 740.0)
+    let b = a.translate(700.0, 0.0)
+    let moved = b.translate(-100.0, 0.0)
+    eng.sync(1, a)
+    eng.scroll(1, hm.ScrollPath { bounds, start: a, end: b, goal: b }, 0)
+    expect_frame(mut eng, 350 * MS, box(350.0, 40.0, 480.0, 740.0))
+    eng.scroll(1, hm.ScrollPath { bounds, start: b, end: moved, goal: moved, held: true }, 350 * MS)
+    assert eng.needs_tick
+    expect_frame(mut eng, 350 * MS, box(250.0, 40.0, 480.0, 740.0))
+    expect_frame(mut eng, 700 * MS, moved)
+    assert !eng.active()
+    // At rest it follows at once.
+    let on = moved.translate(33.0, 0.0)
+    eng.scroll(1, hm.ScrollPath { bounds, start: moved, end: on, goal: on, held: true }, 800 * MS)
+    expect_frame(mut eng, 800 * MS, on)
+    // Out of view it goes to its corner.
+    let parked = box(999.0, 799.0, 480.0, 740.0)
+    eng.scroll(1, hm.ScrollPath { bounds, start: on, end: on.translate(400.0, 0.0), goal: parked, held: true }, 900 * MS)
+    expect_frame(mut eng, 900 * MS, parked)
+}

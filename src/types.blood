@@ -90,6 +90,11 @@ pub enum Event {
     MouseDown { x: f64, y: f64, button: u32, mods: u32, wid: u32 }
     MouseDrag { x: f64, y: f64, button: u32 }
     MouseUp { x: f64, y: f64, button: u32 }
+    /// Fingers on the trackpad have moved the content sideways by `mm` since their swipe began. The
+    /// first one of a swipe starts it. It repeats while they rest. Only differences in `t_ns` count.
+    Swipe { fingers: u32, mods: u32, mm: f64, t_ns: u64 }
+    /// The fingers let go. `cancelled`: it was no such swipe after all.
+    SwipeEnd { cancelled: bool }
     /// A dispatcher sent over IPC (`landfall dispatch ...`), already parsed.
     Dispatch(hm.config.Dispatch)
     /// The config was reloaded.
@@ -107,6 +112,8 @@ pub enum AnimKind {
     Open
     /// Workspace switch slide (Hyprland `workspaces`).
     Workspace
+    /// Fingers hold it: it is there now. A slide that is still going on ends around the new place.
+    Held
 }
 
 /// Inclusive limits for a column's left edge while sliding on its monitor.
@@ -124,6 +131,8 @@ pub struct ScrollPath {
     pub end: Rect
     pub bounds: ScrollBounds
     pub goal: Rect
+    /// See `AnimKind.Held`.
+    pub held: bool = false
 }
 
 /// Orders from the window manager core. The shell carries them out.

@@ -6,7 +6,7 @@ priv fn mouse_moved(mut st: State, x: f64, y: f64, mut out: Vec<hm.Effect>) {
     st.mouse_x = x
     st.mouse_y = y
     st.mouse_seen = true
-    if st.drag.wid != 0 || st.cfg.input.follow_mouse != 1 { return }
+    if st.drag.wid != 0 || st.swipe.is_some() || st.cfg.input.follow_mouse != 1 { return }
     if is_covered(st, x, y) { return }
     let wid = window_at(st, x, y)
     // Not on every move: a workspace that was opened on another monitor with the keyboard

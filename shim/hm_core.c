@@ -69,6 +69,7 @@ static void enqueue(const hm_event *event, bool coalesce) {
             hm_event *e = at(i - 1);
             if (event->kind == HM_EV_MOUSE_DRAG &&
                 (e->kind == HM_EV_MOUSE_DOWN || e->kind == HM_EV_MOUSE_UP)) break;
+            if (event->kind == HM_EV_SWIPE && e->kind == HM_EV_SWIPE_END) break;
             if (e->kind == event->kind && e->wid == event->wid) {
                 *e = *event;
                 return;
@@ -386,6 +387,7 @@ static void stop_modules(void *unused) {
     os_unfair_lock_unlock(&clock_lock);
     discard_clock(old);
     hm_ipc_stop();
+    hm_swipe_stop();
     hm_input_stop();
     hm_window_stop();
     hm_border_stop();

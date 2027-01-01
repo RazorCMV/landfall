@@ -34,7 +34,7 @@ macOS  <->  shim/*.c (flat C API, hm.h)  <->  src/platform (binding + adapter)  
 | `src/main.blood`, `src/platform/` | The shell: event loop, effects, FFI binding and adapter, launchd. |
 | `src/wm/`, `src/layout/`, `src/anim/`, `src/config/`, `src/ipc/`, `src/perf/`, `src/service/` | The pure core. |
 | `shim/hm_core.c`, `shim/hm_window.c` | Event queue, run loop, Accessibility windows, frame writes. |
-| `shim/hm_input.c`, `shim/hm_border.m`, `shim/hm_ipc.c` | Event tap, border rings, socket, exec. |
+| `shim/hm_input.c`, `shim/hm_swipe.c`, `shim/hm_border.m`, `shim/hm_ipc.c` | Event tap, trackpad swipes, border rings, socket, exec. |
 | `shim/hm_stubs.c` | Weak no-op fallbacks. A new shim function gets a stub here first. |
 | `shim/tests/`, `tools/`, `scripts/e2e.*`, `scripts/realapps.*` | Shim harnesses, test window app, window-server probe, live suites. |
 | `scripts/live-test` | Runs one live test at a time. |

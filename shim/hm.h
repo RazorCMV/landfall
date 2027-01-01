@@ -37,7 +37,9 @@ enum {
     HM_EV_IPC = 18,               // a = client id. Read the request with hm_ipc_read.
     HM_EV_QUIT = 19,              // SIGINT / SIGTERM
     HM_EV_NATIVE_FULLSCREEN = 20, // wid, a = 1 entered, 0 left
-    HM_EV_WINDOW_AWAY = 21        // wid, a = 1 while it is on a macOS Space that no display shows, for example behind a fullscreen video. 0 when it is back.
+    HM_EV_WINDOW_AWAY = 21,       // wid, a = 1 while it is on a macOS Space that no display shows, for example behind a fullscreen video. 0 when it is back.
+    HM_EV_SWIPE = 22,             // a = fingers, b = mods, x = how far they have moved the content since the swipe began, in mm. Right is positive. The content goes with the fingers, or against them when natural scrolling is off. t_ns = when the trackpad saw it, by a clock of its own. Only for a combination of hm_swipe_binds. Coalesced, and sent for resting fingers too.
+    HM_EV_SWIPE_END = 23          // a finger lifted. a = 1 when it was no such swipe after all.
 };
 
 enum {
@@ -144,6 +146,9 @@ void hm_hotkey_clear(void);
 // combination with the HM_MOD_* value N. A press with one of them is swallowed and reported,
 // with its drags and its release. Every other press reaches the app.
 void hm_mouse_binds(uint32_t left, uint32_t right);
+// The same for sideways swipes with three, four and five fingers. Such a swipe is kept from macOS
+// and from the apps, and reported. Any other one goes where macOS sends it.
+void hm_swipe_binds(uint32_t three, uint32_t four, uint32_t five); // hm_swipe.c
 void hm_mouse_follow(int32_t on);
 void hm_warp_cursor(double x, double y);
 uint32_t hm_window_at(double x, double y); // topmost managed window under a point, 0 if none

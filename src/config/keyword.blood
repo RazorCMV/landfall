@@ -42,6 +42,9 @@ priv fn opt_apply(mut c: Config, name: str, value: str) fails { Bad } {
             unbind(mut c, value)?
             if c.binds.len() + c.mouse_binds.len() == before { fail Bad { why: "there is no such bind" } }
         }
+        "gesture" | "gesturep" => {
+            if !gesture(mut c, value)? { fail Bad { why: "landfall only knows scrollMove, with 3 to 5 fingers and horizontal" } }
+        }
         "bezier" => bezier(mut c, value)?
         "animation" => animation(mut c, value)?
         "windowrule" | "windowrulev2" => {

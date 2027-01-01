@@ -38,6 +38,11 @@ priv struct Shell {
     /// The border style changed: every ring is restyled on the next sync.
     ring_dirty: bool = false
     running: bool = true
+    /// Fingers move the strip. They report faster than the display refreshes, so every refresh
+    /// sends the newest place once.
+    swiping: bool = false
+    /// Swipes that the platform reports now, for three, four and five fingers.
+    swipe_binds: [u32; 3] = [0; 3]
     /// `LANDFALL_ONLY`: when set, only windows of these apps are managed.
     only: str = ""
     ignored: Set<u32> = []
@@ -209,6 +214,21 @@ priv fn sync_borders(mut sh: Shell) needs { hm.platform.Shim } {
     sh.ring_dirty = false
 }
 
+/// Keeps a swipe from macOS only while landfall has a use for it.
+priv fn sync_swipes(mut sh: Shell) needs { hm.platform.Shim } {
+    if sh.dry { return }
+    let want: [u32; 3] = if hm.wm.takes_swipes(sh.st) { hm.config.swipe_combos(sh.cfg.gestures) } else { [0; 3] }
+    if want == sh.swipe_binds { return }
+    sh.swipe_binds = want
+    hm.platform.Shim.swipe_binds(want[0], want[1], want[2])
+}
+
+/// Sends a new target now instead of with the next display refresh. A swipe waits for the refresh
+/// once the clock runs.
+priv fn start_moving(mut sh: Shell) needs { hm.platform.Shim } {
+    if sh.eng.needs_tick && !(sh.swiping && sh.clock_on) { pump(mut sh, sh.shown) }
+}
+
 /// Sends the frames for the display time `shown` and runs the frame clock only while something
 /// moves.
 priv fn pump(mut sh: Shell, shown: u64) needs { hm.platform.Shim } {
@@ -222,7 +242,7 @@ priv fn pump(mut sh: Shell, shown: u64) needs { hm.platform.Shim } {
     if sh.frames.len() > 0 && !sh.dry {
         hm.platform.Shim.set_frames(sh.frames)
     }
-    let active = sh.eng.active()
+    let active = sh.eng.active() || sh.swiping
     if active != sh.clock_on {
         hm.platform.Shim.frame_clock(if active { 1 } else { 0 })
         sh.clock_on = active
@@ -269,7 +289,7 @@ priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { 
         }
     }
     // The windows start to move first. An app that gets or loses the keyboard is busy for a while.
-    if sh.eng.needs_tick { pump(mut sh, sh.shown) }
+    start_moving(mut sh)
     for eff in move effects {
         if sh.dry && !(eff is .Scroll { .. } | .Place { .. } | .Park { .. } | .Quit | .ReloadConfig) {
             if eff is .Focus(wid) && wid == 0 { dispatch(mut sh, .WindowFocused(0), now) }
@@ -561,6 +581,7 @@ priv fn event_loop(s: Setup) -> u8 needs { hm.platform.Shim, std.sys.Fs, std.sys
                 sh.eng.forget(raw.wid)
                 if sh.holding && sh.held.wid == raw.wid { sh.holding = false }
             }
+            if k == hm.platform.EV_SWIPE || k == hm.platform.EV_SWIPE_END { sh.swiping = k == hm.platform.EV_SWIPE }
             if hm.platform.to_event(raw) is .Some(ev) {
                 if ev is .MonitorsChanged(ms) {
                     sh.lead_ns = frame_period_ns(ms)
@@ -569,10 +590,10 @@ priv fn event_loop(s: Setup) -> u8 needs { hm.platform.Shim, std.sys.Fs, std.sys
                 dispatch(mut sh, ev, now)
             }
         }
-        // Apply the first frame now instead of waiting for the next display refresh.
-        if sh.eng.needs_tick { pump(mut sh, sh.shown) }
+        start_moving(mut sh)
         end_run(mut sh)
         sync_borders(mut sh)
+        sync_swipes(mut sh)
         if sh.session_due == 0 && k != hm.platform.EV_MOUSE_MOVED && !sh.session_path.is_empty() {
             sh.session_due = now + SESSION_DELAY_NS
         }

@@ -162,6 +162,7 @@ The main modifier is Option. Command is left for app shortcuts. A bound key no l
 | Option+period | Scrolling layout: scroll one column |
 | Option+comma | Scrolling layout: swap the column with the one on its left |
 | Option+R | Scrolling layout: next preset column width |
+| Three fingers sideways | Scrolling layout: move the strip |
 | Option+Shift+R | Reload the config |
 | Option+Shift+E | Exit landfall |
 
@@ -183,6 +184,8 @@ System Settings and Calculator float by default.
 - A new window gets its own column after the focused one. A single column fills the screen.
 - The `scrolling { }` section takes Hyprland's options: `column_width`, `fullscreen_on_one_column`, `focus_fit_method`, `follow_focus`, `follow_min_visible`, `explicit_column_widths`, `wrap_focus`, `wrap_swapcol` and `direction`.
 - `layoutmsg` takes Hyprland's messages: `move`, `colresize`, `fit`, `fit_into_view`, `center`, `focus`, `promote`, `expel`, `consume`, `consume_or_expel`, `swapcol` and `inhibit_scroll`.
+- `gesture = 3, horizontal, scrollMove` moves the strip with three fingers on the trackpad. It stops at the nearest column, and that column gets the focus. `mod:` and `scale:` work as in Hyprland, with 3 to 5 fingers. Hyprland's other gestures are ignored.
+- While a scrolling workspace with windows is in front, such a swipe does not switch macOS Spaces. Swipes with another number of fingers still do. The direction follows Natural scrolling in System Settings, Trackpad.
 - The window rule `scrolling_width 0.5` sets the starting column width of a window.
 - A column that is partly in view is cut off by the screen edge. A column that is fully out of view is parked in a bottom corner on its side, because macOS does not allow a window fully off-screen.
 - `direction = up` and `down` act as `right`. A fullscreen window leaves fullscreen when focus moves away. Pseudotiling is ignored in this layout.
@@ -265,7 +268,7 @@ Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapp
 
 ## Security
 
-landfall needs Accessibility permission to move windows and sees key presses to find your binds. It stores none and never uses the network. [SECURITY.md](SECURITY.md) says what else to know and how to report a problem.
+landfall needs Accessibility permission to move windows and sees key presses to find your binds. With a `gesture` in the config it also sees where fingers touch the trackpad. It stores none of this and never uses the network. [SECURITY.md](SECURITY.md) says what else to know and how to report a problem.
 
 Releases are built by [a public workflow](.github/workflows/release.yml), not on someone's computer. If you have the GitHub CLI, you can check a download:
 

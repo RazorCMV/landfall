@@ -86,6 +86,8 @@ pub fn to_event(raw: RawEvent) -> Option<hm.Event> needs { Shim } {
     if k == EV_MOUSE_DOWN { return .Some(.MouseDown { x: raw.x, y: raw.y, button: raw.a, mods: raw.b, wid: raw.wid }) }
     if k == EV_MOUSE_DRAG { return .Some(.MouseDrag { x: raw.x, y: raw.y, button: raw.a }) }
     if k == EV_MOUSE_UP { return .Some(.MouseUp { x: raw.x, y: raw.y, button: raw.a }) }
+    if k == EV_SWIPE { return .Some(.Swipe { fingers: raw.a, mods: raw.b, mm: raw.x, t_ns: raw.t_ns }) }
+    if k == EV_SWIPE_END { return .Some(.SwipeEnd { cancelled: raw.a != 0 }) }
     .None
 }
 

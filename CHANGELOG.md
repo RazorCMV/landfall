@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added: in the scrolling layout, three fingers on the trackpad move the strip sideways. Add `gesture = 3, horizontal, scrollMove` to your config to turn it on. New configs have it.
+
 ## 0.5.3 (2027-01-01)
 
 - Fixed: after a restart or an update, the scrolling layout could leave the focused window outside the view.

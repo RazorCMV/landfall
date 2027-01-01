@@ -1,4 +1,4 @@
-/// Keyword lines: `bind`, `bezier`, `animation` and `windowrule`.
+/// Keyword lines: `bind`, `gesture`, `bezier`, `animation` and `windowrule`.
 namespace hm.config
 
 /// `MODS, key, dispatcher[, args]`. Flag `m` is a mouse bind, `e` repeats, `d` adds a description.
@@ -60,6 +60,39 @@ priv fn unbind(mut c: Config, value: str) fails { Bad } {
     if is_foreign_key(key) { return }
     let .Some(code) = keycode(key) else { fail Bad { why: "unknown key '${f[1]}'" } }
     c.binds.retain { b => b.mods != mods || b.keycode != code }
+}
+
+/// `fingers, direction[, mod: MODS][, scale: N], action`. landfall has one action: `scrollMove`
+/// with a horizontal swipe. Hyprland's other gestures give false, so a config from Linux still
+/// loads. A later line for the same fingers and modifiers replaces an earlier one.
+priv fn gesture(mut c: Config, value: str) -> bool fails { Bad } {
+    let f = fields(value)
+    if f.len() < 3 { fail Bad { why: "gesture needs a number of fingers, a direction and an action" } }
+    let g = Gesture { fingers: whole(f[0], 9)? }
+    if g.fingers < 2 { fail Bad { why: "a gesture needs 2 to 9 fingers" } }
+    let at: u64 = 2
+    while at < f.len() {
+        if f[at].starts_with("mod:") {
+            g.mods = modifiers(f[at][4..].clone())?
+        } else if f[at].starts_with("scale:") {
+            g.scale = std.f64.clamp(number(f[at][6..].trim())?, 0.1, 10.0)
+        } else {
+            break
+        }
+        at += 1
+    }
+    if at == f.len() { fail Bad { why: "gesture needs an action" } }
+    let direction = std.text.ascii_lower_str(f[1])
+    if direction != "horizontal" && direction != "horiz" { return false }
+    // macOS scrolls with two fingers.
+    if g.fingers < 3 || g.fingers > 5 { return false }
+    match f[at] {
+        "scrollMove" | "scroll_move" | "unset" => {}
+        _ => { return false }
+    }
+    c.gestures.retain { o => o.fingers != g.fingers || o.mods != g.mods }
+    if f[at] != "unset" { c.gestures.push(g) }
+    true
 }
 
 /// `name, x1, y1, x2, y2`. A later definition replaces an earlier one.

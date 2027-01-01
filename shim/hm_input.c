@@ -22,6 +22,7 @@ static _Atomic uint32_t key_combos;
 static bool captured[KEY_COUNT];
 static CFMachPortRef input_tap, follow_tap;
 static _Atomic uint32_t mouse_combos[2];
+static _Atomic uint32_t held_mods;
 static pthread_t input_thread;
 static CFRunLoopRef input_loop;
 static CFRunLoopSourceRef stop_source;
@@ -305,7 +306,7 @@ static CGEventRef on_input(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     }
     if (type == kCGEventFlagsChanged) {
         // The modifiers of a bind go down some time before its key, and its key may start a motion.
-        uint32_t mods = modifiers(CGEventGetFlags(event));
+        uint32_t mods = held_mods = modifiers(CGEventGetFlags(event));
         if (mods && (key_combos | mouse_combos[0] | mouse_combos[1]) >> mods & 1) hm_clock_warm();
         return event;
     }
@@ -348,20 +349,33 @@ void hm_test_tap_timeout(void) {
 }
 #endif
 
-static bool attach(CFMachPortRef *tap, CGEventMask mask, CGEventTapOptions options) {
-    *tap = CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGHeadInsertEventTap, options,
-                            mask, on_input, tap);
-    if (!*tap) return false;
-    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(NULL, *tap, 0);
-    if (!source) {
-        CFRelease(*tap);
-        *tap = NULL;
-        return false;
+// Gives the tap to the input thread. NULL when macOS refused it.
+static CFMachPortRef serve(CFMachPortRef tap) {
+    CFRunLoopSourceRef source = tap ? CFMachPortCreateRunLoopSource(NULL, tap, 0) : NULL;
+    if (source) {
+        CFRunLoopAddSource(input_loop, source, kCFRunLoopCommonModes);
+        CFRelease(source);
+        return tap;
     }
-    CFRunLoopAddSource(input_loop, source, kCFRunLoopCommonModes);
-    CFRelease(source);
-    return true;
+    if (tap) CFRelease(tap);
+    return NULL;
 }
+
+static bool attach(CFMachPortRef *tap, CGEventMask mask, CGEventTapOptions options) {
+    *tap = serve(CGEventTapCreate(kCGAnnotatedSessionEventTap, kCGHeadInsertEventTap, options,
+                                  mask, on_input, tap));
+    return *tap != NULL;
+}
+
+// Gestures for the Dock are still on their way here. At the place of the other taps they have
+// reached it.
+CFMachPortRef hm_input_tap(CGEventMask mask, CGEventTapCallBack callback, void *info) {
+    if (!input_loop) return NULL;
+    return serve(CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
+                                  mask, callback, info));
+}
+
+uint32_t hm_input_mods(void) { return held_mods; }
 
 static void detach(CFMachPortRef *tap) {
     if (!*tap) return;

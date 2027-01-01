@@ -126,7 +126,8 @@ priv fn assert_sound(st: State) {
         }
     }
     assert active_seen == (if snap.active_window == 0 { 0 } else { 1 })
-    if snap.active_window != 0 { assert rect(st, snap.active_window).is_some() }
+    // Fingers may hold the focused column outside the view.
+    if snap.active_window != 0 && st.swipe.is_none() { assert rect(st, snap.active_window).is_some() }
     for m in snap.monitors {
         let shown: u64 = 0
         let above: u64 = 0

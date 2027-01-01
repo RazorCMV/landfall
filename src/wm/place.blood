@@ -104,7 +104,8 @@ priv fn relayout(mut st: State, ws: u32, anim: hm.AnimKind, mut out: Vec<hm.Effe
     let s = space_index(st, ws)
     let area = area_of(st, ws)
     let homes = st.spaces[s].tree.arrange(area, st.cfg)
-    if st.spaces[s].tree.scrolls() {
+    // Fingers may take the strip away from the focused column.
+    if st.spaces[s].tree.scrolls() && !is_swiping(st, ws) {
         let top = top_window(st, ws)
         let reveal = false
         for h in homes {
@@ -226,13 +227,13 @@ priv fn place(mut st: State, w: u64, home: hm.Rect, anim: hm.AnimKind, mut out: 
     st.wins[w].column = if column { .Some(home) } else { .None }
     let wid = st.wins[w].wid
     let scrolling = false
-    if column && !fresh && anim == .Move && previous is .Some(start)
+    if column && !fresh && (anim == .Move || anim == .Held) && previous is .Some(start)
         && start.x != home.x && start.y == home.y && start.w == home.w && start.h == home.h {
         let bounds = scroll_bounds(st, mon, home)
         if !visible || !was_shown {
             st.wins[w].edge = past_edge(st, home, mon, if visible { st.wins[w].parked_right } else { right })
         }
-        out.push(hm.Effect.Scroll { wid, path: hm.ScrollPath { start, end: home, bounds, goal } })
+        out.push(hm.Effect.Scroll { wid, path: hm.ScrollPath { start, end: home, bounds, goal, held: anim == .Held } })
         scrolling = true
     }
     if still { return }

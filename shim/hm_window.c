@@ -1629,6 +1629,7 @@ extern id NSWorkspaceDidActivateApplicationNotification;
 extern id NSWorkspaceDidHideApplicationNotification;
 extern id NSWorkspaceDidUnhideApplicationNotification;
 extern id NSWorkspaceActiveSpaceDidChangeNotification;
+extern id NSWorkspaceDidWakeNotification;
 extern id NSApplicationDidChangeScreenParametersNotification;
 
 // One plug or unplug arrives as a burst with half-done states in between. macOS then moves
@@ -1672,6 +1673,10 @@ static void notification(id self, SEL cmd, id note) {
     hm_border_stack_dirty();
     if (CFEqual(name, NSWorkspaceActiveSpaceDidChangeNotification)) {
         for (App *a = apps; a; a = a->next) dispatch_source_merge_data(a->work, SCAN);
+        return;
+    }
+    if (CFEqual(name, NSWorkspaceDidWakeNotification)) {
+        hm_swipe_renew();
         return;
     }
     if (CFEqual(name, NSApplicationDidChangeScreenParametersNotification)) {
@@ -1738,6 +1743,7 @@ int32_t hm_window_start(void) {
     subscribe(center, NSWorkspaceDidHideApplicationNotification);
     subscribe(center, NSWorkspaceDidUnhideApplicationNotification);
     subscribe(center, NSWorkspaceActiveSpaceDidChangeNotification);
+    subscribe(center, NSWorkspaceDidWakeNotification);
     subscribe(default_center(), NSApplicationDidChangeScreenParametersNotification);
     display_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_event_handler_f(display_timer, check_displays);

@@ -90,6 +90,17 @@ pub struct MouseBind {
     resize: bool = false
 }
 
+/// One `gesture = 3, horizontal, scrollMove` line: a sideways swipe moves the strip of the
+/// scrolling layout.
+@derive(Copy, Eq, Show)
+pub struct Gesture {
+    /// From 3 to 5.
+    fingers: u32
+    mods: u32 = 0
+    /// How much further than usual the strip goes. From 0.1 to 10.
+    scale: f64 = 1.0
+}
+
 pub struct General {
     gaps_in: f64 = 5.0
     gaps_out: f64 = 20.0
@@ -224,6 +235,7 @@ pub struct Config {
     animations: Animations = Animations {}
     binds: Vec<Bind> = []
     mouse_binds: Vec<MouseBind> = []
+    gestures: Vec<Gesture> = []
     rules: Vec<WindowRule> = []
     /// The last rule that covers a workspace wins.
     workspace_rules: Vec<WorkspaceRule> = []

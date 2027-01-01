@@ -32,6 +32,10 @@ WEAK int32_t hm_window_start(void) { return 0; }
 WEAK void hm_window_stop(void) {}
 WEAK int32_t hm_input_start(void) { return 0; }
 WEAK void hm_input_stop(void) {}
+WEAK uint32_t hm_input_mods(void) { return 0; }
+WEAK CFMachPortRef hm_input_tap(CGEventMask mask, CGEventTapCallBack callback, void *info) { (void)mask; (void)callback; (void)info; return NULL; }
+WEAK void hm_swipe_stop(void) {}
+WEAK void hm_swipe_renew(void) {}
 WEAK int32_t hm_border_start(void) { return 0; }
 WEAK void hm_border_stop(void) {}
 WEAK void hm_border_attach(uint32_t wid, double width, double radius, uint32_t a, uint32_t b, double angle) { (void)wid; (void)width; (void)radius; (void)a; (void)b; (void)angle; }
@@ -55,6 +59,7 @@ WEAK void hm_clock_warm(void) {}
 WEAK int32_t hm_hotkey_register(uint32_t id, uint32_t mods, uint32_t keycode) { (void)id; (void)mods; (void)keycode; return 0; }
 WEAK void hm_hotkey_clear(void) {}
 WEAK void hm_mouse_binds(uint32_t left, uint32_t right) { (void)left; (void)right; }
+WEAK void hm_swipe_binds(uint32_t three, uint32_t four, uint32_t five) { (void)three; (void)four; (void)five; }
 WEAK void hm_mouse_follow(int32_t on) { (void)on; }
 WEAK void hm_warp_cursor(double x, double y) { (void)x; (void)y; }
 WEAK uint32_t hm_window_at(double x, double y) { (void)x; (void)y; return 0; }

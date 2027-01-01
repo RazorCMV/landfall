@@ -82,7 +82,25 @@ pub fn Engine.park(mut e: Engine, wid: u32, via: hm.Rect, rest: hm.Rect, kind: h
 /// Keep interpolation in column coordinates. Only the emitted frame is clipped.
 pub fn Engine.scroll(mut e: Engine, wid: u32, path: hm.ScrollPath, now_ns: u64) {
     let rest: Option<hm.Rect> = if path.goal == path.end { .None } else { .Some(path.goal) }
+    if path.held {
+        hold(mut e, wid, path, rest, now_ns)
+        return
+    }
     aim(mut e, wid, path.end, .Some(path.start), rest, .Move, now_ns, .Some(path.bounds))
+}
+
+/// The fingers can take hold of a row that still slides. The slide then goes on around the new
+/// place, so nothing jumps.
+priv fn hold(mut e: Engine, wid: u32, path: hm.ScrollPath, rest: Option<hm.Rect>, now_ns: u64) {
+    if track_index(e.tracks, wid) is .Some(i) && e.tracks[i].running && e.tracks[i].viewport.is_some() {
+        e.tracks[i].from.x += path.end.x - e.tracks[i].to.x
+        e.tracks[i].to = path.end
+        e.tracks[i].rest = rest
+        e.tracks[i].viewport = .Some(path.bounds)
+        e.needs_tick = true
+        return
+    }
+    aim(mut e, wid, path.goal, .None, .None, .Held, now_ns, .None)
 }
 
 priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, rest: Option<hm.Rect>, kind: hm.AnimKind, now_ns: u64, viewport: Option<hm.ScrollBounds>) {
@@ -91,7 +109,7 @@ priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, 
     let start_ns = if now_ns < e.last_tick_ns { e.last_tick_ns } else { now_ns }
     let from = from_rect
     let plan: Option<Plan> = match kind {
-        .None => .None
+        .None | .Held => .None
         .Open => e.opening
         .Move => e.moving
         .Workspace => e.switching

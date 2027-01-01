@@ -10,6 +10,8 @@ pub fn step(mut st: State, ev: hm.Event, now_ns: u64) -> Vec<hm.Effect> {
         .MouseDrag { x, y, button } => mouse_drag(mut st, x, y, button, mut out)
         .MouseDown { x, y, button, mods, wid } => mouse_down(mut st, x, y, button, mods, wid, mut out)
         .MouseUp { x, y, button } => mouse_up(mut st, x, y, button, mut out)
+        .Swipe { fingers, mods, mm, t_ns } => swiped(mut st, fingers, mods, mm, t_ns, mut out)
+        .SwipeEnd { cancelled } => swipe_ended(mut st, cancelled, mut out)
         .WindowCreated(info) => created(mut st, info, mut out)
         .WindowDestroyed(wid) => destroyed(mut st, wid, mut out)
         .WindowFocused(wid) => os_focused(mut st, wid, mut out)

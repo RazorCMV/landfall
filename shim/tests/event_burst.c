@@ -37,6 +37,13 @@ static void *event_loop(void *unused) {
     for (unsigned i = 0; i < 1024; i++) hm_post(&(hm_event){.kind = HM_EV_HOTKEY, .a = i});
     for (unsigned i = 0; i < 1024; i++)
         assert(hm_next_event(&e, 0) && e.kind == HM_EV_HOTKEY && e.a == i);
+    // Only the newest place of a swipe counts, but the next swipe is another one.
+    for (int i = 1; i < 3; i++) hm_post_coalesced(&(hm_event){.kind = HM_EV_SWIPE, .x = i});
+    hm_post(&(hm_event){.kind = HM_EV_SWIPE_END});
+    hm_post_coalesced(&(hm_event){.kind = HM_EV_SWIPE, .x = 3});
+    assert(hm_next_event(&e, 0) && e.kind == HM_EV_SWIPE && e.x == 2);
+    assert(hm_next_event(&e, 0) && e.kind == HM_EV_SWIPE_END);
+    assert(hm_next_event(&e, 0) && e.kind == HM_EV_SWIPE && e.x == 3);
     uint64_t start = hm_now_ns();
     assert(!hm_next_event(&e, 30));
     assert(hm_now_ns() - start >= 29000000);
