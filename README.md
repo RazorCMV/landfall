@@ -8,9 +8,9 @@
 
 landfall is a tiling window manager for macOS that works like Hyprland. It reads `hyprland.conf` syntax, animates every move, and answers a command line like `hyprctl`.
 
-https://github.com/user-attachments/assets/c7dc61be-bc41-4eca-9929-dd57157baa5e
+https://github.com/user-attachments/assets/b1e450ac-1902-48eb-8574-fedd906f5bd8
 
-<p align="center"><a href="https://github.com/akunbeben/landfall/releases/download/v0.5.0/demo.mp4">Download the intro in full quality</a> (24 seconds, MP4, 44 MB)</p>
+<p align="center"><sub>Music: <a href="https://incompetech.com">"EDM Detection Mode"</a> by Kevin MacLeod, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, edited.</sub></p>
 
 ## Install
 
