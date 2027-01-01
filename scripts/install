@@ -8,4 +8,7 @@ command -v blood >/dev/null 2>&1 || {
 cd "$(dirname "$0")/.."
 mkdir -p build
 blood build -o build/landfall
+# With the signature of a release macOS keeps the Accessibility permission. Only the maintainer
+# has the key.
+scripts/release sign 2>/dev/null || echo "This build is not signed, so macOS will ask for the permission again."
 exec sh install.sh --binary build/landfall "$@"

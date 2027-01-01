@@ -56,7 +56,7 @@ To run it without the service, type `landfall` in a terminal. The permission the
 
 Run the install command again. It replaces the file and restarts the service. Your config stays.
 
-macOS ties the permission to the exact file, and landfall is not signed with an Apple developer certificate. So macOS can ask again after an update, or show landfall as on but not let it work. `landfall service status` tells you. Remove landfall from the Accessibility list with the minus button, run `landfall service restart` and turn it on again.
+The Accessibility permission stays too, because every release since 0.5.2 has the same signature. An update from an older version needs it once more: remove landfall from the Accessibility list with the minus button, run `landfall service restart` and turn it on again. Until then macOS can show landfall as on but not let it work. `landfall service status` tells you.
 
 ## Uninstall
 

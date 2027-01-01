@@ -8,6 +8,10 @@ Use [private vulnerability reporting](https://github.com/akunbeben/landfall/secu
 
 Say which version you run, what an attacker needs first, and how to repeat it. One person maintains this project, so there is no promised response time. Fixes go into the next release. Older releases get none.
 
+## The signature
+
+Releases since 0.5.2 are signed with a key of this project, not with an Apple developer certificate. macOS ties the Accessibility permission to that key, so an update keeps it. The key is a secret of the release workflow. Its certificate has the SHA-1 fingerprint `7861e8861550fa7a9968d6888b383937604afc4b`. `codesign -d -r- ~/.local/bin/landfall` shows it.
+
 ## What counts
 
 - Another user of the Mac, or anything on the network, can reach the socket or control landfall.

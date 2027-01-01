@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.2 (2027-01-01)
 
+- An update keeps the Accessibility permission, because releases now have a signature of their own. This update still needs it once more: remove landfall from the list with the minus button, run `landfall service restart` and turn it on again.
 - Fixed: with quick steps in the scrolling layout, a column that came into view slid over the one beside it. Columns now stay side by side, however fast the keys come.
 - Windows of one app move together. Two browser windows used to take turns, so each of them stood still on every second refresh.
 - Windows start to move before the focus changes, and a slow focus change no longer stops them on the way.

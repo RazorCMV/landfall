@@ -1,5 +1,12 @@
 name: Build and verify
 description: Installs Blood, tests and builds landfall, packages it and tests the installer.
+inputs:
+  signing-key:
+    description: The release key as a base64 PKCS 12 file. Without it the build stays unsigned.
+    default: ""
+  signing-password:
+    description: The password of that file.
+    default: ""
 runs:
   using: composite
   steps:
@@ -27,6 +34,13 @@ runs:
     - name: Shim tests that need no display
       shell: bash
       run: scripts/shim-tests
+    - name: Sign
+      if: inputs.signing-key != ''
+      shell: bash
+      env:
+        SIGNING_KEY: ${{ inputs.signing-key }}
+        SIGNING_PASSWORD: ${{ inputs.signing-password }}
+      run: scripts/release sign
     - name: Package
       shell: bash
       run: scripts/release package
