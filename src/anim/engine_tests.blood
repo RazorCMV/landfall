@@ -282,6 +282,23 @@ test "sync adopts the user's rect and cancels the animation" {
     expect_frame(mut e, 1350 * MS, box(400.0, 60.0, 100.0, 100.0))
 }
 
+test "a report from the goal does not stop an animation halfway" {
+    // macOS puts a window back in its tile as it leaves native fullscreen, and says so after the
+    // opening animation has sent its first frame.
+    let e = Engine.new(linear_cfg())
+    let goal = box(97.0, 50.0, 100.0, 100.0)
+    e.place(1, goal, .Some(box(193.0, 50.0, 100.0, 100.0)), .Open, 0)
+    expect_frame(mut e, 0, box(193.0, 50.0, 100.0, 100.0))
+    e.reported(1, goal)
+    assert e.active()
+    expect_frame(mut e, 700 * MS, goal)
+    // Elsewhere the window moved by itself, and the animation ends there.
+    let other = box(500.0, 50.0, 100.0, 100.0)
+    e.place(1, box(0.0, 50.0, 100.0, 100.0), .None, .Move, 1000 * MS)
+    e.reported(1, other)
+    assert !e.active() && e.current(1) == .Some(other)
+}
+
 test "forget drops only that window" {
     let e = Engine.new(linear_cfg())
     let goal = box(10.0, 10.0, 100.0, 100.0)

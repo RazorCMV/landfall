@@ -36,7 +36,8 @@ enum {
     HM_EV_FRAME = 17,             // t_ns. One per display refresh while hm_frame_clock(1). Coalesced.
     HM_EV_IPC = 18,               // a = client id. Read the request with hm_ipc_read.
     HM_EV_QUIT = 19,              // SIGINT / SIGTERM
-    HM_EV_NATIVE_FULLSCREEN = 20  // wid, a = 1 entered, 0 left
+    HM_EV_NATIVE_FULLSCREEN = 20, // wid, a = 1 entered, 0 left
+    HM_EV_WINDOW_AWAY = 21        // wid, a = 1 while it is on a macOS Space that no display shows, for example behind a fullscreen video. 0 when it is back.
 };
 
 enum {

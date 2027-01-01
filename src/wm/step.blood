@@ -19,6 +19,9 @@ pub fn step(mut st: State, ev: hm.Event, now_ns: u64) -> Vec<hm.Effect> {
         .WindowMinimized(wid) => set_absent_id(mut st, wid, .Minimized, true, mut out)
         .WindowDeminimized(wid) => set_absent_id(mut st, wid, .Minimized, false, mut out)
         .NativeFullscreen { wid, on } => set_absent_id(mut st, wid, .NativeFs, on, mut out)
+        .WindowAway { wid, on } => {
+            if win_index(st, wid) is .Some(w) { st.wins[w].away = on }
+        }
         .AppHidden(pid) => app_hidden(mut st, pid, true, mut out)
         .AppShown(pid) => app_hidden(mut st, pid, false, mut out)
         .TitleChanged { wid, title } => {

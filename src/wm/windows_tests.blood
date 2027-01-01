@@ -125,6 +125,77 @@ test "native fullscreen leaves the layout and comes back" {
     assert_sound(st)
 }
 
+/// Three tiles and the last one focused, by the OS too.
+priv fn three_tiles(kind: str) -> State {
+    let cfg = hm.config.Config {}
+    cfg.general.layout = kind.clone()
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    for wid in [1u32, 2, 3] { let _ = open(mut st, wid) }
+    st
+}
+
+test "a window comes back from native fullscreen to its old tile" {
+    for kind in ["dwindle", "master", "scrolling"] {
+        let st = three_tiles(kind)
+        let _ = run(mut st, .ResizeActive { dx: -60.0, dy: 0.0 })
+        let _ = step(mut st, .WindowFocused(2), LATER)
+        let was = [at(st, 1), at(st, 2), at(st, 3)]
+        // It keeps the keyboard, and macOS stays on its Space.
+        assert orders(step(mut st, .NativeFullscreen { wid: 2, on: true }, LATER)) == "" && active(st) == 0
+        for wid in [1u32, 3] { let _ = step(mut st, .WindowAway { wid, on: true }, LATER) }
+        // The focus goes elsewhere for a moment.
+        let _ = step(mut st, .WindowFocused(1), 2 * LATER)
+        let _ = step(mut st, .WindowFocused(2), 3 * LATER)
+        for wid in [1u32, 3] { let _ = step(mut st, .WindowAway { wid, on: false }, 4 * LATER) }
+        let _ = step(mut st, .NativeFullscreen { wid: 2, on: false }, 4 * LATER)
+        assert active(st) == 2
+        for wid in [1u32, 2, 3] { assert at(st, wid) == was[(wid - 1).to_u64()] && ws_of(st, wid) == 1 }
+        assert_sound(st)
+    }
+}
+
+test "the picture that macOS shows on the way to native fullscreen does not end it" {
+    let st = three_tiles("dwindle")
+    let _ = step(mut st, .WindowFocused(3), LATER)
+    // It covers the screen, takes focus as a new window and goes away a moment later.
+    let _ = step(mut st, .WindowCreated(dialog(9, 0.0, 0.0)), LATER)
+    let _ = step(mut st, .NativeFullscreen { wid: 3, on: true }, LATER)
+    assert orders(step(mut st, .WindowDestroyed(9), LATER)) == "" && active(st) == 0
+    assert_sound(st)
+}
+
+test "tiles that changed during native fullscreen stay as they are" {
+    for kind in ["dwindle", "master", "scrolling"] {
+        let st = three_tiles(kind)
+        let _ = step(mut st, .NativeFullscreen { wid: 3, on: true }, LATER)
+        let _ = step(mut st, .WindowDestroyed(1), LATER)
+        let _ = open(mut st, 4)
+        let _ = step(mut st, .NativeFullscreen { wid: 3, on: false }, LATER)
+        // The change stays: window 1 does not get a tile again, and window 4 keeps its own.
+        assert ws_of(st, 1) == 0 && ws_of(st, 4) == 1
+        assert_sound(st)
+    }
+}
+
+test "the mouse does not reach the desktop behind a native fullscreen window" {
+    let st = three_tiles("dwindle")
+    let _ = step(mut st, .WindowFocused(3), LATER)
+    let _ = step(mut st, .NativeFullscreen { wid: 3, on: true }, LATER)
+    let spot = at(st, 1)
+    // The flag comes before the other windows are reported as away.
+    assert orders(step(mut st, .MouseMoved { x: spot.center_x(), y: spot.center_y() }, LATER)) == ""
+    for wid in [1u32, 2] { let _ = step(mut st, .WindowAway { wid, on: true }, LATER) }
+    // An unmanaged panel on that Space takes the keyboard.
+    let _ = step(mut st, .WindowFocused(0), LATER)
+    assert orders(step(mut st, .MouseMoved { x: spot.center_x() + 1.0, y: spot.center_y() }, LATER)) == ""
+    let rings: Vec<u32> = []
+    bordered(st, mut rings)
+    assert rings.len() == 0
+    for wid in [1u32, 2] { let _ = step(mut st, .WindowAway { wid, on: false }, LATER) }
+    assert orders(step(mut st, .MouseMoved { x: spot.center_x(), y: spot.center_y() }, LATER)) == "focus 1;"
+    assert_sound(st)
+}
+
 test "a window that starts minimized waits outside the layout" {
     let st = one_screen()
     let w = win(1)

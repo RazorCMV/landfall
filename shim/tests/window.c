@@ -21,7 +21,7 @@
 
 extern AXError _AXUIElementGetWindow(AXUIElementRef, CGWindowID *);
 static uint32_t ids[4];
-static int events[HM_EV_NATIVE_FULLSCREEN + 1];
+static int events[HM_EV_WINDOW_AWAY + 1];
 
 static pid_t child, stalled;
 static uint32_t stalled_id, focused_id, extra_id;

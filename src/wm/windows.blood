@@ -144,11 +144,20 @@ priv fn set_absent(mut st: State, w: u64, why: Absence, on: bool, mut out: Vec<h
     let wid = st.wins[w].wid
     let ws = st.wins[w].ws
     if was {
+        let s = space_index(st, ws)
+        let before = st.spaces[s].tree.clone()
         detach(mut st, w)
+        st.wins[w].left = if why is .NativeFs && !st.wins[w].floating {
+            .Some(LeftTiles { before, after: st.spaces[s].tree.clone() })
+        } else {
+            .None
+        }
         if st.focused == wid { bring_top(mut st, ws) }
         relayout(mut st, ws, .Move, mut out)
-        if why is .NativeFs && st.focused == wid && top_window(st, front_space(st, mon_of(st, ws))) == 0 {
-            // It still has the keyboard, on a macOS space of its own.
+        let alone = top_window(st, front_space(st, mon_of(st, ws))) == 0
+        if why is .NativeFs && st.focused == wid && (alone || st.os_focus == wid) {
+            // It still has the keyboard, on a macOS Space of its own. Focus for another window
+            // would make macOS leave that Space.
             st.focused = 0
             return
         }

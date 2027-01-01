@@ -45,6 +45,8 @@ struct window {
     bool quick_look, below;
     unsigned retries;
     bool stuck;
+    bool away; // On a Space that no display shows.
+    uint64_t fullscreen_at; // When it last entered or left native fullscreen. 0: never.
 };
 
 struct app {
@@ -134,6 +136,82 @@ static double read_radius(uint32_t wid) {
     CFRelease(ids);
     CFRelease(number);
     return radius;
+}
+
+// The macOS Space that each display shows. Like the corner query, this stays off the connection
+// that AppKit uses. The queues of all apps share it, so they take turns.
+enum { SHOWN_MAX = 16 };
+typedef struct {
+    uint64_t ids[SHOWN_MAX];
+    size_t count;
+} Shown;
+
+static os_unfair_lock spaces_lock = OS_UNFAIR_LOCK_INIT;
+static int spaces;
+static CFArrayRef (*space_displays)(int);
+static uint64_t (*current_space)(int, CFStringRef);
+static bool (*space_animating)(int, CFStringRef);
+static CFArrayRef (*window_spaces)(int, int, CFArrayRef);
+
+static void resolve_spaces(void *unused) {
+    (void)unused;
+    CGError (*connect)(int, int *) = dlsym(RTLD_DEFAULT, "SLSNewConnection");
+    space_displays = dlsym(RTLD_DEFAULT, "SLSCopyManagedDisplays");
+    current_space = dlsym(RTLD_DEFAULT, "SLSManagedDisplayGetCurrentSpace");
+    space_animating = dlsym(RTLD_DEFAULT, "SLSManagedDisplayIsAnimating");
+    window_spaces = dlsym(RTLD_DEFAULT, "SLSCopySpacesForWindows");
+    if (!connect || !space_displays || !current_space || !space_animating || !window_spaces ||
+        connect(0, &spaces)) spaces = 0;
+}
+
+// False while a display slides from one Space to another. Without the calls, out stays empty.
+static bool read_shown(Shown *out) {
+    static dispatch_once_t once;
+    dispatch_once_f(&once, NULL, resolve_spaces);
+    *out = (Shown){0};
+    if (!spaces) return true;
+    bool still = true;
+    os_unfair_lock_lock(&spaces_lock);
+    CFArrayRef displays = space_displays(spaces);
+    for (CFIndex i = 0; displays && i < CFArrayGetCount(displays) && out->count < SHOWN_MAX; i++) {
+        CFStringRef display = CFArrayGetValueAtIndex(displays, i);
+        if (space_animating(spaces, display)) still = false;
+        out->ids[out->count++] = current_space(spaces, display);
+    }
+    os_unfair_lock_unlock(&spaces_lock);
+    if (displays) CFRelease(displays);
+    return still;
+}
+
+static bool same_shown(const Shown *a, const Shown *b) {
+    return a->count == b->count && !memcmp(a->ids, b->ids, a->count * sizeof *a->ids);
+}
+
+// The window has Spaces, and no display shows one of them. An inactive tab is on the Space that
+// shows, or on none.
+static bool none_shown(CFArrayRef on, const Shown *shown) {
+    if (!on || !shown->count || !CFArrayGetCount(on)) return false;
+    for (CFIndex i = 0; i < CFArrayGetCount(on); i++) {
+        int64_t id = 0;
+        CFNumberGetValue(CFArrayGetValueAtIndex(on, i), kCFNumberSInt64Type, &id);
+        for (size_t k = 0; k < shown->count; k++)
+            if (shown->ids[k] == (uint64_t)id) return false;
+    }
+    return true;
+}
+
+static bool on_other_space(uint32_t wid, const Shown *shown) {
+    if (!spaces) return false;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt32Type, &wid);
+    CFArrayRef ids = CFArrayCreate(NULL, (const void **)&number, 1, &kCFTypeArrayCallBacks);
+    os_unfair_lock_lock(&spaces_lock);
+    CFArrayRef on = window_spaces(spaces, 7, ids); // 7: of every kind
+    os_unfair_lock_unlock(&spaces_lock);
+    bool other = none_shown(on, shown);
+    if (on) CFRelease(on);
+    CFRelease(ids);
+    CFRelease(number);
+    return other;
 }
 
 // Quick Look rounds its own content in a transparent window, so the window server
@@ -396,6 +474,13 @@ static bool matches_frame(hm_window_info i, hm_frame f) {
 
 static void arm_settle(App *a, int64_t delay);
 
+// For some hundred milliseconds around native fullscreen, a window is neither in AXWindows nor on
+// screen. Its app shows a picture of it meanwhile.
+#define TRANSITION_NS (2 * NSEC_PER_SEC)
+static bool in_transition(const Window *w, uint64_t now) {
+    return w->fullscreen_at && now - w->fullscreen_at < TRANSITION_NS;
+}
+
 static void publish_info(Window *w, hm_window_info now, bool written, bool dragging) {
     hm_window_info old = w->info;
     bool moved = now.x != old.x || now.y != old.y;
@@ -404,6 +489,7 @@ static void publish_info(Window *w, hm_window_info now, bool written, bool dragg
         w->radius_at = hm_now_ns() + SETTLE_NS;
         if (!w->app->settling) arm_settle(w->app, SETTLE_NS);
     }
+    if ((now.flags ^ old.flags) & HM_WIN_FULLSCREEN) w->fullscreen_at = hm_now_ns();
     bool self = written || (!dragging && hm_now_ns() < w->suppress_until);
     if (!self || matches_frame(now, w->applied)) w->suppress_until = 0;
     if (!self && (moved || resized)) {
@@ -898,21 +984,39 @@ static bool discover(App *a, AXUIElementRef ax, uint32_t *found) {
     return true;
 }
 
+enum { RETRIES = 7 };
+
 static void retry_later(App *a) {
-    if (a->retries < 7) a->retries++;
+    if (a->retries < RETRIES) a->retries++;
     dispatch_source_set_timer(a->retry, dispatch_time(DISPATCH_TIME_NOW, (25LL << a->retries) * NSEC_PER_MSEC),
                               DISPATCH_TIME_FOREVER, 10 * NSEC_PER_MSEC);
 }
 
+static void set_away(Window *w, bool away) {
+    if (w->away == away) return;
+    os_unfair_lock_lock(&lock);
+    w->away = away;
+    if (!w->app->stopped) emit(w, HM_EV_WINDOW_AWAY, away);
+    os_unfair_lock_unlock(&lock);
+}
+
 // AppKit removes inactive native tabs from AXWindows without destroying the
 // element. Keep visible sheets and newly created windows omitted from that list.
-static bool reconcile(App *a, CFArrayRef list) {
+// AXWindows also leaves out every window on a Space that does not show. Those still exist, and
+// taking them for closed would lose their workspace and their tile. before: the Spaces when the
+// list was made, NULL while they were changing.
+static bool reconcile(App *a, CFArrayRef list, const Shown *before) {
+    Shown shown;
+    bool settled = true;
     CFArrayRef visible = NULL;
     bool complete = true;
     CFRange range = CFRangeMake(0, CFArrayGetCount(list));
     for (Window *w = a->windows, *next; w; w = next) {
         next = w->next;
-        if (CFArrayContainsValue(list, range, w->ax)) continue;
+        if (CFArrayContainsValue(list, range, w->ax)) {
+            set_away(w, false);
+            continue;
+        }
         if (!visible) {
             os_unfair_lock_lock(&lock);
             bool hidden = a->hidden || a->stopped;
@@ -924,11 +1028,28 @@ static bool reconcile(App *a, CFArrayRef list) {
             if (value) CFRelease(value);
             if (unavailable(err)) return false;
             if (hidden) return true;
+            // In the middle of a change, the list and the window server can mean different Spaces.
+            // Nothing is taken for closed then, and another scan follows.
+            settled = read_shown(&shown) && before && same_shown(before, &shown);
+            if (a->retries >= RETRIES) settled = true;
+            if (!settled) complete = false;
             visible = CGWindowListCreate(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
             if (!visible) return false;
         }
         if (CFArrayContainsValue(visible, CFRangeMake(0, CFArrayGetCount(visible)),
-                                 (const void *)(uintptr_t)w->info.wid)) continue;
+                                 (const void *)(uintptr_t)w->info.wid)) {
+            set_away(w, false);
+            continue;
+        }
+        if (on_other_space(w->info.wid, &shown)) {
+            set_away(w, true);
+            continue;
+        }
+        if (!settled) continue;
+        if (in_transition(w, hm_now_ns())) {
+            complete = false;
+            continue;
+        }
         CFTypeRef minimized = NULL;
         AXError err = AXUIElementCopyAttributeValue(w->ax, kAXMinimizedAttribute, &minimized);
         bool keep = minimized == kCFBooleanTrue;
@@ -962,12 +1083,14 @@ static bool scan(App *a) {
             if (!watch(a, a->ax, notifications[i])) complete = false;
         a->subscribed = complete;
     }
+    Shown before;
+    bool still = read_shown(&before);
     CFArrayRef list = copy_attr(a->ax, kAXWindowsAttribute);
     if (!list) return false;
     if (!CFArrayGetCount(list) && a->retries < 2) complete = false;
     for (CFIndex i = 0; i < CFArrayGetCount(list); i++)
         if (!discover(a, CFArrayGetValueAtIndex(list, i), NULL)) complete = false;
-    if (!reconcile(a, list)) complete = false;
+    if (!reconcile(a, list, still ? &before : NULL)) complete = false;
     CFRelease(list);
     return complete;
 }

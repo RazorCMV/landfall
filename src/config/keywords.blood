@@ -147,7 +147,7 @@ priv fn matchers(value: str) -> Vec<str> {
 /// `action, class:regex, title:regex`, the old `action, regex`, and the newer
 /// `match:class regex, float on`. A rule with a matcher landfall cannot check is skipped.
 priv fn window_rule(mut c: Config, value: str) fails { Bad } {
-    if value.contains("match:") {
+    if fields(value).any({ part => part.starts_with("match:") }) {
         match_rule(mut c, value)?
         return
     }
@@ -196,7 +196,7 @@ priv fn match_rule(mut c: Config, value: str) fails { Bad } {
     let title: str = ""
     for part in fields(value) {
         if part.starts_with("match:") {
-            let cut = part.find(" ") ?? part.len()
+            let cut = std.num.min(part.find(" ") ?? part.len(), part.find("\t") ?? part.len())
             match part[6..cut] {
                 "class" | "initial_class" => { class = part[cut..].trim() }
                 "title" | "initial_title" => { title = part[cut..].trim() }
