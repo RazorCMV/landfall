@@ -86,6 +86,12 @@ priv fn is_overtaken(mut st: State, wid: u32) -> bool {
     st.asked.len() > 0
 }
 
+/// An overtaken report says nothing about the request after it, and macOS may have dropped that
+/// one. Then the keyboard would stay in a window that the view has left.
+priv fn confirm(st: State, mut out: Vec<hm.Effect>) {
+    if st.focused != 0 { out.push(hm.Effect.ConfirmFocus(st.focused)) }
+}
+
 /// Nothing is left to focus. Without `Focus(0)` the OS would keep typing into a parked window.
 priv fn release_focus(mut st: State, mut out: Vec<hm.Effect>) {
     if st.focused == 0 { return }
@@ -177,11 +183,17 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
             }
             return
         }
-        if overtaken { return }
+        if overtaken {
+            confirm(st, mut out)
+            return
+        }
         touch(mut st, w)
         show_space(mut st, ws, mut out)
     }
-    if overtaken { return }
+    if overtaken {
+        confirm(st, mut out)
+        return
+    }
     // A confirmation of our own focus request has already updated os_focus.
     if wid == st.focused && ws == front_space(st, st.active_mon) && on_screen(st, w) && top_window(st, ws) == wid { return }
     focus_window(mut st, w, true, mut out)

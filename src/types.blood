@@ -141,6 +141,8 @@ pub enum Effect {
     Focus(u32)
     /// The same without raising it, because a floating window lies above it.
     FocusBelow(u32)
+    /// The OS named another window after this one was asked for. Ask again if that stays so.
+    ConfirmFocus(u32)
     /// Bring a window to the front without changing OS focus.
     Raise(u32)
     Close(u32)

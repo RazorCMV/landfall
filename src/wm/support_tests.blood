@@ -82,6 +82,7 @@ priv fn orders(out: Vec<hm.Effect>) -> str {
             .Scroll { .. } | .Place { .. } | .Park { .. } => {}
             .Focus(w) => s.push("focus $w;")
             .FocusBelow(w) => s.push("focus $w below;")
+            .ConfirmFocus(w) => s.push("confirm $w;")
             .Raise(w) => s.push("raise $w;")
             .Close(w) => s.push("close $w;")
             .Minimize { wid, on } => s.push("minimize $wid $on;")

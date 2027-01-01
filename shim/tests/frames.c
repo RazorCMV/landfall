@@ -6,11 +6,15 @@
 static AXError set_attr(AXUIElementRef ax, CFStringRef name, CFTypeRef value);
 static AXError read_attrs(AXUIElementRef ax, CFArrayRef names, AXCopyMultipleAttributeOptions how, CFArrayRef *out);
 static AXError act_on(AXUIElementRef ax, CFStringRef action);
+static AXError read_attr(AXUIElementRef ax, CFStringRef name, CFTypeRef *out);
+AXError window_id(AXUIElementRef ax, uint32_t *wid);
 static CGError displays_at(CGPoint p, uint32_t most, CGDirectDisplayID *ids, uint32_t *count);
 static CGRect display_bounds(CGDirectDisplayID id);
 #define AXUIElementSetAttributeValue set_attr
 #define AXUIElementCopyMultipleAttributeValues read_attrs
 #define AXUIElementPerformAction act_on
+#define AXUIElementCopyAttributeValue read_attr
+#define _AXUIElementGetWindow window_id
 #define CGGetDisplaysWithPoint displays_at
 #define CGDisplayBounds display_bounds
 #include "../hm_window.c"
@@ -32,6 +36,7 @@ static bool stacked;    // A second display lies below the first.
 static bool cut;        // Sizes end at the right edge of the screen, as in AppKit.
 static atomic_int moves, sizes, in_flight, most_in_flight;
 static atomic_bool holding;
+static atomic_int key, asks, dropped; // Window with the keyboard, requests for it, and how many more are lost.
 static useconds_t slow_move, slow_key;
 static os_unfair_lock log_lock = OS_UNFAIR_LOCK_INIT;
 static char calls[256];
@@ -68,7 +73,23 @@ static AXError set_attr(AXUIElementRef ax, CFStringRef name, CFTypeRef value) {
         holding = true;
         usleep(slow_key);
         holding = false;
+    } else if (CFEqual(name, kAXMainAttribute)) {
+        asks++;
+        if (dropped > 0) dropped--;
+        else window_id(ax, (uint32_t *)&key);
     }
+    return kAXErrorSuccess;
+}
+
+AXError window_id(AXUIElementRef ax, uint32_t *wid) {
+    *wid = ax == real[0].ax ? 10 : 11;
+    return kAXErrorSuccess;
+}
+
+static AXError read_attr(AXUIElementRef ax, CFStringRef name, CFTypeRef *out) {
+    (void)ax;
+    if (!key || !CFEqual(name, kAXFocusedWindowAttribute)) return kAXErrorNoValue;
+    *out = CFRetain(real[key - 10].ax);
     return kAXErrorSuccess;
 }
 
@@ -140,6 +161,7 @@ static void end(App *a) {
     usleep(20000);
     wanted_focus = focused = active = 0;
     slow_move = slow_key = 0;
+    key = asks = dropped = 0;
     cell = 1;
     stacked = cut = false;
 }
@@ -240,6 +262,43 @@ static void keyboard_last(void) {
     end(a);
 }
 
+static void report(uint32_t wid) {
+    os_unfair_lock_lock(&lock);
+    focus_changed(wid);
+    os_unfair_lock_unlock(&lock);
+}
+
+// There and back, faster than the app reports. macOS drops the way back, and the report of the
+// way there comes after the first check.
+static void lost_way_back(void) {
+    App *a = start(2);
+    active = a->pid;
+    key = focused = 10;
+    hm_focus_window(11, 1);
+    while (key != 11) usleep(100);
+    dropped = 2;
+    hm_focus_window(10, 1);
+    usleep(150000);
+    assert(key == 11 && asks == 2);
+    report(11);
+    hm_confirm_window(10);
+    usleep(350000);
+    assert(key == 10 && asks == 4);
+    // The app reports it, and nothing is asked for again.
+    report(10);
+    hm_confirm_window(10);
+    usleep(150000);
+    assert(asks == 4);
+    // A check for a window that is no longer wanted does nothing.
+    hm_focus_window(11, 1);
+    hm_confirm_window(10);
+    while (key != 11) usleep(100);
+    report(11);
+    usleep(150000);
+    assert(key == 11 && asks == 5);
+    end(a);
+}
+
 // The app quits while an order for one of its windows is on its way.
 static void quits(void) {
     for (int i = 0; i < 300; i++) {
@@ -262,5 +321,6 @@ int main(void) {
     no_way_round();
     together();
     keyboard_last();
+    lost_way_back();
     quits();
 }

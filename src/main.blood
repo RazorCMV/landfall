@@ -283,6 +283,7 @@ priv fn run_effects(mut sh: Shell, move effects: Vec<Effect>, now: u64) needs { 
                 if wid == 0 { dispatch(mut sh, .WindowFocused(0), now) }
             }
             .FocusBelow(wid) => hm.platform.Shim.focus_window(wid, 0)
+            .ConfirmFocus(wid) => hm.platform.Shim.confirm_window(wid)
             .Raise(wid) => hm.platform.Shim.raise_window(wid)
             .Close(wid) => hm.platform.Shim.close_window(wid)
             .Minimize { wid, on } => hm.platform.Shim.minimize_window(wid, if on { 1 } else { 0 })

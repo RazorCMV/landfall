@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3 (2027-01-01)
+
+- Fixed: after quick focus changes between two windows of one app, the keyboard could stay in a window outside the view.
+
 ## 0.5.2 (2027-01-01)
 
 - An update keeps the Accessibility permission, because releases now have a signature of their own. This update still needs it once more: remove landfall from the list with the minus button, run `landfall service restart` and turn it on again.

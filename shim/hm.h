@@ -122,6 +122,9 @@ void hm_set_frames(const hm_frame *frames, size_t n);
 // wid 0: take the keyboard away from every managed window (the active workspace is empty),
 // without raising or showing any of them.
 void hm_focus_window(uint32_t wid, int32_t raise);
+// The last hm_focus_window was for wid, and a report of another window came after it. Looks again a
+// moment later, and repeats the request if macOS dropped it.
+void hm_confirm_window(uint32_t wid);
 void hm_raise_window(uint32_t wid); // bring to front only: no activation, OS focus stays where it is
 void hm_close_window(uint32_t wid);
 void hm_minimize_window(uint32_t wid, int32_t on);

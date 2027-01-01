@@ -44,6 +44,7 @@ WEAK uint64_t hm_window_app_id(uint32_t wid, uint8_t *buf, size_t cap) { (void)w
 WEAK uint64_t hm_window_app_name(uint32_t wid, uint8_t *buf, size_t cap) { (void)wid; (void)buf; (void)cap; return 0; }
 WEAK void hm_set_frames(const hm_frame *frames, size_t n) { (void)frames; (void)n; }
 WEAK void hm_focus_window(uint32_t wid, int32_t raise) { (void)wid; (void)raise; }
+WEAK void hm_confirm_window(uint32_t wid) { (void)wid; }
 WEAK void hm_raise_window(uint32_t wid) { (void)wid; }
 WEAK void hm_close_window(uint32_t wid) { (void)wid; }
 WEAK void hm_minimize_window(uint32_t wid, int32_t on) { (void)wid; (void)on; }

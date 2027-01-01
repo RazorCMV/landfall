@@ -22,7 +22,7 @@ typedef struct window Window;
 
 enum { SCAN = 1, WORK = 2, SETTLE = 4 };
 enum { GEOMETRY = 1, TITLE = 2, FRAME = 8, MAKE_KEY = 16, CLOSE = 32,
-       MINIMIZE = 64, RESTORE = 128, RAISE = 256, MOTION = 512, RECHECK = 1024, BELOW = 2048 };
+       MINIMIZE = 64, RESTORE = 128, RAISE = 256, MOTION = 512, RECHECK = 1024, BELOW = 2048, CONFIRM = 4096 };
 
 #define SETTLE_NS (70 * NSEC_PER_MSEC)
 // Listing the windows of an app takes 5 to 130 ms, and its frames would wait behind that. macOS
@@ -387,6 +387,20 @@ static void release_keyboard(void *unused) {
 void hm_focus_window(uint32_t wid, int32_t raise) {
     command(wid, raise ? MAKE_KEY : MAKE_KEY | BELOW);
     if (!wid) hm_to_main(release_keyboard, NULL);
+}
+
+// The check after the request can come before a late report, and then it takes the old window for
+// the answer. What has the keyboard now is what the next check compares with.
+void hm_confirm_window(uint32_t wid) {
+    os_unfair_lock_lock(&lock);
+    Window *w = wanted_focus == wid ? lookup(wid) : NULL;
+    if (w) {
+        before_app = active;
+        before_window = before_wanted = focused;
+        focus_tries = 0;
+        request(w, CONFIRM);
+    }
+    os_unfair_lock_unlock(&lock);
 }
 
 void hm_raise_window(uint32_t wid) { command(wid, RAISE); }
@@ -1323,13 +1337,17 @@ static void carry_out(void *ctx) {
     drop(o);
 }
 
+static void confirm_later(Window *w) {
+    w->confirm_at = hm_now_ns() + CONFIRM_NS;
+    if (!w->app->settling) arm_settle(w->app, CONFIRM_NS);
+}
+
 static void act(Window *w, unsigned flags) {
     if (flags & (MINIMIZE | RESTORE) && !!(flags & MINIMIZE) == !!(w->info.flags & HM_WIN_MINIMIZED))
         flags &= ~(MINIMIZE | RESTORE);
     if (flags & MAKE_KEY) {
         w->below = flags & BELOW;
-        w->confirm_at = hm_now_ns() + CONFIRM_NS;
-        if (!w->app->settling) arm_settle(w->app, CONFIRM_NS);
+        confirm_later(w);
     }
     Order *o = malloc(sizeof *o);
     *o = (Order){w->app, (AXUIElementRef)CFRetain(w->ax), w->info.wid, flags};
@@ -1431,6 +1449,7 @@ static void drain(void *ctx) {
             else w->applied.wid = 0;
         }
         if (flags & TITLE) update_title(w);
+        if (flags & CONFIRM) confirm_later(w);
         w->due = (flags & FRAME) && changed(w, f);
         frames |= w->due;
         w->todo = flags & (CLOSE | MAKE_KEY | BELOW | RAISE | MINIMIZE | RESTORE);
