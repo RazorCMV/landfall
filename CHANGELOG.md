@@ -2,6 +2,7 @@
 
 ## 0.5.3 (2027-01-01)
 
+- Fixed: after a restart or an update, the scrolling layout could leave the focused window outside the view.
 - Fixed: after quick focus changes between two windows of one app, the keyboard could stay in a window outside the view.
 
 ## 0.5.2 (2027-01-01)

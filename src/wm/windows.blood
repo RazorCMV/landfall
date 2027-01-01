@@ -73,7 +73,7 @@ priv fn created(mut st: State, info: hm.WindowInfo, mut out: Vec<hm.Effect>) {
     focus_window(mut st, w, false, mut out)
 }
 
-/// A window from before the restart takes its old place. Focus and the view stay as they are.
+/// A window from before the restart takes its old place. Focus stays as it is.
 priv fn returned(mut st: State, info: hm.WindowInfo, was: SavedWin, mut out: Vec<hm.Effect>) {
     let ws = was.ws
     let mon = st.mons[mon_of(st, ws)].info
@@ -98,6 +98,9 @@ priv fn returned(mut st: State, info: hm.WindowInfo, was: SavedWin, mut out: Vec
     if !present(st.wins[w]) { return }
     attach(mut st, w, false)
     recall_tiles(mut st, ws)
+    // The saved tiles bring the saved view along. A window that got the keyboard since then
+    // must not end up outside it.
+    if win_index(st, st.focused) is .Some(f) && st.wins[f].ws == ws { focus_scroll(mut st, f, true, true, mut out) }
     relayout(mut st, ws, .Move, mut out)
     surface(mut st, ws, mut out)
     // Its focus report may have come before the window itself.

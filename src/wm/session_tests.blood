@@ -231,3 +231,25 @@ test "a file without the current display still loads" {
     let _ = back(mut next, 5)
     assert at(next, 5) == at(st, 5) && at(next, 5).w > 0.0
 }
+
+test "after a restart the focused column is in view, in whatever order the reports come" {
+    let st = strip_of(2)
+    let _ = msg(mut st, "colresize all 0.9")
+    let _ = step(mut st, .Dispatch(.MoveFocus(.Left)), 0)
+    let text = save(st)
+    for late in 0u32..3 {
+        let again = State.new(strip_cfg(), [screen(1, 0.0, true)])
+        assert again.restore(text, 0)
+        // The keyboard is in window 2, but the saved view stands at window 1.
+        if late == 0 { let _ = step(mut again, .WindowFocused(2), 0) }
+        let _ = open(mut again, 2)
+        if late == 1 { let _ = step(mut again, .WindowFocused(2), 0) }
+        let _ = open(mut again, 1)
+        if late == 2 { let _ = step(mut again, .WindowFocused(2), 0) }
+        assert active(again) == 2
+        let r = at(again, 2)
+        assert r.x >= 0.0 && r.right() <= 1000.0
+        assert top_window(again, 1) == 2
+        assert_sound(again)
+    }
+}
