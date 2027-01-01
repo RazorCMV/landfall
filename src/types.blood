@@ -78,6 +78,9 @@ pub enum Event {
     AppShown(i32)
     TitleChanged { wid: u32, title: str }
     NativeFullscreen { wid: u32, on: bool }
+    /// The window is on a macOS Space that no display shows, or it is back. Another window in
+    /// native fullscreen does this to the whole desktop.
+    WindowAway { wid: u32, on: bool }
     /// A configured keybind fired. `id` is the index into `Config.binds`.
     Hotkey { id: u32, repeat: bool }
     /// Also sent again with the same list once macOS has finished moving windows around.

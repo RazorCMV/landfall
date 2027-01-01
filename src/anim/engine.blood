@@ -236,6 +236,16 @@ pub fn Engine.reset(mut e: Engine) {
     e.needs_tick = true
 }
 
+/// The window reports a rect that nobody dragged it to. At the goal of a running animation that
+/// report can be older than the frames sent since, so the animation goes on. Stopping it there
+/// would leave the window at its last frame. Anywhere else this is `sync`.
+pub fn Engine.reported(mut e: Engine, wid: u32, rect: hm.Rect) {
+    if track_index(e.tracks, wid) is .Some(i) {
+        if e.tracks[i].running && rect.near(e.tracks[i].to, 1.0) { return }
+    }
+    e.sync(wid, rect)
+}
+
 pub fn Engine.forget(mut e: Engine, wid: u32) {
     e.tracks.retain { t => t.wid != wid }
     e.needs_tick = true

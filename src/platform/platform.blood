@@ -79,6 +79,7 @@ pub fn to_event(raw: RawEvent) -> Option<hm.Event> needs { Shim } {
     if k == EV_APP_SHOWN { return .Some(.AppShown(raw.pid)) }
     if k == EV_TITLE_CHANGED { return .Some(.TitleChanged { wid: raw.wid, title: window_title(raw.wid) }) }
     if k == EV_NATIVE_FULLSCREEN { return .Some(.NativeFullscreen { wid: raw.wid, on: raw.a != 0 }) }
+    if k == EV_WINDOW_AWAY { return .Some(.WindowAway { wid: raw.wid, on: raw.a != 0 }) }
     if k == EV_HOTKEY { return .Some(.Hotkey { id: raw.a, repeat: raw.b != 0 }) }
     if k == EV_MONITORS_CHANGED { return .Some(.MonitorsChanged(monitors())) }
     if k == EV_MOUSE_MOVED { return .Some(.MouseMoved { x: raw.x, y: raw.y }) }

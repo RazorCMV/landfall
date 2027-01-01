@@ -119,8 +119,19 @@ priv fn surface(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
 priv fn refocus_after(mut st: State, wid: u32, ws: u32, mut out: Vec<hm.Effect>) {
     if st.focused != wid { return }
     expect_echo(mut st)
+    if fullscreen_has_keyboard(st) {
+        st.focused = 0
+        return
+    }
     st.active_mon = mon_of(st, ws)
     focus_top(mut st, mut out)
+}
+
+/// A window in native fullscreen has the keyboard. Focus for another one would make macOS leave
+/// its Space.
+priv fn fullscreen_has_keyboard(st: State) -> bool {
+    let .Some(w) = win_index(st, st.os_focus) else { return false }
+    st.wins[w].native_fs
 }
 
 /// The OS moved focus. Never answers with a `Focus` for the same window.
@@ -188,7 +199,7 @@ priv fn window_at(st: State, x: f64, y: f64) -> u32 {
         i -= 1
         let wid = st.spaces[s].order[i]
         let .Some(w) = win_index(st, wid) else { continue }
-        if !st.wins[w].shown { continue }
+        if !st.wins[w].shown || st.wins[w].away { continue }
         if (st.wins[w].floating || wid == fs) && st.wins[w].target.contains(x, y) { return wid }
     }
     if fs != 0 { return 0 }
@@ -200,7 +211,7 @@ priv fn tiled_at(st: State, ws: u32, x: f64, y: f64, skip: u32) -> u32 {
     for wid in st.spaces[space_index(st, ws)].order {
         if wid == skip { continue }
         let .Some(w) = win_index(st, wid) else { continue }
-        if !st.wins[w].floating && st.wins[w].shown && st.wins[w].target.contains(x, y) { return wid }
+        if !st.wins[w].floating && st.wins[w].shown && !st.wins[w].away && st.wins[w].target.contains(x, y) { return wid }
     }
     0
 }

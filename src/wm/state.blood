@@ -15,6 +15,10 @@ priv struct Win {
     minimized: bool = false
     hidden: bool = false
     native_fs: bool = false
+    /// On a macOS Space that no display shows. It keeps its tile, but the mouse cannot reach it.
+    away: bool = false
+    /// The tiles of its workspace just before and after it entered native fullscreen.
+    left: Option<LeftTiles> = .None
     /// On-screen rect used while floating. A tiled window keeps its natural size here.
     float_rect: hm.Rect = hm.Rect {}
     /// Where the platform was last told to put the window, or where it was last seen.
@@ -44,6 +48,11 @@ priv struct Win {
     silent_until: u64 = 0
     /// Its id in the restored session, 0 if it was not part of it.
     old_wid: u32 = 0
+}
+
+priv struct LeftTiles {
+    before: hm.layout.Tree
+    after: hm.layout.Tree
 }
 
 /// One workspace. Special ones have ids from `SPECIAL_BASE` up. See `space_index`.
@@ -188,7 +197,7 @@ pub fn rect(st: State, wid: u32) -> Option<hm.Rect> {
 /// False when there is no focused window on screen, or it covers the whole monitor.
 pub fn border_visible(st: State) -> bool {
     let .Some(w) = win_index(st, st.focused) else { return false }
-    if !on_screen(st, w) { return false }
+    if !on_screen(st, w) || st.wins[w].away { return false }
     let s = space_index(st, st.wins[w].ws)
     !(st.spaces[s].fs == st.focused && st.spaces[s].fs_mode == 0)
 }
@@ -199,7 +208,7 @@ pub fn bordered(st: State, mut out: Vec<u32>) {
     out.clear()
     for i in 0..st.wins.len() {
         let ws = st.wins[i].ws
-        if !on_screen(st, i) { continue }
+        if !on_screen(st, i) || st.wins[i].away { continue }
         let s = space_index(st, ws)
         if st.spaces[s].fs == st.wins[i].wid && st.spaces[s].fs_mode == 0 { continue }
         out.push(st.wins[i].wid)
@@ -349,7 +358,7 @@ priv fn attach(mut st: State, w: u64, top: bool) {
     let wid = st.wins[w].wid
     let ws = st.wins[w].ws
     let s = space_index(st, ws)
-    if !st.wins[w].floating { tile(mut st, wid, ws) }
+    if !st.wins[w].floating && !tile_back(mut st, w) { tile(mut st, wid, ws) }
     st.spaces[s].order.push(wid)
     if !top {
         let i = st.spaces[s].order.len() - 1
@@ -359,6 +368,16 @@ priv fn attach(mut st: State, w: u64, top: bool) {
         }
         st.spaces[s].order[0] = wid
     }
+}
+
+/// Gives a window that was in native fullscreen its old tile. False when it has none, or when
+/// the other tiles have changed since.
+priv fn tile_back(mut st: State, w: u64) -> bool {
+    let .Some(left) = std.mem.take(mut st.wins[w].left) else { return false }
+    let s = space_index(st, st.wins[w].ws)
+    if !st.spaces[s].tree.same_tiles(left.after) { return false }
+    st.spaces[s].tree = left.before.clone()
+    true
 }
 
 /// Inserts a window into the tree next to the last focused tiled window.

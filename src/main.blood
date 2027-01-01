@@ -539,7 +539,7 @@ priv fn event_loop(s: Setup) -> u8 needs { hm.platform.Shim, std.sys.Fs, std.sys
                 sh.adj_ns = now
                 // A parked window is clamped by macOS on its way to the corner. Adopting that
                 // report would cancel its slide and leave it on screen.
-                if hm.wm.rect(sh.st, raw.wid) is .Some(_) { sh.eng.sync(raw.wid, r) }
+                if hm.wm.rect(sh.st, raw.wid) is .Some(_) { sh.eng.reported(raw.wid, r) }
                 dispatch(mut sh, .WindowAdjusted { wid: raw.wid, rect: r }, now)
             }
         } else {
