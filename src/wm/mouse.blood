@@ -6,7 +6,8 @@ priv fn mouse_moved(mut st: State, x: f64, y: f64, mut out: Vec<hm.Effect>) {
     st.mouse_x = x
     st.mouse_y = y
     st.mouse_seen = true
-    if st.drag.wid != 0 || st.cfg.input.follow_mouse != 1 { return }
+    if st.drag.wid != 0 || st.swipe.is_some() || st.cfg.input.follow_mouse != 1 { return }
+    if is_covered(st, x, y) { return }
     let wid = window_at(st, x, y)
     // Not on every move: a workspace that was opened on another monitor with the keyboard
     // stays the active one while the mouse only wiggles inside a window here.
@@ -22,6 +23,13 @@ priv fn mouse_moved(mut st: State, x: f64, y: f64, mut out: Vec<hm.Effect>) {
         if visible_part(st, w) < st.cfg.scrolling.follow_min_visible { return }
         focus_window(mut st, w, false, mut out)
     }
+}
+
+/// A window in native fullscreen has the keyboard on the monitor at this point. The tiles there are
+/// out of sight, and focus for one of them would end the fullscreen.
+priv fn is_covered(st: State, x: f64, y: f64) -> bool {
+    let .Some(w) = win_index(st, st.os_focus) else { return false }
+    st.wins[w].native_fs && mon_at(st, x, y) is .Some(m) && m == mon_of(st, st.wins[w].ws)
 }
 
 priv fn mouse_down(mut st: State, x: f64, y: f64, button: u32, mods: u32, wid: u32, mut out: Vec<hm.Effect>) {

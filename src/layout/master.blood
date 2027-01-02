@@ -15,14 +15,14 @@ priv enum Side {
     Center
 }
 
-@derive(Copy, std.Json)
+@derive(Copy, Eq, std.Json)
 priv struct Slot {
     wid: u32
     /// Weight of this position inside its section.
     share: f64 = 1.0
 }
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 priv struct MasterState {
     slots: Vec<Slot> = []
     masters: u64 = 1

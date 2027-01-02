@@ -427,3 +427,29 @@ test "the newer match syntax takes the initial class and title" {
     assert p.config.rules[0].class == "^a$$" && p.config.rules[0].title == "^b$$"
     assert parse("windowrule = match:xwayland true, float on").config.rules.len() == 0
 }
+
+test "match inside a title pattern does not change window rule syntax" {
+    let p = parse("windowrule = float, title:^Mismatch: fichier introuvable$$")
+    assert p.errors.len() == 0 && p.config.rules.len() == 1
+    assert p.config.rules[0].title == "^Mismatch: fichier introuvable$$"
+}
+
+test "a gesture names fingers, modifiers and a scale" {
+    let p = parse("gesture = 3, horizontal, scrollMove\ngesture = 4, horizontal, mod: ALT SHIFT, scale: 1.5, scroll_move\ngesture = 3, horizontal, scale:20, scrollMove")
+    assert p.errors.len() == 0
+    // The last line replaces the first one.
+    assert p.config.gestures == [Gesture { fingers: 4, mods: hm.MOD_ALT | hm.MOD_SHIFT, scale: 1.5 }, Gesture { fingers: 3, scale: 10.0 }]
+    assert swipe_combos(p.config.gestures) == [1u32, 32, 0]
+    assert parse("gesture = 3, horizontal, scrollMove\ngesture = 3, horizontal, unset").config.gestures.is_empty()
+}
+
+test "gestures that only Hyprland has are skipped, broken ones are reported" {
+    let p = parse("gesture = 3, horizontal, workspace\ngesture = 3, vertical, scrollMove\ngesture = 2, horizontal, scrollMove\ngesture = 3, down, mod: ALT, close")
+    assert p.errors.len() == 0 && p.config.gestures.is_empty()
+    expect_errors("gesture = 3, horizontal\ngesture = x, horizontal, scrollMove\ngesture = 1, horizontal, scrollMove\ngesture = 3, horizontal, scale: 2", [
+        "line 1: gesture needs a number of fingers, a direction and an action"
+        "line 2: expected a whole number from 0 to 9, got 'x'"
+        "line 3: a gesture needs 2 to 9 fingers"
+        "line 4: gesture needs an action"
+    ])
+}

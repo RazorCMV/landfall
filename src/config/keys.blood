@@ -119,6 +119,13 @@ priv fn mouse_button(key: str) -> Option<u32> {
     }
 }
 
+/// The same bits as `mouse_combos`, for swipes with three, four and five fingers.
+pub fn swipe_combos(gestures: Vec<Gesture>) -> [u32; 3] {
+    let bits: [u32; 3] = [0; 3]
+    for g in gestures { bits[(g.fingers - 3).to_u64()] |= 1 << g.mods }
+    bits
+}
+
 /// The modifier combinations that start a gesture with this button. Bit N stands for the
 /// combination with the `hm.MOD_*` value N.
 pub fn mouse_combos(binds: Vec<MouseBind>, button: u32) -> u32 {

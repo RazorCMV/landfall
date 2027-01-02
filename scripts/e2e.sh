@@ -1,6 +1,6 @@
 #!/bin/sh
 # Live end-to-end test of build/landfall on this Mac. It touches only windows of tools/testwin.
-# Usage: scripts/e2e.sh [scenario...]     Without names it runs all, in six turns of about a
+# Usage: scripts/e2e.sh [scenario...]     Without names it runs all, in seven turns of about a
 # minute. Names: see scripts/e2e.py.
 # scripts/live-test says what to do about a tiling manager that is running.
 # LANDFALL_BIN=<file> tests that binary instead of building this checkout.
@@ -67,9 +67,10 @@ else
     # Several turns of less than a minute, so other live tests get the screen in between.
     turn tiling focus movement workspaces floating layouts closing leaving requests extras borders second stubborn
     turn nativedrag mousebinds readback displays
+    turn nativefs
     turn hotkeys races
     turn scrolling columns tapeoptions
-    turn scrollmotion slides
+    turn scrollmotion quicksteps slides
     turn latency smoothness moveonly slowapp idle
 fi
 [ -n "$LANDFALL_E2E" ] || /usr/bin/env python3 "$root/scripts/e2e.py" "$work" --summary

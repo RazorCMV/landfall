@@ -1,0 +1,106 @@
+/// Swipes on the trackpad that move the strip of the scrolling layout.
+namespace hm.wm
+
+/// macOS moves a Space by its whole width while the fingers go this far. The strip does the same.
+priv const SWIPE_MM: f64 = 68.0
+
+/// How the strip goes on when the fingers let go: Hyprland's numbers. It glides for the speed
+/// divided by `SWIPE_DECAY`, at most `SWIPE_GLIDE` views, and `SWIPE_SMOOTH` is the weight of the
+/// newest speed.
+priv const SWIPE_DECAY: f64 = 4.0
+priv const SWIPE_GLIDE: f64 = 2.0
+priv const SWIPE_SMOOTH: f64 = 0.35
+
+/// Fingers that move the strip of workspace `ws`.
+@derive(Copy)
+priv struct Swipe {
+    /// 0 when there is no strip to move any more. The rest of the swipe then does nothing.
+    ws: u32 = 0
+    /// The tile that had the focus, and where the strip was.
+    wid: u32 = 0
+    was: f64 = 0.0
+    scale: f64 = 1.0
+    /// The last report of the fingers.
+    mm: f64 = 0.0
+    t_ns: u64 = 0
+    /// Views per second.
+    speed: f64 = 0.0
+    /// The part of a point that the strip has not moved yet.
+    rest: f64 = 0.0
+}
+
+/// The workspace whose strip a swipe moves. `.None` when it does not scroll, has no columns, or is
+/// behind a Space of macOS.
+priv fn strip_in_front(st: State) -> Option<u32> {
+    let ws = front_space(st, st.active_mon)
+    let s = space_index(st, ws)
+    if !st.spaces[s].tree.scrolls() { return .None }
+    for wid in st.spaces[s].order {
+        let .Some(w) = win_index(st, wid) else { continue }
+        if !st.wins[w].floating && !st.wins[w].away { return .Some(ws) }
+    }
+    .None
+}
+
+/// Swipes belong to landfall now. At any other time they stay with macOS, where they are also the
+/// way back from a Space with a fullscreen app.
+pub fn takes_swipes(st: State) -> bool { st.swipe is .Some(_) || strip_in_front(st) is .Some(_) }
+
+priv fn is_swiping(st: State, ws: u32) -> bool { st.swipe is .Some(s) && s.ws == ws }
+
+priv fn swiped(mut st: State, fingers: u32, mods: u32, mm: f64, t_ns: u64, mut out: Vec<hm.Effect>) {
+    let front = strip_in_front(st)
+    let .Some(s) = st.swipe else {
+        let s = Swipe { mm, t_ns }
+        for g in st.cfg.gestures {
+            if g.fingers != fingers || g.mods != mods { continue }
+            if front is .Some(ws) {
+                s.ws = ws
+                s.wid = top_tiled(st, ws, 0)
+                s.was = st.spaces[space_index(st, ws)].tree.view(area_of(st, ws), st.cfg).1
+                s.scale = g.scale
+            }
+        }
+        st.swipe = .Some(s)
+        return
+    }
+    if s.ws == 0 { return }
+    if !(front is .Some(ws) && ws == s.ws) {
+        // A key switched the workspace or the layout in the middle of it.
+        st.swipe = .Some(Swipe {})
+        relayout(mut st, s.ws, .Move, mut out)
+        return
+    }
+    let i = space_index(st, s.ws)
+    let area = area_of(st, s.ws)
+    let moved = (mm - s.mm) / SWIPE_MM * s.scale
+    if t_ns > s.t_ns {
+        let speed = moved * 1_000_000_000.0 / (t_ns - s.t_ns).to_f64()
+        s.speed = s.speed * (1.0 - SWIPE_SMOOTH) + speed * SWIPE_SMOOTH
+    }
+    s.mm = mm
+    s.t_ns = t_ns
+    s.rest += moved * st.spaces[i].tree.view(area, st.cfg).0
+    // Rounding would go back and forth at half a point.
+    let d = if s.rest < 0.0 { s.rest.ceil() } else { s.rest.floor() }
+    s.rest -= d
+    st.swipe = .Some(s)
+    if d == 0.0 { return }
+    st.spaces[i].tree.scroll(d, area, st.cfg)
+    relayout(mut st, s.ws, .Held, mut out)
+}
+
+priv fn swipe_ended(mut st: State, cancelled: bool, mut out: Vec<hm.Effect>) {
+    let .Some(s) = st.swipe else { return }
+    st.swipe = .None
+    if s.ws == 0 { return }
+    if !(strip_in_front(st) is .Some(ws) && ws == s.ws) {
+        relayout(mut st, s.ws, .Move, mut out)
+        return
+    }
+    let i = space_index(st, s.ws)
+    let area = area_of(st, s.ws)
+    let glide = if cancelled { 0.0 } else { std.f64.clamp(s.speed / SWIPE_DECAY, 0.0 - SWIPE_GLIDE, SWIPE_GLIDE) }
+    let to = st.spaces[i].tree.settle(glide * st.spaces[i].tree.view(area, st.cfg).0, s.wid, s.was, area, st.cfg)
+    show_strip(mut st, s.ws, s.wid, to, mut out)
+}

@@ -150,6 +150,11 @@ priv fn strip_message(mut st: State, w: u64, msg: str, mut out: Vec<hm.Effect>) 
     let ws = st.wins[w].ws
     let area = area_of(st, ws)
     let to = st.spaces[space_index(st, ws)].tree.command(wid, msg, area, st.cfg)
+    show_strip(mut st, ws, wid, to, mut out)
+}
+
+/// The strip of `ws` has a new place, which decides that the focus goes from `wid` to `to`.
+priv fn show_strip(mut st: State, ws: u32, wid: u32, to: u32, mut out: Vec<hm.Effect>) {
     if to != wid && win_index(st, to) is .Some(t) {
         focus_scroll(mut st, t, false, false, mut out)
         let r = st.wins[t].target

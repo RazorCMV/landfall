@@ -53,6 +53,17 @@ pub fn Tree.contains(t: Tree, wid: u32) -> bool {
     if t.is_strip { strip_find(t.strip, wid).is_some() } else if t.is_master { find_slot(t.master, wid) != NIL } else { find_leaf(t.nodes, wid) != NIL }
 }
 
+/// The same windows in the same tiles. The scroll position and the focus inside a column do
+/// not count.
+pub fn Tree.same_tiles(a: Tree, b: Tree) -> bool {
+    if a.kind() != b.kind() || a.nodes != b.nodes || a.master != b.master { return false }
+    if a.strip.cols.len() != b.strip.cols.len() { return false }
+    for i in 0..a.strip.cols.len() {
+        if a.strip.cols[i].width != b.strip.cols[i].width || a.strip.cols[i].wins != b.strip.cols[i].wins { return false }
+    }
+    true
+}
+
 /// Tiled windows in layout order.
 pub fn Tree.windows(t: Tree) -> Vec<u32> {
     let out = Vec.with_capacity<u32>(t.len())
@@ -301,6 +312,23 @@ pub fn Tree.is_stacked(t: Tree, wid: u32) -> bool {
 pub fn Tree.command(mut t: Tree, wid: u32, msg: str, area: hm.Rect, cfg: hm.config.Config) -> u32 {
     if !t.is_strip { return wid }
     strip_command(mut t.strip, wid, msg.trim(), viewport(area, cfg).w, cfg.scrolling)
+}
+
+/// Scrolling: width of the view in points, and where the strip starts in it.
+pub fn Tree.view(t: Tree, area: hm.Rect, cfg: hm.config.Config) -> (f64, f64) {
+    let span = viewport(area, cfg).w
+    (span, origin(t.strip, span, cfg.scrolling))
+}
+
+/// Scrolling: moves the strip sideways by `d` points, as far as its ends.
+pub fn Tree.scroll(mut t: Tree, d: f64, area: hm.Rect, cfg: hm.config.Config) {
+    strip_scroll(mut t.strip, d, viewport(area, cfg).w, cfg.scrolling)
+}
+
+/// Scrolling: brings the strip to rest after a swipe that would glide on by `glide` points. It
+/// started at `was`, with the focus on `wid`. Returns the window that should have focus.
+pub fn Tree.settle(mut t: Tree, glide: f64, wid: u32, was: f64, area: hm.Rect, cfg: hm.config.Config) -> u32 {
+    strip_settle(mut t.strip, glide, wid, was, viewport(area, cfg).w, cfg.scrolling)
 }
 
 /// Scrolling: starting width of the column of `wid`.

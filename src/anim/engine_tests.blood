@@ -282,6 +282,23 @@ test "sync adopts the user's rect and cancels the animation" {
     expect_frame(mut e, 1350 * MS, box(400.0, 60.0, 100.0, 100.0))
 }
 
+test "a report from the goal does not stop an animation halfway" {
+    // macOS puts a window back in its tile as it leaves native fullscreen, and says so after the
+    // opening animation has sent its first frame.
+    let e = Engine.new(linear_cfg())
+    let goal = box(97.0, 50.0, 100.0, 100.0)
+    e.place(1, goal, .Some(box(193.0, 50.0, 100.0, 100.0)), .Open, 0)
+    expect_frame(mut e, 0, box(193.0, 50.0, 100.0, 100.0))
+    e.reported(1, goal)
+    assert e.active()
+    expect_frame(mut e, 700 * MS, goal)
+    // Elsewhere the window moved by itself, and the animation ends there.
+    let other = box(500.0, 50.0, 100.0, 100.0)
+    e.place(1, box(0.0, 50.0, 100.0, 100.0), .None, .Move, 1000 * MS)
+    e.reported(1, other)
+    assert !e.active() && e.current(1) == .Some(other)
+}
+
 test "forget drops only that window" {
     let e = Engine.new(linear_cfg())
     let goal = box(10.0, 10.0, 100.0, 100.0)
@@ -512,6 +529,27 @@ test "scroll rings follow departing and passing columns until the last tick" {
     assert ids.is_empty()
 }
 
+test "a column that stays out of view keeps its corner and gets no ring" {
+    let eng = Engine.new(linear_cfg())
+    let bounds = hm.ScrollBounds { min_x: -440.0, max_x: 960.0 }
+    let far = box(-1488.0, 40.0, 480.0, 740.0)
+    let parked = box(-479.0, 799.0, 480.0, 740.0)
+    eng.sync(1, parked)
+    eng.scroll(1, hm.ScrollPath { bounds, start: far, end: far.translate(500.0, 0.0), goal: parked }, 0)
+    let ids: Vec<u32> = []
+    eng.include_scrolling(mut ids)
+    assert ids.is_empty()
+    expect_silence(mut eng, 350 * MS)
+    // The row turns it into view half way, so it comes in from where the row is by now.
+    let seat = box(12.0, 40.0, 480.0, 740.0)
+    eng.scroll(1, hm.ScrollPath { bounds, start: far.translate(500.0, 0.0), end: seat, goal: seat }, 350 * MS)
+    eng.include_scrolling(mut ids)
+    assert ids.len() == 1
+    expect_silence(mut eng, 350 * MS)
+    expect_frame(mut eng, 1049 * MS, seat.translate(0.0 - 2.0, 0.0))
+    expect_frame(mut eng, 1050 * MS, seat)
+}
+
 test "unrelated events do not add animation frames between display ticks" {
     let e = Engine.new(linear_cfg())
     let out: Vec<hm.Placement> = []
@@ -549,4 +587,28 @@ test "a one-frame lead cannot rewind the last displayed position on rapid retarg
     let _ = frame(mut e, 302 * MS)
     assert (e.current(1) ?? a).x >= 600.0
     expect_frame(mut e, 1000 * MS, a.translate(700.0, 0.0))
+}
+
+test "fingers that take hold of a row move it without a jump, and its slide goes on" {
+    let eng = Engine.new(linear_cfg())
+    let bounds = hm.ScrollBounds { min_x: -440.0, max_x: 960.0 }
+    let a = box(0.0, 40.0, 480.0, 740.0)
+    let b = a.translate(700.0, 0.0)
+    let moved = b.translate(-100.0, 0.0)
+    eng.sync(1, a)
+    eng.scroll(1, hm.ScrollPath { bounds, start: a, end: b, goal: b }, 0)
+    expect_frame(mut eng, 350 * MS, box(350.0, 40.0, 480.0, 740.0))
+    eng.scroll(1, hm.ScrollPath { bounds, start: b, end: moved, goal: moved, held: true }, 350 * MS)
+    assert eng.needs_tick
+    expect_frame(mut eng, 350 * MS, box(250.0, 40.0, 480.0, 740.0))
+    expect_frame(mut eng, 700 * MS, moved)
+    assert !eng.active()
+    // At rest it follows at once.
+    let on = moved.translate(33.0, 0.0)
+    eng.scroll(1, hm.ScrollPath { bounds, start: moved, end: on, goal: on, held: true }, 800 * MS)
+    expect_frame(mut eng, 800 * MS, on)
+    // Out of view it goes to its corner.
+    let parked = box(999.0, 799.0, 480.0, 740.0)
+    eng.scroll(1, hm.ScrollPath { bounds, start: on, end: on.translate(400.0, 0.0), goal: parked, held: true }, 900 * MS)
+    expect_frame(mut eng, 900 * MS, parked)
 }
