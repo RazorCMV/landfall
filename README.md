@@ -8,9 +8,9 @@
 
 landfall is a tiling window manager for macOS that works like Hyprland. It reads `hyprland.conf` syntax, animates every move, and answers a command line like `hyprctl`.
 
-https://github.com/user-attachments/assets/c7dc61be-bc41-4eca-9929-dd57157baa5e
+https://github.com/user-attachments/assets/b1e450ac-1902-48eb-8574-fedd906f5bd8
 
-<p align="center"><a href="https://github.com/akunbeben/landfall/releases/download/v0.5.0/demo.mp4">Download the intro in full quality</a> (24 seconds, MP4, 44 MB)</p>
+<p align="center"><sub>Music: <a href="https://incompetech.com">"EDM Detection Mode"</a> by Kevin MacLeod, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, edited.</sub></p>
 
 ## Install
 
@@ -56,7 +56,7 @@ To run it without the service, type `landfall` in a terminal. The permission the
 
 Run the install command again. It replaces the file and restarts the service. Your config stays.
 
-macOS ties the permission to the exact file, and landfall is not signed with an Apple developer certificate. So macOS can ask again after an update, or show landfall as on but not let it work. `landfall service status` tells you. Remove landfall from the Accessibility list with the minus button, run `landfall service restart` and turn it on again.
+The Accessibility permission stays too, because every release since 0.5.2 has the same signature. An update from an older version needs it once more: remove landfall from the Accessibility list with the minus button, run `landfall service restart` and turn it on again. Until then macOS can show landfall as on but not let it work. `landfall service status` tells you.
 
 ## Uninstall
 
@@ -162,6 +162,7 @@ The main modifier is Option. Command is left for app shortcuts. A bound key no l
 | Option+period | Scrolling layout: scroll one column |
 | Option+comma | Scrolling layout: swap the column with the one on its left |
 | Option+R | Scrolling layout: next preset column width |
+| Three fingers sideways | Scrolling layout: move the strip |
 | Option+Shift+R | Reload the config |
 | Option+Shift+E | Exit landfall |
 
@@ -183,6 +184,8 @@ System Settings and Calculator float by default.
 - A new window gets its own column after the focused one. A single column fills the screen.
 - The `scrolling { }` section takes Hyprland's options: `column_width`, `fullscreen_on_one_column`, `focus_fit_method`, `follow_focus`, `follow_min_visible`, `explicit_column_widths`, `wrap_focus`, `wrap_swapcol` and `direction`.
 - `layoutmsg` takes Hyprland's messages: `move`, `colresize`, `fit`, `fit_into_view`, `center`, `focus`, `promote`, `expel`, `consume`, `consume_or_expel`, `swapcol` and `inhibit_scroll`.
+- `gesture = 3, horizontal, scrollMove` moves the strip with three fingers on the trackpad. It stops at the nearest column, and that column gets the focus. `mod:` and `scale:` work as in Hyprland, with 3 to 5 fingers. Hyprland's other gestures are ignored.
+- While a scrolling workspace with windows is in front, such a swipe does not switch macOS Spaces. Swipes with another number of fingers still do. The direction follows Natural scrolling in System Settings, Trackpad.
 - The window rule `scrolling_width 0.5` sets the starting column width of a window.
 - A column that is partly in view is cut off by the screen edge. A column that is fully out of view is parked in a bottom corner on its side, because macOS does not allow a window fully off-screen.
 - `direction = up` and `down` act as `right`. A fullscreen window leaves fullscreen when focus moves away. Pseudotiling is ignored in this layout.
@@ -258,14 +261,14 @@ Measured on a MacBook Air M4 at 60 Hz with `scripts/e2e.sh` and `scripts/realapp
 
 ## Known issues
 
-- A Chromium browser sometimes takes only about 30 position updates per second during a workspace switch. The delay is inside the browser, which waits for the window server after each move. Other apps in the same switch keep 60.
+- A Chromium browser window that comes into view can stand still for a refresh or two at the start of its slide. The browser begins to draw the page again at that moment. Other apps in the same switch are not affected.
 - An app with a minimum size larger than its tile overlaps its neighbour. Brave refuses less than 500 by 375 points, which shows with four windows on a small screen.
 - Beside an app that needs 80 ms for every resize, single swaps on a 75 Hz display drop to 66 to 69 positions per second.
 - Tested with one 60 Hz display, and with two: a 75 Hz main display above the built-in 60 Hz one. Displays side by side, more than two displays and 120 Hz are not tested. Smoothness was measured on the main display only.
 
 ## Security
 
-landfall needs Accessibility permission to move windows and sees key presses to find your binds. It stores none and never uses the network. [SECURITY.md](SECURITY.md) says what else to know and how to report a problem.
+landfall needs Accessibility permission to move windows and sees key presses to find your binds. With a `gesture` in the config it also sees where fingers touch the trackpad. It stores none of this and never uses the network. [SECURITY.md](SECURITY.md) says what else to know and how to report a problem.
 
 Releases are built by [a public workflow](.github/workflows/release.yml), not on someone's computer. If you have the GitHub CLI, you can check a download:
 

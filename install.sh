@@ -72,6 +72,9 @@ place() {
     mv -f "$bin_dir/.landfall.new" "$bin"
 }
 
+# What macOS ties the Accessibility permission to.
+identity() { codesign -d -r- "$1" 2>/dev/null || :; }
+
 path_hint() {
     case ":$PATH:" in *":$bin_dir:"*) return ;; esac
     say ""
@@ -99,8 +102,11 @@ install_it() {
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     trap 'exit 130' INT TERM HUP
-    old=
-    if [ -x "$bin" ]; then old=$("$bin" --version 2>/dev/null || echo "another version"); fi
+    old='' known=''
+    if [ -x "$bin" ]; then
+        old=$("$bin" --version 2>/dev/null || echo "another version")
+        known=$(identity "$bin")
+    fi
     if [ -n "$binary" ]; then
         [ -f "$binary" ] || fail "there is no file $binary."
         cp "$binary" "$tmp/landfall"
@@ -113,8 +119,13 @@ install_it() {
     say ""
     if [ -f "$job" ]; then
         "$bin" service restart || fail "the new version is installed, but the service did not restart."
-        say "macOS can take the permission away when the file changes. If your windows do not tile,"
-        say "run: $bin service status"
+        [ "$known" != "$(identity "$bin")" ] || return 0
+        say ""
+        say "macOS does not recognise this file as the landfall that you allowed. Allow it again:"
+        say "1. Open System Settings, Privacy & Security, Accessibility. macOS 27 names the list"
+        say "   Device Control and Data Access. Remove landfall with the minus button."
+        say "2. Run: $bin service restart"
+        say "3. Turn on landfall in the list."
         return
     fi
     ask_login

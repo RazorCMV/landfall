@@ -262,6 +262,10 @@ priv fn assign_spaces(mut st: State, now: Vec<hm.Monitor>, mut out: Vec<hm.Effec
             return
         }
     }
+    if fullscreen_has_keyboard(st) {
+        st.focused = 0
+        return
+    }
     focus_top(mut st, mut out)
 }
 

@@ -55,8 +55,33 @@ static void buttons(void) {
     assert(!swallows(false, ALT) && !swallows(true, SHIFT));
 }
 
+static unsigned warmed;
+void hm_clock_warm(void) { warmed++; }
+
+static bool warms(CGEventFlags flags) {
+    CGEventRef event = CGEventCreateKeyboardEvent(NULL, 58, true);
+    CGEventSetFlags(event, flags);
+    unsigned before = warmed;
+    // The app needs its modifier keys, whatever landfall does with them.
+    assert(on_input(NULL, kCGEventFlagsChanged, event, &input_tap) == event);
+    CFRelease(event);
+    return warmed > before;
+}
+
+// Only modifiers that some bind has announce a motion. Typing a capital letter does not.
+static void modifiers_first(void) {
+    enum { ALT = kCGEventFlagMaskAlternate, SHIFT = kCGEventFlagMaskShift };
+    assert(!hm_hotkey_register(1, HM_MOD_ALT, 4) && !hm_hotkey_register(2, 0, 105));
+    hm_mouse_binds(1u << (HM_MOD_ALT | HM_MOD_SHIFT), 0);
+    assert(warms(ALT) && warms(ALT | SHIFT) && !warms(SHIFT) && !warms(0));
+    hm_hotkey_clear();
+    hm_mouse_binds(0, 0);
+    assert(!warms(ALT) && !warms(ALT | SHIFT));
+}
+
 int main(void) {
     buttons();
+    modifiers_first();
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     for (unsigned round = 1; round <= 20; round++) {
         assert(start_input_loop());

@@ -184,3 +184,10 @@ test "scrolling options change and print at run time" {
     }
     assert !apply_keyword(c, "scrolling:column_width", "2").error.is_empty()
 }
+
+test "a gesture can change at run time" {
+    let c = changed(Config {}, "gesture", "3, horizontal, scale: 2, scrollMove")
+    assert c.gestures == [Gesture { fingers: 3, scale: 2.0 }]
+    assert changed(c, "gesture", "3, horizontal, unset").gestures.is_empty()
+    expect_error("gesture", "3, horizontal, workspace", "gesture: landfall only knows scrollMove, with 3 to 5 fingers and horizontal.")
+}

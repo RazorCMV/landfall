@@ -508,7 +508,7 @@ test "a late report of an earlier focus request does not take the focus back" {
     let t = 3 * LATER
     assert orders(step(mut st, .Dispatch(.FocusWindow(.Address(1))), t)).starts_with("focus 1;")
     assert orders(step(mut st, .Dispatch(.FocusWindow(.Address(2))), t + 20_000_000)).starts_with("focus 2;")
-    assert step(mut st, .WindowFocused(1), t + 30_000_000).len() == 0 && active(st) == 2
+    assert orders(step(mut st, .WindowFocused(1), t + 30_000_000)) == "confirm 2;" && active(st) == 2
     let _ = step(mut st, .WindowFocused(2), t + 60_000_000)
     assert active(st) == 2
     // The same window again is a click now.
@@ -536,6 +536,23 @@ test "a late focus report does not scroll the strip back" {
     }
 }
 
+test "a late report leads to a check that the newest focus request arrived" {
+    let cfg = hm.config.Config { general: hm.config.General { layout: "scrolling" } }
+    let st = State.new(cfg, [screen(1, 0.0, true)])
+    for wid in 1u32..=3 { let _ = open(mut st, wid) }
+    let _ = step(mut st, .WindowFocused(3), LATER)
+    let t = 3 * LATER
+    for k in 0u64..2 { let _ = step(mut st, .Dispatch(.MoveFocus(.Left)), t + k * 40_000_000) }
+    let view = at(st, 1)
+    // macOS may have dropped the request for 1. The report of 2 is the last one in that case.
+    let out = step(mut st, .WindowFocused(2), t + 200_000_000)
+    assert out.len() == 1 && orders(out) == "confirm 1;"
+    assert active(st) == 1 && at(st, 1) == view
+    // The report that was asked for needs no check.
+    assert orders(step(mut st, .WindowFocused(1), t + 300_000_000)) == ""
+    assert_sound(st)
+}
+
 test "a tile that gets the keyboard stays below a floating window" {
     let st = one_screen()
     let _ = open(mut st, 1)
@@ -551,3 +568,12 @@ test "a tile that gets the keyboard stays below a floating window" {
 }
 
 priv fn address(wid: u32) -> hm.config.Dispatch { .FocusWindow(.Address(wid)) }
+
+test "tabs separate window rule arguments just like spaces" {
+    let p = hm.config.parse("windowrule = workspace\t4\tsilent, class:App\nwindowrule = match:title\twin, float on")
+    assert p.errors.len() == 0
+    let st = State.new(p.config, [screen(1, 0.0, true)])
+    let _ = open(mut st, 1)
+    assert ws_of(st, 1) == 4 && active(st) == 0
+    assert view(st, 1).floating
+}

@@ -82,7 +82,25 @@ pub fn Engine.park(mut e: Engine, wid: u32, via: hm.Rect, rest: hm.Rect, kind: h
 /// Keep interpolation in column coordinates. Only the emitted frame is clipped.
 pub fn Engine.scroll(mut e: Engine, wid: u32, path: hm.ScrollPath, now_ns: u64) {
     let rest: Option<hm.Rect> = if path.goal == path.end { .None } else { .Some(path.goal) }
+    if path.held {
+        hold(mut e, wid, path, rest, now_ns)
+        return
+    }
     aim(mut e, wid, path.end, .Some(path.start), rest, .Move, now_ns, .Some(path.bounds))
+}
+
+/// The fingers can take hold of a row that still slides. The slide then goes on around the new
+/// place, so nothing jumps.
+priv fn hold(mut e: Engine, wid: u32, path: hm.ScrollPath, rest: Option<hm.Rect>, now_ns: u64) {
+    if track_index(e.tracks, wid) is .Some(i) && e.tracks[i].running && e.tracks[i].viewport.is_some() {
+        e.tracks[i].from.x += path.end.x - e.tracks[i].to.x
+        e.tracks[i].to = path.end
+        e.tracks[i].rest = rest
+        e.tracks[i].viewport = .Some(path.bounds)
+        e.needs_tick = true
+        return
+    }
+    aim(mut e, wid, path.goal, .None, .None, .Held, now_ns, .None)
 }
 
 priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, rest: Option<hm.Rect>, kind: hm.AnimKind, now_ns: u64, viewport: Option<hm.ScrollBounds>) {
@@ -91,7 +109,7 @@ priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, 
     let start_ns = if now_ns < e.last_tick_ns { e.last_tick_ns } else { now_ns }
     let from = from_rect
     let plan: Option<Plan> = match kind {
-        .None => .None
+        .None | .Held => .None
         .Open => e.opening
         .Move => e.moving
         .Workspace => e.switching
@@ -104,13 +122,9 @@ priv fn aim(mut e: Engine, wid: u32, rect: hm.Rect, from_rect: Option<hm.Rect>, 
         if e.tracks[i].running && (e.tracks[i].rest.is_some() || (viewport.is_some() && e.tracks[i].viewport.is_some())) {
             from = .None
         }
-        // Already parked there.
-        if !e.tracks[i].running && rest == .Some(e.tracks[i].to) {
-            // Both sides can share a safe parking corner on a multi-display desktop.
-            let .Some(bounds) = viewport else { return }
-            let .Some(origin) = from else { return }
-            if (origin.x < bounds.min_x && rect.x < bounds.min_x) || (origin.x > bounds.max_x && rect.x > bounds.max_x) { return }
-        }
+        // Already parked there. A column goes on all the same: when the next step turns it into
+        // view before the row has come to rest, it has to start beside the others.
+        if !e.tracks[i].running && viewport.is_none() && rest == .Some(e.tracks[i].to) { return }
         if plan is .Some(_) && from.is_none() {
             // The same goal again must not restart the clock. An idle window may still pop in.
             if e.tracks[i].to == rect && e.tracks[i].rest == rest && (e.tracks[i].running || kind != .Open) { return }
@@ -196,8 +210,15 @@ pub fn Engine.tick(mut e: Engine, now_ns: u64, mut out: Vec<hm.Placement>) {
 /// A leaving or passing column still needs its ring until the final frame.
 pub fn Engine.include_scrolling(e: Engine, mut ids: Vec<u32>) {
     for t in e.tracks {
-        if t.viewport.is_some() && !ids.contains(t.wid) { ids.push(t.wid) }
+        if t.viewport is .Some(bounds) {
+            if crosses(t, bounds) && !ids.contains(t.wid) { ids.push(t.wid) }
+        }
     }
+}
+
+/// False for a column that moves along with the row but stays beyond one side of the view.
+priv fn crosses(t: Track, bounds: hm.ScrollBounds) -> bool {
+    !((t.from.x < bounds.min_x && t.to.x < bounds.min_x) || (t.from.x > bounds.max_x && t.to.x > bounds.max_x))
 }
 
 /// True while any window still has frames to emit.
@@ -234,6 +255,16 @@ pub fn Engine.sync(mut e: Engine, wid: u32, rect: hm.Rect) {
 pub fn Engine.reset(mut e: Engine) {
     e.tracks.clear()
     e.needs_tick = true
+}
+
+/// The window reports a rect that nobody dragged it to. At the goal of a running animation that
+/// report can be older than the frames sent since, so the animation goes on. Stopping it there
+/// would leave the window at its last frame. Anywhere else this is `sync`.
+pub fn Engine.reported(mut e: Engine, wid: u32, rect: hm.Rect) {
+    if track_index(e.tracks, wid) is .Some(i) {
+        if e.tracks[i].running && rect.near(e.tracks[i].to, 1.0) { return }
+    }
+    e.sync(wid, rect)
 }
 
 pub fn Engine.forget(mut e: Engine, wid: u32) {

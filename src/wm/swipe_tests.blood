@@ -1,0 +1,146 @@
+/// Swipes on the trackpad. The view is 990 points wide and a column is half of it.
+namespace hm.wm
+
+/// Windows `1..=n` in a row with the last one focused, and a gesture for three fingers.
+priv fn swipe_strip(n: u32) -> State {
+    let st = strip_of(n)
+    st.cfg.gestures = [hm.config.Gesture { fingers: 3 }]
+    st
+}
+
+/// One report of three fingers, `ms` after the trackpad's own clock began.
+priv fn fingers(mut st: State, mm: f64, ms: u64) -> Vec<hm.Effect> {
+    step(mut st, .Swipe { fingers: 3, mods: 0, mm, t_ns: ms * 1_000_000 }, LATER)
+}
+
+priv fn let_go(mut st: State) -> Vec<hm.Effect> { step(mut st, .SwipeEnd { cancelled: false }, LATER) }
+
+/// Fingers that go `mm` and rest there before they let go.
+priv fn drag(mut st: State, mm: f64) -> Vec<hm.Effect> {
+    let _ = fingers(mut st, 0.0, 0)
+    let _ = fingers(mut st, mm, 1000)
+    for i in 1u64..40 { let _ = fingers(mut st, mm, 1000 + 8 * i) }
+    let_go(mut st)
+}
+
+priv fn held(out: Vec<hm.Effect>, wid: u32) -> Option<f64> {
+    for e in out { if e is .Scroll { wid: id, path } && id == wid && path.held { return .Some(path.end.x - path.start.x) } }
+    .None
+}
+
+test "the strip goes along with the fingers and keeps the focus" {
+    let st = swipe_strip(4)
+    let last = at(st, 4)
+    assert fingers(mut st, 5.0, 0).len() == 0
+    // A quarter of the distance for a whole view.
+    let out = fingers(mut st, 22.0, 1000)
+    assert orders(out) == "" && active(st) == 4
+    for wid in [1u32, 2, 3, 4] { assert held(out, wid) == .Some(247.0) }
+    assert at(st, 4) == last.translate(247.0, 0.0) && seen(st) == "2 3 4 "
+    // Nothing goes out while they rest, and back is back.
+    assert fingers(mut st, 22.0, 1008).len() == 0
+    let _ = fingers(mut st, 5.0, 2000)
+    assert at(st, 4) == last && seen(st) == "3 4 "
+    // Far away the focused column is out of view. It must not pull the strip back.
+    let _ = fingers(mut st, 73.0, 3000)
+    assert seen(st) == "1 2 " && active(st) == 4 && rect(st, 4).is_none()
+    assert step(mut st, .TitleChanged { wid: 4, title: "x" }, LATER).len() == 0 && seen(st) == "1 2 "
+}
+
+test "slow fingers lose no part of a point" {
+    let st = swipe_strip(4)
+    let last = at(st, 4)
+    // 0.02 mm are 0.3 points.
+    for i in 0u64..=500 { let _ = fingers(mut st, 0.02 * i.to_f64(), 8 * i) }
+    assert at(st, 4).x - last.x == 145.0
+}
+
+test "the strip stops at its ends and turns around at once" {
+    let st = swipe_strip(3)
+    let _ = fingers(mut st, 0.0, 0)
+    assert fingers(mut st, -60.0, 1000).len() == 0 && seen(st) == "2 3 "
+    assert held(fingers(mut st, -43.0, 2000), 3) == .Some(246.0)
+}
+
+test "let go, the nearest column gets the focus and a place at the edge or in the middle" {
+    let st = swipe_strip(4)
+    let edge = at(st, 3)
+    let out = drag(mut st, 35.0)
+    assert orders(out) == "focus 2;warp;"
+    assert seen(st) == "2 3 " && at(st, 2) == edge
+    assert_sound(st)
+    let other = swipe_strip(4)
+    let _ = drag(mut other, 18.0)
+    assert active(other) == 3 && seen(other) == "2 3 4 " && hm.absf(at(other, 3).center_x() - 500.0) < 1.0
+    assert_sound(other)
+}
+
+test "a small swipe changes nothing" {
+    let st = swipe_strip(4)
+    let last = at(st, 4)
+    let out = drag(mut st, 6.0)
+    assert orders(out) == "" && active(st) == 4 && at(st, 4) == last && placed(out, 4).anim == .Move
+    // A fourth finger came down, so the speed of the first three means nothing.
+    let _ = fingers(mut st, 0.0, 0)
+    let _ = fingers(mut st, 5.0, 8)
+    assert orders(step(mut st, .SwipeEnd { cancelled: true }, LATER)) == "" && at(st, 4) == last
+}
+
+test "a flick glides on, resting fingers do not" {
+    let st = swipe_strip(9)
+    for i in 0u64..=10 { let _ = fingers(mut st, 2.0 * i.to_f64(), 8 * i) }
+    let _ = let_go(mut st)
+    // 20 mm are 0.3 views and the speed is good for 0.9 more.
+    assert active(st) == 6
+    assert_sound(st)
+    let resting = swipe_strip(9)
+    let _ = drag(mut resting, 20.0)
+    assert active(resting) == 8
+}
+
+test "only the configured swipe moves the strip, by its scale" {
+    let st = swipe_strip(4)
+    st.cfg.gestures = [hm.config.Gesture { fingers: 4, mods: hm.MOD_ALT, scale: 2.0 }]
+    let _ = fingers(mut st, 0.0, 0)
+    assert fingers(mut st, 17.0, 1000).len() == 0 && let_go(mut st).len() == 0
+    let _ = step(mut st, .Swipe { fingers: 4, mods: hm.MOD_ALT, mm: 0.0, t_ns: 0 }, LATER)
+    let out = step(mut st, .Swipe { fingers: 4, mods: hm.MOD_ALT, mm: 17.0, t_ns: 1_000_000_000 }, LATER)
+    assert held(out, 4) == .Some(495.0)
+}
+
+test "swipes stay with macOS where there is no strip" {
+    assert takes_swipes(swipe_strip(1))
+    assert !takes_swipes(one_screen())
+    let st = swipe_strip(0)
+    assert !takes_swipes(st)
+    let _ = open(mut st, 1)
+    assert takes_swipes(st)
+    // macOS shows another Space.
+    let _ = step(mut st, .WindowAway { wid: 1, on: true }, LATER)
+    assert !takes_swipes(st)
+    let _ = step(mut st, .WindowAway { wid: 1, on: false }, LATER)
+    let _ = run(mut st, .ToggleFloating)
+    assert !takes_swipes(st)
+    let _ = run(mut st, .ToggleFloating)
+    let _ = run(mut st, .Workspace(.Id(2)))
+    assert !takes_swipes(st)
+}
+
+test "a key that switches the workspace ends the swipe" {
+    let st = swipe_strip(4)
+    let _ = fingers(mut st, 0.0, 0)
+    let _ = fingers(mut st, 68.0, 1000)
+    assert seen(st) == "1 2 "
+    let _ = run(mut st, .Workspace(.Id(2)))
+    assert fingers(mut st, 90.0, 1008).len() == 0 && let_go(mut st).len() == 0
+    let _ = run(mut st, .Workspace(.Id(1)))
+    assert active(st) == 4 && seen(st) == "3 4 "
+    assert_sound(st)
+}
+
+test "columns under a resting mouse do not take the focus during a swipe" {
+    let st = swipe_strip(4)
+    let _ = fingers(mut st, 0.0, 0)
+    let _ = fingers(mut st, 34.0, 1000)
+    assert step(mut st, .MouseMoved { x: 300.0, y: 400.0 }, LATER).len() == 0 && active(st) == 4
+}

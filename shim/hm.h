@@ -33,10 +33,13 @@ enum {
     HM_EV_MOUSE_DOWN = 14,        // x, y, a = button (0 left, 1 right), b = mods, wid = window under cursor. Only for a combination of hm_mouse_binds.
     HM_EV_MOUSE_DRAG = 15,        // x, y, a = button, b = mods. Coalesced: at most one pending.
     HM_EV_MOUSE_UP = 16,          // x, y, a = button. b = 1 when it ends a swallowed mouse-bind gesture. b = 0 for an ordinary left release: passed through, reported so a native window drag can be finished.
-    HM_EV_FRAME = 17,             // t_ns. One per display refresh while hm_frame_clock(1). Coalesced.
+    HM_EV_FRAME = 17,             // t_ns = when a frame sent now is on the display. One per display refresh while hm_frame_clock(1). Coalesced.
     HM_EV_IPC = 18,               // a = client id. Read the request with hm_ipc_read.
     HM_EV_QUIT = 19,              // SIGINT / SIGTERM
-    HM_EV_NATIVE_FULLSCREEN = 20  // wid, a = 1 entered, 0 left
+    HM_EV_NATIVE_FULLSCREEN = 20, // wid, a = 1 entered, 0 left
+    HM_EV_WINDOW_AWAY = 21,       // wid, a = 1 while it is on a macOS Space that no display shows, for example behind a fullscreen video. 0 when it is back.
+    HM_EV_SWIPE = 22,             // a = fingers, b = mods, x = how far they have moved the content since the swipe began, in mm. Right is positive. The content goes with the fingers, or against them when natural scrolling is off. t_ns = when the trackpad saw it, by a clock of its own. Only for a combination of hm_swipe_binds. Coalesced, and sent for resting fingers too.
+    HM_EV_SWIPE_END = 23          // a finger lifted. a = 1 when it was no such swipe after all.
 };
 
 enum {
@@ -121,6 +124,9 @@ void hm_set_frames(const hm_frame *frames, size_t n);
 // wid 0: take the keyboard away from every managed window (the active workspace is empty),
 // without raising or showing any of them.
 void hm_focus_window(uint32_t wid, int32_t raise);
+// The last hm_focus_window was for wid, and a report of another window came after it. Looks again a
+// moment later, and repeats the request if macOS dropped it.
+void hm_confirm_window(uint32_t wid);
 void hm_raise_window(uint32_t wid); // bring to front only: no activation, OS focus stays where it is
 void hm_close_window(uint32_t wid);
 void hm_minimize_window(uint32_t wid, int32_t on);
@@ -128,6 +134,9 @@ uint64_t hm_monitors(hm_monitor *out, size_t cap); // count written
 
 // ---- frame clock (hm_core.c) ----
 void hm_frame_clock(int32_t on);
+// When a frame sent now is on the display, in the time of hm_now_ns. Every call between two
+// refreshes gives the same time, and it steps with the t_ns of HM_EV_FRAME.
+uint64_t hm_frame_time(void);
 
 // ---- input (hm_input.c) ----
 // keycode is a macOS virtual keycode (kVK_*). A registered combination is swallowed.
@@ -137,6 +146,9 @@ void hm_hotkey_clear(void);
 // combination with the HM_MOD_* value N. A press with one of them is swallowed and reported,
 // with its drags and its release. Every other press reaches the app.
 void hm_mouse_binds(uint32_t left, uint32_t right);
+// The same for sideways swipes with three, four and five fingers. Such a swipe is kept from macOS
+// and from the apps, and reported. Any other one goes where macOS sends it.
+void hm_swipe_binds(uint32_t three, uint32_t four, uint32_t five); // hm_swipe.c
 void hm_mouse_follow(int32_t on);
 void hm_warp_cursor(double x, double y);
 uint32_t hm_window_at(double x, double y); // topmost managed window under a point, 0 if none

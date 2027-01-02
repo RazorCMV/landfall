@@ -86,6 +86,12 @@ priv fn is_overtaken(mut st: State, wid: u32) -> bool {
     st.asked.len() > 0
 }
 
+/// An overtaken report says nothing about the request after it, and macOS may have dropped that
+/// one. Then the keyboard would stay in a window that the view has left.
+priv fn confirm(st: State, mut out: Vec<hm.Effect>) {
+    if st.focused != 0 { out.push(hm.Effect.ConfirmFocus(st.focused)) }
+}
+
 /// Nothing is left to focus. Without `Focus(0)` the OS would keep typing into a parked window.
 priv fn release_focus(mut st: State, mut out: Vec<hm.Effect>) {
     if st.focused == 0 { return }
@@ -119,8 +125,19 @@ priv fn surface(mut st: State, ws: u32, mut out: Vec<hm.Effect>) {
 priv fn refocus_after(mut st: State, wid: u32, ws: u32, mut out: Vec<hm.Effect>) {
     if st.focused != wid { return }
     expect_echo(mut st)
+    if fullscreen_has_keyboard(st) {
+        st.focused = 0
+        return
+    }
     st.active_mon = mon_of(st, ws)
     focus_top(mut st, mut out)
+}
+
+/// A window in native fullscreen has the keyboard. Focus for another one would make macOS leave
+/// its Space.
+priv fn fullscreen_has_keyboard(st: State) -> bool {
+    let .Some(w) = win_index(st, st.os_focus) else { return false }
+    st.wins[w].native_fs
 }
 
 /// The OS moved focus. Never answers with a `Focus` for the same window.
@@ -166,11 +183,17 @@ priv fn os_focused(mut st: State, wid: u32, mut out: Vec<hm.Effect>) {
             }
             return
         }
-        if overtaken { return }
+        if overtaken {
+            confirm(st, mut out)
+            return
+        }
         touch(mut st, w)
         show_space(mut st, ws, mut out)
     }
-    if overtaken { return }
+    if overtaken {
+        confirm(st, mut out)
+        return
+    }
     // A confirmation of our own focus request has already updated os_focus.
     if wid == st.focused && ws == front_space(st, st.active_mon) && on_screen(st, w) && top_window(st, ws) == wid { return }
     focus_window(mut st, w, true, mut out)
@@ -188,7 +211,7 @@ priv fn window_at(st: State, x: f64, y: f64) -> u32 {
         i -= 1
         let wid = st.spaces[s].order[i]
         let .Some(w) = win_index(st, wid) else { continue }
-        if !st.wins[w].shown { continue }
+        if !st.wins[w].shown || st.wins[w].away { continue }
         if (st.wins[w].floating || wid == fs) && st.wins[w].target.contains(x, y) { return wid }
     }
     if fs != 0 { return 0 }
@@ -200,7 +223,7 @@ priv fn tiled_at(st: State, ws: u32, x: f64, y: f64, skip: u32) -> u32 {
     for wid in st.spaces[space_index(st, ws)].order {
         if wid == skip { continue }
         let .Some(w) = win_index(st, wid) else { continue }
-        if !st.wins[w].floating && st.wins[w].shown && st.wins[w].target.contains(x, y) { return wid }
+        if !st.wins[w].floating && st.wins[w].shown && !st.wins[w].away && st.wins[w].target.contains(x, y) { return wid }
     }
     0
 }

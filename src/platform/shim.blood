@@ -22,6 +22,9 @@ pub const EV_FRAME: i32 = 17
 pub const EV_IPC: i32 = 18
 pub const EV_QUIT: i32 = 19
 pub const EV_NATIVE_FULLSCREEN: i32 = 20
+pub const EV_WINDOW_AWAY: i32 = 21
+pub const EV_SWIPE: i32 = 22
+pub const EV_SWIPE_END: i32 = 23
 
 @repr(C) @derive(Copy)
 pub struct RawEvent {
@@ -95,16 +98,19 @@ pub shareable extern service Shim {
     fn window_app_name(wid: u32, mut buf: [u8]) -> u64 = "hm_window_app_name"
     fn set_frames(frames: [RawFrame]) = "hm_set_frames"
     fn focus_window(wid: u32, raise: i32) = "hm_focus_window"
+    fn confirm_window(wid: u32) = "hm_confirm_window"
     fn raise_window(wid: u32) = "hm_raise_window"
     fn close_window(wid: u32) = "hm_close_window"
     fn minimize_window(wid: u32, on: i32) = "hm_minimize_window"
     fn monitors(mut out: [RawMonitor]) -> u64 = "hm_monitors"
 
     fn frame_clock(on: i32) = "hm_frame_clock"
+    fn frame_time() -> u64 = "hm_frame_time"
 
     fn hotkey_register(id: u32, mods: u32, keycode: u32) -> i32 = "hm_hotkey_register"
     fn hotkey_clear() = "hm_hotkey_clear"
     fn mouse_binds(left: u32, right: u32) = "hm_mouse_binds"
+    fn swipe_binds(three: u32, four: u32, five: u32) = "hm_swipe_binds"
     fn mouse_follow(on: i32) = "hm_mouse_follow"
     fn warp_cursor(x: f64, y: f64) = "hm_warp_cursor"
     fn window_at(x: f64, y: f64) -> u32 = "hm_window_at"

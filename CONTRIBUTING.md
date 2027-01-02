@@ -113,4 +113,6 @@ This is for maintainers.
 2. Give `CHANGELOG.md` a section `## X.Y.Z (date)`. It becomes the release notes.
 3. Run `scripts/e2e.sh` on a real Mac. CI cannot.
 4. Run `scripts/release check vX.Y.Z`, commit and wait for CI.
-5. Push the tag `vX.Y.Z`. The release workflow tests, builds and publishes.
+5. Push the tag `vX.Y.Z`. The release workflow tests, builds, signs and publishes.
+
+The workflow signs with the key in the secrets `SIGNING_KEY` and `SIGNING_PASSWORD`. Keep a copy of that key: with another one, every user has to allow landfall again. `gh workflow run Release` tries all steps except publishing.

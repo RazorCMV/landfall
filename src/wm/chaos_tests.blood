@@ -67,7 +67,7 @@ priv fn some_event(mut seed: u64) -> hm.Event {
     let x = roll(mut seed, 2000).to_f64()
     let y = roll(mut seed, 800).to_f64()
     let button = roll(mut seed, 2).to_u32()
-    match roll(mut seed, 24) {
+    match roll(mut seed, 29) {
         0 | 1 | 2 => .WindowCreated(win(wid))
         3 => .WindowCreated(dialog(wid, x, y))
         4 => .WindowDestroyed(wid)
@@ -92,6 +92,9 @@ priv fn some_event(mut seed: u64) -> hm.Event {
             4 => [screen(1, 1000.0, false), screen(2, 0.0, true)]
             _ => []
         })
+        20 => .WindowAway { wid, on: button == 0 }
+        21 | 22 | 23 => .Swipe { fingers: 3, mods: 0, mm: x / 10.0 - 100.0, t_ns: (x * 1000.0).to_u64() }
+        24 => .SwipeEnd { cancelled: button == 0 }
         _ => .Dispatch(some_dispatch(mut seed))
     }
 }
@@ -100,6 +103,7 @@ test "the state stays sound under any event order" {
     for start in [1u64, 2, 3, 4, 5, 6, 7, 8] {
         let seed = start
         let cfg = hm.config.Config {
+            gestures: [hm.config.Gesture { fingers: 3 }]
             mouse_binds: [
                 hm.config.MouseBind { mods: hm.MOD_SUPER, button: 0 }
                 hm.config.MouseBind { mods: hm.MOD_SUPER, button: 1, resize: true }

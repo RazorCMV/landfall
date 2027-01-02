@@ -102,3 +102,9 @@ test "stats takes the json flag on either side, and reset" {
     assert parse("-j stats reset").json
     assert parse("stats now").request == Request.Unknown("stats now")
 }
+
+test "escaped double quotes keep a semicolon inside a batch argument" {
+    expect_batch(r#"--batch dispatch exec echo "a \"b;c\" d" ; clients"#, [r#"dispatch exec echo "a \"b;c\" d""#, "clients"])
+    expect_batch(r#"--batch dispatch exec echo "a\\" ; clients"#, [r#"dispatch exec echo "a\\""#, "clients"])
+    expect_batch(r#"--batch dispatch exec echo 'a\' ; clients"#, [r#"dispatch exec echo 'a\'"#, "clients"])
+}

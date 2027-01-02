@@ -4,6 +4,33 @@
 
 - Fixed: When a workspace moved under an open scratchpad, keyboard shortcuts could act on the window underneath.
 
+## 0.6.0 (2027-01-01)
+
+- Added: in the scrolling layout, three fingers on the trackpad move the strip sideways. Add `gesture = 3, horizontal, scrollMove` to your config to turn it on. New configs have it.
+
+## 0.5.3 (2027-01-01)
+
+- Fixed: after a restart or an update, the scrolling layout could leave the focused window outside the view.
+- Fixed: after quick focus changes between two windows of one app, the keyboard could stay in a window outside the view.
+
+## 0.5.2 (2027-01-01)
+
+- An update keeps the Accessibility permission, because releases now have a signature of their own. This update still needs it once more: remove landfall from the list with the minus button, run `landfall service restart` and turn it on again.
+- Fixed: with quick steps in the scrolling layout, a column that came into view slid over the one beside it. Columns now stay side by side, however fast the keys come.
+- Windows of one app move together. Two browser windows used to take turns, so each of them stood still on every second refresh.
+- Windows start to move before the focus changes, and a slow focus change no longer stops them on the way.
+- Animations run on the time of the display, so every refresh moves a window by an even step. The pause after the first frame is gone.
+- Fixed: a terminal got its size again on every frame, and it could flash for a moment after every move.
+- Fixed: tabs between words in a window rule could make landfall ignore it.
+- Fixed: a title such as “Mismatch: fichier introuvable” could stop a window rule from loading.
+- Fixed: an escaped double quote could split a batch command at a semicolon inside its argument.
+
+## 0.5.1 (2027-01-01)
+
+- Fixed: after a fullscreen video, windows of other workspaces moved to the current one, and the tiles changed their order. Windows now keep their workspace and tile while macOS shows another Space.
+- Fixed: a window that left native fullscreen could stay beside its tile, because its animation stopped at the first frame.
+- Fixed: a window that enters native fullscreen keeps the keyboard, and mouse movement does not end the fullscreen.
+
 ## 0.5.0 (2026-12-31)
 
 - Fixed: windows stopped for half a second in the middle of a slide, at random. landfall asked macOS for the corner radius of a window in a way that could block for exactly 500 ms.

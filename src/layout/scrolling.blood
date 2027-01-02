@@ -99,9 +99,21 @@ priv fn origin(s: Strip, span: f64, cfg: hm.config.Scrolling) -> f64 {
             return std.f64.clamp(x, (span / 2.0).round() - total, (span / 2.0).round())
         }
     }
-    let center = cfg.focus_fit_method == 0
-    if total <= span && !center { return ((span - total) / 2.0).round() }
     let raw = if strip_find(s, s.anchor) is .Some(at) { (s.pos * span).round() - start_of(s, at.col, span, cfg) } else { 0.0 }
+    let ends = reach(s, span, cfg)
+    std.f64.clamp(raw, ends.0, ends.1)
+}
+
+/// The leftmost and the rightmost place of the first column, for a strip with columns that stops
+/// at its ends.
+priv fn reach(s: Strip, span: f64, cfg: hm.config.Scrolling) -> (f64, f64) {
+    let n = s.cols.len()
+    let total = start_of(s, n, span, cfg)
+    let center = cfg.focus_fit_method == 0
+    if total <= span && !center {
+        let rest = ((span - total) / 2.0).round()
+        return (rest, rest)
+    }
     let lo = span - total
     let hi = 0.0
     if center {
@@ -110,7 +122,7 @@ priv fn origin(s: Strip, span: f64, cfg: hm.config.Scrolling) -> f64 {
         lo = std.f64.min(lo, ((span - (total - last)) / 2.0).round() - last)
         hi = std.f64.max(hi, ((span - start_of(s, 1, span, cfg)) / 2.0).round())
     }
-    std.f64.clamp(raw, lo, hi)
+    (lo, hi)
 }
 
 /// Fixes the scroll position: column `c` starts at `x`.
@@ -400,6 +412,55 @@ priv fn middle_column(s: Strip, span: f64, cfg: hm.config.Scrolling) -> u64 {
         }
     }
     best
+}
+
+/// Moves the strip by `d` points, as far as its ends.
+priv fn strip_scroll(mut s: Strip, d: f64, span: f64, cfg: hm.config.Scrolling) {
+    if s.cols.len() == 0 { return }
+    pin(mut s, 0, origin(s, span, cfg) + d, span)
+    let x = origin(s, span, cfg)
+    pin(mut s, 0, x, span)
+}
+
+/// The fingers let go of the strip, which would glide on by `glide` points. As in Hyprland it
+/// stops at the nearest place there with a column at an edge or in the middle, and that column
+/// gets the focus. `was` is the place of the strip when `wid` had the focus. It counts as well, so
+/// a small swipe changes nothing. Returns the window that should have focus.
+priv fn strip_settle(mut s: Strip, glide: f64, wid: u32, was: f64, span: f64, cfg: hm.config.Scrolling) -> u32 {
+    let n = s.cols.len()
+    if n == 0 { return wid }
+    let ends = reach(s, span, cfg)
+    let heading = std.f64.clamp(origin(s, span, cfg) + glide, ends.0, ends.1)
+    let home = strip_find(s, wid)
+    let best: u64 = 0
+    let best_x = std.f64.clamp(was, ends.0, ends.1)
+    let best_d = if home is .Some(at) {
+        best = at.col
+        hm.absf(best_x - heading)
+    } else {
+        std.f64.MAX
+    }
+    // Two columns can share a place. Then it is the one nearer to the middle, except for `was`.
+    let best_mid: f64 = -1.0
+    for c in 0..n {
+        let from = start_of(s, c, span, cfg)
+        let w = start_of(s, c + 1, span, cfg) - from
+        let mid = hm.absf(heading + from + w / 2.0 - span / 2.0)
+        let centered = ((span - w) / 2.0).round()
+        let stops: Vec<f64> = if cfg.focus_fit_method == 1 { [0.0 - from, centered - from, span - w - from] } else { [centered - from] }
+        for stop in stops {
+            let x = std.f64.clamp(stop, ends.0, ends.1)
+            let d = hm.absf(x - heading)
+            if d < best_d || (d == best_d && mid < best_mid) {
+                best = c
+                best_x = x
+                best_d = d
+                best_mid = mid
+            }
+        }
+    }
+    pin(mut s, 0, best_x, span)
+    if home is .Some(at) && at.col == best { wid } else { s.cols[best].last }
 }
 
 /// `layoutmsg`. Returns the window that should have focus, with the view already in place.

@@ -79,12 +79,15 @@ pub fn to_event(raw: RawEvent) -> Option<hm.Event> needs { Shim } {
     if k == EV_APP_SHOWN { return .Some(.AppShown(raw.pid)) }
     if k == EV_TITLE_CHANGED { return .Some(.TitleChanged { wid: raw.wid, title: window_title(raw.wid) }) }
     if k == EV_NATIVE_FULLSCREEN { return .Some(.NativeFullscreen { wid: raw.wid, on: raw.a != 0 }) }
+    if k == EV_WINDOW_AWAY { return .Some(.WindowAway { wid: raw.wid, on: raw.a != 0 }) }
     if k == EV_HOTKEY { return .Some(.Hotkey { id: raw.a, repeat: raw.b != 0 }) }
     if k == EV_MONITORS_CHANGED { return .Some(.MonitorsChanged(monitors())) }
     if k == EV_MOUSE_MOVED { return .Some(.MouseMoved { x: raw.x, y: raw.y }) }
     if k == EV_MOUSE_DOWN { return .Some(.MouseDown { x: raw.x, y: raw.y, button: raw.a, mods: raw.b, wid: raw.wid }) }
     if k == EV_MOUSE_DRAG { return .Some(.MouseDrag { x: raw.x, y: raw.y, button: raw.a }) }
     if k == EV_MOUSE_UP { return .Some(.MouseUp { x: raw.x, y: raw.y, button: raw.a }) }
+    if k == EV_SWIPE { return .Some(.Swipe { fingers: raw.a, mods: raw.b, mm: raw.x, t_ns: raw.t_ns }) }
+    if k == EV_SWIPE_END { return .Some(.SwipeEnd { cancelled: raw.a != 0 }) }
     .None
 }
 

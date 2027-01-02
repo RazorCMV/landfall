@@ -10,6 +10,7 @@ Package {
                 "shim/hm_core.c"
                 "shim/hm_window.c"
                 "shim/hm_input.c"
+                "shim/hm_swipe.c"
                 "shim/hm_border.m"
                 "shim/hm_ipc.c"
             ]

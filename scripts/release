@@ -3,6 +3,8 @@
 #   scripts/release version     Prints the version of this checkout.
 #   scripts/release check TAG   Fails unless TAG, the version and CHANGELOG.md agree.
 #   scripts/release notes       Prints the CHANGELOG.md section of this version.
+#   scripts/release sign        Signs build/landfall with the release key. Build first.
+#   scripts/release signed FILE Fails unless FILE carries that signature.
 #   scripts/release package     Puts the files of the release into build/dist. Build first.
 set -eu
 cd "$(dirname "$0")/.."
@@ -19,6 +21,13 @@ notes() {
     ' CHANGELOG.md
 }
 
+# The certificate of the release key. macOS ties the Accessibility permission to it, so with
+# another key every user has to allow landfall again.
+signer=7861e8861550fa7a9968d6888b383937604afc4b
+name=dev.landfall
+
+signed() { codesign --verify -R="identifier \"$name\" and certificate leaf = H\"$signer\"" "$1" 2>/dev/null; }
+
 case ${1:-} in
     version) echo "$version" ;;
     notes) notes ;;
@@ -26,6 +35,29 @@ case ${1:-} in
         [ "${2:-}" = "v$version" ] || fail "the tag is ${2:-missing}, but src/version.blood says $version."
         [ -n "$(notes)" ] || fail "CHANGELOG.md has no section for $version."
         ;;
+    sign)
+        if [ -n "${SIGNING_KEY:-}" ]; then
+            # CI has the key in two secrets. It gets a keychain that is gone afterwards.
+            dir=$(mktemp -d)
+            keychain=$dir/release.keychain-db
+            trap 'security delete-keychain "$keychain" 2>/dev/null; rm -rf "$dir"' EXIT
+            lock=$(openssl rand -hex 16)
+            printf %s "$SIGNING_KEY" | base64 -D > "$dir/key.p12"
+            security create-keychain -p "$lock" "$keychain"
+            security unlock-keychain -p "$lock" "$keychain"
+            security import "$dir/key.p12" -k "$keychain" -P "${SIGNING_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$keychain" >/dev/null
+            # On macOS 15 codesign only looks at keychains on this list. Deleting it takes it off again.
+            security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
+            set -- --keychain "$keychain"
+        else
+            security find-identity -p codesigning | grep -qi "$signer" || fail "the release key is not on this Mac."
+            set --
+        fi
+        codesign --force --identifier "$name" --sign "$signer" "$@" build/landfall
+        signed build/landfall || fail "the signature is not that of a release."
+        ;;
+    signed) signed "${2:-build/landfall}" || fail "${2:-build/landfall} is not signed with the release key." ;;
     package)
         [ "$(build/landfall --version)" = "landfall $version" ] || fail "build/landfall is not $version. Build it again."
         [ "$(lipo -archs build/landfall)" = arm64 ] || fail "build/landfall is not an arm64 program."
@@ -45,5 +77,5 @@ case ${1:-} in
         for f in *.tar.gz; do shasum -a 256 "$f" > "$f.sha256"; done
         ls -l
         ;;
-    *) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac
